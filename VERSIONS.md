@@ -71,6 +71,7 @@
 | 0052 | `0052-root-tv-outbound-mode-switch.patch` | root: unlock TV outbound mode switching |
 | 0053 | `0053-root-rich-notification.patch` | root: rich status-bar notification with traffic split and actions |
 | 0054 | `0054-root-domain-test.patch` | root: test every node against a custom domain |
+| 0055 | `0055-root-delay-cancel.patch` | root: cancel native batch delay tests |
 
 `vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
 由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，
@@ -154,6 +155,17 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.51（2026-12-13），tag `root.51`：
+
+- 新增 0055：域名测试的「停止」改为真正取消原生批量延迟测试，取消后
+  不再启动新节点并丢弃 stale 结果；不再误取消代理页的单节点测速
+  （上游 #717 后续）。
+- full `Bettbox-1.20.4-root.51-arm64-v8a.apk`，50769402 B，sha256
+  `a627d93f0ef95ca0e66ca1fd6d57137ee372ecf079a78b7ef569c91997cacb3b`
+- slim `Bettbox-1.20.4-root.51-arm64-v8a-slim.apk`，50820865 B，sha256
+  `8ad5a63aa3f1145bbea3da0f8bda81f9e2910b09c2b5d44935022821419df2fd`
+- versionCode `2026120952`，cert SHA-256 `857b5056…1278b9`
 
 root.50（2026-12-13），tag `root.50`：
 

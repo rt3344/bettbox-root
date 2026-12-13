@@ -1,0 +1,131 @@
+From be72809c9422c473f532e5cd2550dda1ecb67775 Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 22:16:24 +0000
+Subject: [PATCH] root: cancel native batch delay tests
+
+Expose cancelDelayTests from the core, which cancels every running delay batch
+and drops its later results, and use it when stopping or leaving the custom
+domain test page. Previously Stop only hid the page progress while the
+native batch kept running, and leaving the page cancelled unrelated per-node
+tests through the shared Dart coordinator.
+---
+ core/action.go                     | 4 ++++
+ core/constant.go                   | 1 +
+ lib/clash/core.dart                | 4 ++++
+ lib/clash/interface.dart           | 7 +++++++
+ lib/enum/enum.dart                 | 1 +
+ lib/pages/toolbox/domain_test.dart | 5 ++---
+ 6 files changed, 19 insertions(+), 3 deletions(-)
+
+diff --git a/core/action.go b/core/action.go
+index 395c67ff..31b69fc3 100644
+--- a/core/action.go
++++ b/core/action.go
+@@ -171,6 +171,10 @@ func handleAction(action *Action, result ActionResult) {
+ 			result.success(value)
+ 		})
+ 		return
++	case cancelDelayTestsMethod:
++		cancelDelayBatches()
++		result.success(true)
++		return
+ 	case setForegroundMethod:
+ 		value, _ := action.Data.(string)
+ 		handleSetForeground(value == "true")
+diff --git a/core/constant.go b/core/constant.go
+index a7aa1bf1..b83984fb 100644
+--- a/core/constant.go
++++ b/core/constant.go
+@@ -127,6 +127,7 @@ const (
+ 	resetTrafficMethod                   Method = "resetTraffic"
+ 	asyncTestDelayMethod                 Method = "asyncTestDelay"
+ 	asyncTestDelaysMethod                Method = "asyncTestDelays"
++	cancelDelayTestsMethod               Method = "cancelDelayTests"
+ 	setForegroundMethod                  Method = "setForeground"
+ 	getConnectionsMethod                 Method = "getConnections"
+ 	getConnectionsSummaryMethod          Method = "getConnectionsSummary"
+diff --git a/lib/clash/core.dart b/lib/clash/core.dart
+index c074dfd0..a54d311f 100644
+--- a/lib/clash/core.dart
++++ b/lib/clash/core.dart
+@@ -500,6 +500,10 @@ class ClashCore {
+     ];
+   }
+ 
++  Future<void> cancelDelayTests() async {
++    await clashInterface.cancelDelayTests();
++  }
++
+   Future<Map<String, dynamic>> getConfig(
+     String id, {
+     String? ageSecretKey,
+diff --git a/lib/clash/interface.dart b/lib/clash/interface.dart
+index d61405b7..7a42051f 100644
+--- a/lib/clash/interface.dart
++++ b/lib/clash/interface.dart
+@@ -64,6 +64,8 @@ mixin ClashInterface {
+ 
+   Future<String> asyncTestDelays(String params, Duration timeout);
+ 
++  Future<bool> cancelDelayTests();
++
+   Future<bool> setForeground(bool value);
+ 
+   FutureOr<String> updateConfig(UpdateParams updateParams);
+@@ -743,6 +745,11 @@ abstract class ClashHandlerInterface with ClashInterface {
+     );
+   }
+ 
++  @override
++  Future<bool> cancelDelayTests() {
++    return invoke<bool>(method: ActionMethod.cancelDelayTests);
++  }
++
+   @override
+   Future<bool> setForeground(bool value) {
+     return invoke<bool>(
+diff --git a/lib/enum/enum.dart b/lib/enum/enum.dart
+index 7a81f759..cb16a35d 100644
+--- a/lib/enum/enum.dart
++++ b/lib/enum/enum.dart
+@@ -257,6 +257,7 @@ enum ActionMethod {
+   resetTraffic,
+   asyncTestDelay,
+   asyncTestDelays,
++  cancelDelayTests,
+   setForeground,
+   getConnections,
+   getConnectionsSummary,
+diff --git a/lib/pages/toolbox/domain_test.dart b/lib/pages/toolbox/domain_test.dart
+index cee2cfc9..115630cb 100644
+--- a/lib/pages/toolbox/domain_test.dart
++++ b/lib/pages/toolbox/domain_test.dart
+@@ -7,7 +7,6 @@ import 'package:flutter/services.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import 'package:material_ui/material_ui.dart';
+ 
+-import '../../views/proxies/common.dart' show cancelDelayTests;
+ import 'common.dart';
+ 
+ class DomainTestPage extends ConsumerStatefulWidget with WallpaperToolsTarget {
+@@ -39,7 +38,7 @@ class _DomainTestPageState extends ConsumerState<DomainTestPage> {
+   void dispose() {
+     _session++;
+     if (_testing) {
+-      cancelDelayTests();
++      clashCore.cancelDelayTests();
+     }
+     _controller.dispose();
+     super.dispose();
+@@ -91,7 +90,7 @@ class _DomainTestPageState extends ConsumerState<DomainTestPage> {
+ 
+   void _stop() {
+     _session++;
+-    cancelDelayTests();
++    clashCore.cancelDelayTests();
+     if (!mounted) return;
+     setState(() => _testing = false);
+   }
+-- 
+2.56.1
+

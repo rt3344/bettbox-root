@@ -2246,6 +2246,55 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.51 — 域名测试可真正取消批量测速（2026-12-13）
+
+root.50 的域名测试页在测试中提供「停止」按钮，但它只结束页面等待：
+Dart 侧的 `cancelDelayTests()` 只取消代理页共享的单节点测速协调器，原生
+批量 `asyncTestDelays` 仍会继续跑完；离开页面还会误伤其他页面的单节点
+测速。核心已有批量取消逻辑（`cancelDelayBatches`），只是没有暴露给 Dart。
+
+实现（`0055`）：
+
+- 新增 `ActionMethod.cancelDelayTests` / Go `cancelDelayTestsMethod`：
+  调用 `cancelDelayBatches()` 取消所有在跑的延迟批量，把对应 key 标为
+  stale，后续 `pushDelay` 和结果回调不再污染延迟数据。
+- Dart 桥新增 `ClashInterface.cancelDelayTests()` 与
+  `ClashCore.cancelDelayTests()`；域名测试页的停止按钮与 `dispose` 改为
+  调用该原生接口，不再调用代理页的单节点协调器，避免误取消其他页面。
+- 取消后原生批量仍会返回已完成节点的部分结果；页面用 session 序号丢弃
+  迟到结果，不会在停止后闪回。
+- 复用已有的纯 Go 单测 `TestCanceledBatchStopsLaunchingTests` 与
+  `TestResetDropsStaleBatchDelays`：取消后不再启动新测试，stale 结果被
+  丢弃。
+
+验证（2026-12-13）：
+
+- 补丁栈 0001–0055 在干净 `v1.20.4` 树上 `git am --3way` 通过。
+- `go test -run 'TestCanceledBatch|TestResetDropsStale' -count=1 .` 通过。
+- `flutter analyze` 无问题。
+- `flutter test test/common/domain_test_test.dart
+  test/pages/batch_target_test.dart test/pages/toolbox_tv_test.dart`
+  共 13 项全部通过。
+- 十三个主机回归全部通过：`test-root-access`、`test-root-dns6`、
+  `test-root-capture-policy`（54 项）、`test-rule-batching`、
+  `test-stale-listener`、`test-root-uid`、`test-tether-clients`、
+  `test-tun2socks-batch`、`test-tun2socks-dns`、`test-hev-tunnel`、
+  `test-hev-tproxy`、`test-hev-tproxy-shape`、`test-ndk-match`
+  （21 项，NDK 28.2.13676358）。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok，versionName
+  `1.20.4-root.51`，versionCode `2026120952`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign
+  `-P 16 4` 通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.51-arm64-v8a.apk`，50769402 字节，
+  sha256 `a627d93f0ef95ca0e66ca1fd6d57137ee372ecf079a78b7ef569c91997cacb3b`。
+- slim（安装用）: `Bettbox-1.20.4-root.51-arm64-v8a-slim.apk`，50820865
+  字节，sha256 `8ad5a63aa3f1145bbea3da0f8bda81f9e2910b09c2b5d44935022821419df2fd`；v2+v3 签名，`zipalign -c -P 16 4` 通过，
+  体积低于 50 MiB 上限。
+- 本环境没有 Android 真机/模拟器，取消路径只验证到 Go 单测、Dart
+  analyze/目标测试与 APK 打包层面，未做真机点按联调。
+- bot5 于 2026-12-13 22:24 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
+
 ## root.50 — 自定义域名连通性测试（2026-12-13）
 
 上游 issue #717：用户希望测试当前订阅的各个节点对自定义域名的连通性与
