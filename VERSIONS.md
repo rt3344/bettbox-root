@@ -61,6 +61,8 @@
 | 0042 | `0042-root-tproxy-tcp-redirect.patch` | root: capture TPROXY IPv4 TCP through REDIRECT |
 | 0043 | `0043-root-tether-filter-border.patch` | root: outline the tether filter mode selector |
 | 0044 | `0044-root-hot-reload-progress.patch` | root: show the top progress bar during profile hot reload |
+| 0045 | `0045-root-ipv6-only-backend-fallback.patch` | root: fall back to TUN2SOCKS on IPv6-only networks |
+| 0046 | `0046-root-access-clear-selection.patch` | root: clear the selected app list from access settings |
 
 `vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
 由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，
@@ -144,6 +146,21 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.43（2026-12-13），tag `root.43`：
+
+- 新增 0045：REDIRECT/TPROXY/hybrid 的 IPv6 TCP 保护依赖客户端回退
+  IPv4；在纯 IPv6 网络上没有可回退的路径，启动与网络变化检查现在把
+  这三种后端都视为需要 IPv4，自动切到 TUN2SOCKS（持久化设置不变）。
+- 新增 0046：分应用代理设置页新增「清空已选」，带确认弹窗，同时清理
+  当前模式列表和对应 manual 条目；7 个语言同步改 `arb/` 真源并重新生成。
+- full `Bettbox-1.20.4-root.43-arm64-v8a.apk`，50,710,218 B，sha256
+  `9a0ff65a0e003460fd1783ae7ae66918719cbf7b107c017c219659136c4e5fc4`
+- slim `Bettbox-1.20.4-root.43-arm64-v8a-slim.apk`，50,763,521 B，sha256
+  `0586a6676684f1870800fd630dc670b7711e4de8be25b2b04066634e897b9cb1`
+- 修复 `verify-apk.sh` 的 helper 存在性检查：`unzip -l | grep -q` 在
+  `pipefail` 下会被 SIGPIPE 误判为缺失，改为读完整输出后匹配。
+- versionCode `2026120944`，cert SHA-256 `857b5056…1278b9`
 
 root.42（2026-12-13），tag `root.42`：
 

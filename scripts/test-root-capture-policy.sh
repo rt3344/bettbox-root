@@ -59,5 +59,7 @@ end = src.find("\n    private fun ", start + 10)
 body = src[start : end if end >= 0 else len(src)]
 if not re.search(r"withContext\(NonCancellable\)\s*\{\s*switchRootBackend\(", body):
     sys.exit("VpnPlugin: automatic backend swap is not cancellation-safe")
+if "RootCapturePolicy.requiresIpv4ForTcp(current.rootModeType)" not in body:
+    sys.exit("VpnPlugin: network re-check does not cover all IPv4-TCP-only backends")
 print("VpnPlugin: automatic backend swap runs under NonCancellable")
 PY

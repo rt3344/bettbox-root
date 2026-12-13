@@ -136,7 +136,12 @@ helper_tmp=$(mktemp -d)
 trap 'rm -rf "$helper_tmp"' EXIT
 check_helper() {
   local name=$1 tmp entry
-  if ! unzip -l "$APK" "lib/arm64-v8a/$name" 2>/dev/null | grep -q "$name"; then
+  # grep without -q: with pipefail, -q exits at the first match while unzip is
+  # still writing, and the resulting SIGPIPE makes the pipeline look like a
+  # missing helper. This gate is run on release APKs only, but a random
+  # failure there would still block a good build.
+  if ! unzip -l "$APK" "lib/arm64-v8a/$name" 2>/dev/null \
+      | grep -F "$name" >/dev/null; then
     bad "helper missing from lib/arm64-v8a: $name"
     return
   fi
@@ -162,7 +167,7 @@ for helper in \
   check_helper "$helper"
 done
 if unzip -l "$APK" 'lib/arm64-v8a/libbettbox-root-tunfd.so' 2>/dev/null \
-    | grep -q 'libbettbox-root-tunfd.so'; then
+    | grep -F 'libbettbox-root-tunfd.so' >/dev/null; then
   helper_sha=$(unzip -p "$APK" 'lib/arm64-v8a/libbettbox-root-tunfd.so' | sha256sum | cut -d' ' -f1)
   ok "root helper present ($helper_sha)"
 else

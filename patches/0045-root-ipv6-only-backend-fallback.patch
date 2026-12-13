@@ -1,0 +1,103 @@
+From 6b64e4005b3ff599d9744053e6e0e7ec68b5273d Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 18:15:32 +0000
+Subject: [PATCH 45/45] root: fall back to TUN2SOCKS on IPv6-only networks
+
+REDIRECT, TPROXY and hybrid reset IPv6 TCP for the captured UIDs and rely
+on clients retrying over IPv4. An IPv6-only network has nothing to retry
+on, so the startup choice and the live network re-check now treat all
+three backends as needing IPv4 for TCP and switch to TUN2SOCKS.
+---
+ .../bettbox/plugins/RootCapturePolicy.kt      | 34 +++++++++++++++----
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  |  8 +++--
+ 2 files changed, 33 insertions(+), 9 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+index e6b2252..eb1a67d 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+@@ -21,6 +21,18 @@ internal object RootCapturePolicy {
+         "bpf2socks",
+     )
+ 
++    /**
++     * Backends whose IPv6 TCP path is deliberately unavailable.
++     *
++     * Locally generated IPv6 TCP cannot be handed to a transparent listener
++     * (the route is resolved before OUTPUT mangle runs) and Android kernels
++     * commonly lack the ip6tables nat table, so REDIRECT cannot carry it
++     * either. These backends reset IPv6 TCP for the captured UIDs and rely
++     * on clients retrying over IPv4; that retry has nothing to fall back to
++     * on an IPv6-only network.
++     */
++    private val IPV4_TCP_ONLY_BACKENDS = setOf("redir", "tproxy", "hybrid")
++
+     /** Backends to try, preferred first, without duplicates. */
+     fun attemptOrder(preferred: String?): List<String> {
+         val first = preferred?.takeIf { it.isNotBlank() }
+@@ -41,14 +53,24 @@ internal object RootCapturePolicy {
+         return DEFAULT_BACKEND
+     }
+ 
++    /**
++     * Whether [backend] needs a usable IPv4 default network for TCP.
++     *
++     * REDIRECT, TPROXY and hybrid reset IPv6 TCP so dual-stack clients retry
++     * over IPv4. Keep them on dual-stack and IPv4-only networks, but do not
++     * let an IPv6-only network end up with no working TCP path at all.
++     */
++    fun requiresIpv4ForTcp(backend: String?): Boolean =
++        effectiveBackend(backend, null) in IPV4_TCP_ONLY_BACKENDS
++
+     /**
+      * Picks a backend that can carry the current default network.
+      *
+-     * Pure REDIRECT rejects IPv6 and relies on clients falling back to IPv4.
+-     * On a network with usable IPv6 but no IPv4 there is nothing to fall
+-     * back to, so TUN2SOCKS (which captures both families and IPv6 DNS) is
+-     * used instead. Dual-stack, IPv4-only and not-yet-known networks keep
+-     * the selected backend; every other backend already carries IPv6.
++     * Pure REDIRECT, TPROXY and hybrid reject or reset IPv6 TCP and rely on
++     * clients falling back to IPv4. On a network with usable IPv6 but no
++     * IPv4 there is nothing to fall back to, so TUN2SOCKS (which captures
++     * both families and IPv6 DNS) is used instead. Dual-stack, IPv4-only and
++     * not-yet-known networks keep the selected backend.
+      */
+     fun preferredForNetwork(
+         preferred: String?,
+@@ -56,7 +78,7 @@ internal object RootCapturePolicy {
+         hasIpv6: Boolean,
+     ): String {
+         val backend = effectiveBackend(preferred, null)
+-        return if (backend == "redir" && !hasIpv4 && hasIpv6) {
++        return if (requiresIpv4ForTcp(backend) && !hasIpv4 && hasIpv6) {
+             DEFAULT_BACKEND
+         } else {
+             backend
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index 9b66365..52f2e5f 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -483,14 +483,16 @@ data object VpnPlugin {
+      * root.30 adapted only at start and on an explicit backend switch. A
+      * REDIRECT capture that moves to an IPv6-only network keeps rejecting
+      * IPv6 with no IPv4 to fall back to, so the device loses connectivity.
+-     * Wait for the new addresses to settle, then swap to a backend that
+-     * carries both families. The requested setting is left untouched.
++     * TPROXY and hybrid have the same gap for TCP: their IPv6 TCP guard
++     * resets the connection and expects a retry over IPv4. Wait for the new
++     * addresses to settle, then swap to a backend that carries both
++     * families. The requested setting is left untouched.
+      */
+     private fun scheduleRootNetworkCheck() {
+         if (GlobalState.currentRunState != RunState.START) return
+         val current = options ?: return
+         if (!current.rootMode) return
+-        if (RootCapturePolicy.effectiveBackend(current.rootModeType, null) != "redir") {
++        if (!RootCapturePolicy.requiresIpv4ForTcp(current.rootModeType)) {
+             return
+         }
+         rootNetworkCheckJob?.cancel()
+-- 
+2.56.1
+

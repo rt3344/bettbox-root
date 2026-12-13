@@ -61,8 +61,8 @@ fun main() {
         "tun2socks",
     )
 
-    // Network-aware backend choice: pure REDIRECT needs IPv4, TUN2SOCKS
-    // carries IPv6-only networks.
+    // Network-aware backend choice: REDIRECT, TPROXY and hybrid rely on an
+    // IPv4 retry for TCP; TUN2SOCKS carries IPv6-only networks.
     expect(
         "redir falls back on IPv6-only",
         RootCapturePolicy.preferredForNetwork("redir", false, true),
@@ -84,8 +84,18 @@ fun main() {
         "redir",
     )
     expect(
-        "hybrid carries IPv6-only",
+        "hybrid falls back on IPv6-only",
         RootCapturePolicy.preferredForNetwork("hybrid", false, true),
+        "tun2socks",
+    )
+    expect(
+        "hybrid kept on dual stack",
+        RootCapturePolicy.preferredForNetwork("hybrid", true, true),
+        "hybrid",
+    )
+    expect(
+        "hybrid kept when families unknown",
+        RootCapturePolicy.preferredForNetwork("hybrid", false, false),
         "hybrid",
     )
     expect(
@@ -94,9 +104,29 @@ fun main() {
         "tun",
     )
     expect(
-        "tproxy carries IPv6-only",
+        "tproxy falls back on IPv6-only",
         RootCapturePolicy.preferredForNetwork("tproxy", false, true),
+        "tun2socks",
+    )
+    expect(
+        "tproxy kept on dual stack",
+        RootCapturePolicy.preferredForNetwork("tproxy", true, true),
         "tproxy",
+    )
+    expect(
+        "tproxy kept on IPv4-only",
+        RootCapturePolicy.preferredForNetwork("tproxy", true, false),
+        "tproxy",
+    )
+    expect(
+        "tproxy kept when families unknown",
+        RootCapturePolicy.preferredForNetwork("tproxy", false, false),
+        "tproxy",
+    )
+    expect(
+        "bpf2socks carries IPv6-only",
+        RootCapturePolicy.preferredForNetwork("bpf2socks", false, true),
+        "bpf2socks",
     )
     expect(
         "default carries IPv6-only",
@@ -109,8 +139,25 @@ fun main() {
         "tun2socks",
     )
 
-    // Default-network changes: only a live ROOT REDIRECT capture needs an
-    // automatic swap, and only when there is IPv6 but no IPv4.
+    // Which backends need IPv4 for TCP. This is the single source of truth
+    // shared by the startup choice and the live network-change re-check.
+    for (backend in listOf("redir", "tproxy", "hybrid")) {
+        expect(
+            "$backend requires IPv4 for TCP",
+            RootCapturePolicy.requiresIpv4ForTcp(backend),
+            true,
+        )
+    }
+    for (backend in listOf("tun2socks", "tun", "bpf2socks", "bogus", null)) {
+        expect(
+            "${backend ?: "null"} does not require IPv4 for TCP",
+            RootCapturePolicy.requiresIpv4ForTcp(backend),
+            false,
+        )
+    }
+
+    // Default-network changes: a live REDIRECT, TPROXY or hybrid capture
+    // needs an automatic swap when there is IPv6 but no IPv4.
     expect(
         "network change adapts live redir",
         RootCapturePolicy.networkChangeTarget(true, true, "redir", false, true),
@@ -142,13 +189,28 @@ fun main() {
         null,
     )
     expect(
-        "network change keeps tun2socks",
-        RootCapturePolicy.networkChangeTarget(true, true, "tun2socks", false, true),
+        "network change adapts live tproxy",
+        RootCapturePolicy.networkChangeTarget(true, true, "tproxy", false, true),
+        "tun2socks",
+    )
+    expect(
+        "network change adapts live hybrid",
+        RootCapturePolicy.networkChangeTarget(true, true, "hybrid", false, true),
+        "tun2socks",
+    )
+    expect(
+        "network change keeps tproxy on dual stack",
+        RootCapturePolicy.networkChangeTarget(true, true, "tproxy", true, true),
         null,
     )
     expect(
-        "network change keeps hybrid",
-        RootCapturePolicy.networkChangeTarget(true, true, "hybrid", false, true),
+        "network change keeps hybrid on IPv4-only",
+        RootCapturePolicy.networkChangeTarget(true, true, "hybrid", true, false),
+        null,
+    )
+    expect(
+        "network change keeps tun2socks",
+        RootCapturePolicy.networkChangeTarget(true, true, "tun2socks", false, true),
         null,
     )
     expect(

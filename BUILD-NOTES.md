@@ -2246,6 +2246,65 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.43 — 纯 IPv6 网络回退与分应用选择清空（2026-12-13）
+
+root.42 让 TPROXY/hybrid 的本机 IPv4 TCP 改走 REDIRECT，并对选中 UID
+的 IPv6 TCP 安装 REJECT，指望双栈客户端在收到 RST 后回退 IPv4。这个
+前提在纯 IPv6 网络上不成立：没有 IPv4 默认路由可回退，若用户选择
+TPROXY、hybrid 或 REDIRECT，设备会表现为“已连接但 TCP 全部失败”。
+root.30 的启动选择与 root.30 之后的网络变化检查只覆盖了 `redir`，
+TPROXY/hybrid 在移动网络切到 IPv6-only 时仍会保留。
+
+实现一（`0045`）：
+
+- `RootCapturePolicy` 新增 `requiresIpv4ForTcp()`，把 `redir`、
+  `tproxy`、`hybrid` 统一标记为“IPv6 TCP 不可用、需要 IPv4 回退”；
+  `preferredForNetwork()` 与 `networkChangeTarget()` 改用它判断。
+- `VpnPlugin.scheduleRootNetworkCheck()` 对这三种后端都注册网络变化
+  检查，地址族稳定后仍交给 `switchRootBackend()` 在切换锁内复核；
+  纯 IPv6 时切到 TUN2SOCKS。本机运行态的后端记录随实际捕获更新，
+  本次连接保持 TUN2SOCKS；持久化设置不变，下次启动或手动切换时
+  再按用户选择评估。
+- 持久化的用户设置不被改写；回退只影响本次运行的后端。
+
+功能二（`0046`，对应上游 issue #732）：
+
+- 分应用代理设置页的“操作”区新增“清空已选”按钮，当前列表为空时
+  禁用；点击后弹确认框，确认后只清空当前模式（允许/排除）的列表，
+  并删除对应的 manual 条目，ROOT 模式与 VpnService 模式共用。
+- 文案同时写入 `arb/intl_{en,zh_CN,zh_TC,ja,ko,ru,fa}.arb` 真源，再用
+  `intl_utils:generate` 重新生成 `lib/l10n/l10n.dart` 与
+  `lib/l10n/intl/messages_*.dart`；不直接手改生成文件，避免下一次
+  构建被覆盖。
+
+验证与交付（2026-12-13）：
+
+- 十三个主机回归全部通过：`test-root-access`、`test-root-dns6`、
+  `test-root-capture-policy`（49 项）、`test-rule-batching`、
+  `test-stale-listener`、`test-root-uid`、`test-tether-clients`、
+  `test-tun2socks-batch`、`test-tun2socks-dns`、`test-hev-tunnel`、
+  `test-hev-tproxy`、`test-hev-tproxy-shape`、`test-ndk-match`
+  （21 项，NDK 28.2.13676358）。
+- 补丁栈 0001–0046 在干净树 `git am` 通过；`intl_utils:generate`
+  后 `l10n` 生成文件无差异，`build_runner` 按补丁后的模型源码重新
+  生成 4 个 `lib/models/generated/*` 文件（构建产物，不进入补丁栈）。
+- `flutter analyze` 无告警。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok，versionName
+  `1.20.4-root.43`，versionCode `2026120944`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign
+  `-P 16 4` 通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.43-arm64-v8a.apk`，50,710,218 字节，
+  sha256 `9a0ff65a0e003460fd1783ae7ae66918719cbf7b107c017c219659136c4e5fc4`。
+- slim（安装用）: `Bettbox-1.20.4-root.43-arm64-v8a-slim.apk`，
+  50,763,521 字节，sha256 `0586a6676684f1870800fd630dc670b7711e4de8be25b2b04066634e897b9cb1`；v2+v3 签名，
+  `zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- 修复发布闸门 `verify-apk.sh`：helper 存在性检查用
+  `unzip -l | grep -q`，在 `pipefail` 下 `grep` 先退出会让 `unzip`
+  收到 SIGPIPE，随机误报 helper 缺失（root.43 首次 slim 校验即触发，
+  full/slim 各 30 次重复压测零失败后确认）。
+- bot5 于 2026-12-13 19:08 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
+
 ## root.42 — TPROXY 本机 TCP 走 REDIRECT 与 DNS 家族归一化（2026-12-13）
 
 root.41 设备日志（`root-tun.log`）显示 TPROXY 规则已安装，但 hev 的
