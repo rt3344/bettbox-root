@@ -2246,6 +2246,47 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.55 — 分应用代理一键清除选择（2026-12-13）
+
+分应用代理的选择列表只能在「设置」弹层里清除，主界面没有入口；误选一批
+应用后逐个取消很麻烦。
+
+实现（`0059`）：
+
+- 主界面搜索、智能选择旁新增清除按钮，带确认弹窗；没有选中应用时按钮
+  置灰。
+- 清除逻辑抽成纯函数 `clearAccessControlSelection`：只清空当前模式
+  （允许/拒绝）列表，保留另一模式；同步移除被清除的手动包名，避免
+  `[Manual]` 残留；设置弹层复用同一逻辑。
+- 新增 3 项单测覆盖白名单、黑名单与空列表。
+
+验证（2026-12-13）：
+
+- 补丁栈 0001–0059 在干净 `v1.20.4` 树上 `git am --3way` 通过。
+- `flutter analyze` 无问题。
+- `flutter test test/common/access_control_test.dart
+  test/pages/batch_target_test.dart test/pages/toolbox_tv_test.dart`
+  共 12 项全部通过。
+- 十三个主机回归全部通过：`test-root-access`、`test-root-dns6`、
+  `test-root-capture-policy`（54 项）、`test-rule-batching`、
+  `test-stale-listener`、`test-root-uid`、`test-tether-clients`、
+  `test-tun2socks-batch`、`test-tun2socks-dns`、`test-hev-tunnel`、
+  `test-hev-tproxy`、`test-hev-tproxy-shape`、`test-ndk-match`
+  （21 项，NDK 28.2.13676358）。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok，versionName
+  `1.20.4-root.55`，versionCode `2026120956`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign
+  `-P 16 4` 通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.55-arm64-v8a.apk`，50776894 字节，
+  sha256 `a8691a34a59b0cd1ad3ed267fc082066a33b7ca1154136242eff60ffa54012e5`。
+- slim（安装用）: `Bettbox-1.20.4-root.55-arm64-v8a-slim.apk`，50829057
+  字节，sha256 `523b3b6e76e0de87bdde748e22b181c24af04b36eb6b877ce3cbfd11650b0142`；v2+v3 签名，`zipalign -c -P 16 4` 通过，
+  体积低于 50 MiB 上限。
+- 本环境没有 Android 真机/模拟器，清除按钮与确认弹窗只验证到单测、
+  analyze 与 APK 打包层面，未做真机点按联调。
+- bot5 于 2026-12-13 23:25 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
+
 ## root.54 — 域名测试只重测失败节点（2026-12-13）
 
 域名测试一次跑全部节点，几十上百个节点里往往只有几个超时；想复测失败项

@@ -75,6 +75,7 @@
 | 0056 | `0056-root-domain-live-cancel.patch` | root: stream domain test results and cancel only its batch |
 | 0057 | `0057-root-domain-history.patch` | root: remember recent domain test targets |
 | 0058 | `0058-root-domain-retry-failed.patch` | root: retry only failed domain test nodes |
+| 0059 | `0059-root-access-clear.patch` | root: add one-tap clear for per-app proxy selections |
 
 `vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
 由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，
@@ -158,6 +159,16 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.55（2026-12-13），tag `root.55`：
+
+- 新增 0059：分应用代理主界面一键清除已选应用，带确认弹窗；清除逻辑
+  抽成纯函数并与设置弹层共用，保留另一模式与无关手动包名。
+- full `Bettbox-1.20.4-root.55-arm64-v8a.apk`，50776894 B，sha256
+  `a8691a34a59b0cd1ad3ed267fc082066a33b7ca1154136242eff60ffa54012e5`
+- slim `Bettbox-1.20.4-root.55-arm64-v8a-slim.apk`，50829057 B，sha256
+  `523b3b6e76e0de87bdde748e22b181c24af04b36eb6b877ce3cbfd11650b0142`
+- versionCode `2026120956`，cert SHA-256 `857b5056…1278b9`
 
 root.54（2026-12-13），tag `root.54`：
 
