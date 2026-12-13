@@ -27,6 +27,7 @@
 
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/if.h>
@@ -75,6 +76,11 @@
 #define TPROXY_MARK_MASK "0xffff"
 #define PREF_TPROXY4 "8830"
 #define PREF_TPROXY6 "8831"
+/* Installed basename of the hev listener (see RootPlugin.kt TPROXY_TMP_BINARY
+ * and TETHER_TPROXY_TMP_BINARY). A pid file alone is not trusted: an app
+ * update can leave the child alive and recycle the pid. Both names contain
+ * this marker, so every TPROXY/hybrid/tether cleanup can verify the target. */
+#define TPROXY_CHILD_MARKER "bettbox-hev-tproxy"
 
 /*
  * Tethered clients (Wi-Fi hotspot, USB, Bluetooth) arrive on PREROUTING and
@@ -871,6 +877,74 @@ static void kill_pid_file(const char *path, const char *marker) {
     kill(pid, SIGKILL);
 }
 
+/*
+ * Finds and stops an orphaned listener that no pid file points to anymore.
+ *
+ * Android keeps processes across an in-app update, and older releases
+ * deleted the child pid file after the marker check failed. Scan /proc for a
+ * process whose argv[0] is exactly `path`; anything else (the helper itself,
+ * su, the app) has a different first argument. The pid is not reused while
+ * the process exists, so a match here is safe to signal.
+ */
+static int kill_stale_binary(const char *path) {
+    if (path == NULL || path[0] == '\0') {
+        return 0;
+    }
+    DIR *dir = opendir("/proc");
+    if (dir == NULL) {
+        log_msg("cannot scan /proc for stale listeners: %s", strerror(errno));
+        return 0;
+    }
+    int killed = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (entry->d_name[0] < '0' || entry->d_name[0] > '9') {
+            continue;
+        }
+        char *end = NULL;
+        long value = strtol(entry->d_name, &end, 10);
+        if (end == NULL || *end != '\0' || value <= 1) {
+            continue;
+        }
+        pid_t pid = (pid_t) value;
+        if (pid == getpid()) {
+            continue;
+        }
+        char proc_path[64];
+        snprintf(proc_path, sizeof(proc_path), "/proc/%d/cmdline", (int) pid);
+        int fd = open(proc_path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) {
+            continue;
+        }
+        char buffer[PATH_MAX + 1];
+        ssize_t n = read(fd, buffer, sizeof(buffer) - 1);
+        close(fd);
+        if (n <= 0) {
+            continue;
+        }
+        buffer[n] = '\0';
+        if (strcmp(buffer, path) != 0) {
+            continue;
+        }
+        log_msg("stopping orphaned listener %d (%s)", (int) pid, path);
+        kill(pid, SIGTERM);
+        int waited = 0;
+        while (waited < 3000) {
+            if (kill(pid, 0) != 0 && errno == ESRCH) {
+                break;
+            }
+            sleep_ms(100);
+            waited += 100;
+        }
+        if (waited >= 3000) {
+            kill(pid, SIGKILL);
+        }
+        killed++;
+    }
+    closedir(dir);
+    return killed;
+}
+
 static void stop_child(void) {
     pid_t pid = (pid_t) g_child_pid;
     if (pid <= 1) {
@@ -1106,17 +1180,17 @@ static void cleanup_all(void) {
     if (g_scope == CLEAN_ALL || g_scope == CLEAN_TPROXY) {
         char path[PATH_MAX];
         snprintf(path, sizeof(path), "%s/root-tproxy-child.pid", g_work);
-        kill_pid_file(path, "hev-socks5-tproxy");
+        kill_pid_file(path, TPROXY_CHILD_MARKER);
     }
     if (g_scope == CLEAN_ALL || g_scope == CLEAN_HYBRID) {
         char path[PATH_MAX];
         snprintf(path, sizeof(path), "%s/root-hybrid-child.pid", g_work);
-        kill_pid_file(path, "hev-socks5-tproxy");
+        kill_pid_file(path, TPROXY_CHILD_MARKER);
     }
     if (g_scope == CLEAN_ALL || g_scope == CLEAN_TETHER) {
         char path[PATH_MAX];
         snprintf(path, sizeof(path), "%s/root-tether-child.pid", g_work);
-        kill_pid_file(path, "hev-socks5-tproxy");
+        kill_pid_file(path, TPROXY_CHILD_MARKER);
     }
     if (g_scope == CLEAN_ALL || g_scope == CLEAN_BPF) {
         stop_bpf2socks_recorded();
@@ -2808,8 +2882,11 @@ static int cmd_tether(int argc, char **argv) {
     char child_pid_path[PATH_MAX];
     snprintf(child_pid_path, sizeof(child_pid_path),
              "%s/root-tether-child.pid", g_work);
-    kill_pid_file(child_pid_path, "hev-socks5-tproxy");
+    kill_pid_file(child_pid_path, TPROXY_CHILD_MARKER);
     unlink(child_pid_path);
+    /* A pid file may be gone (older release deleted it) or point at a
+     * recycled pid. Sweep the executable path before binding the same port. */
+    kill_stale_binary(binary);
     cleanup_rules(CLEAN_TETHER);
 
     char config_path[PATH_MAX];
@@ -2969,8 +3046,11 @@ static int cmd_tproxy(int argc, char **argv) {
     char child_pid_path[PATH_MAX];
     snprintf(child_pid_path, sizeof(child_pid_path),
              "%s/root-tproxy-child.pid", g_work);
-    kill_pid_file(child_pid_path, "hev-socks5-tproxy");
+    kill_pid_file(child_pid_path, TPROXY_CHILD_MARKER);
     unlink(child_pid_path);
+    /* A pid file may be gone (older release deleted it) or point at a
+     * recycled pid. Sweep the executable path before binding the same port. */
+    kill_stale_binary(binary);
     cleanup_rules(CLEAN_TPROXY);
 
     char config_path[PATH_MAX];
@@ -3078,8 +3158,11 @@ static int cmd_hybrid(int argc, char **argv) {
     char child_pid_path[PATH_MAX];
     snprintf(child_pid_path, sizeof(child_pid_path),
              "%s/root-hybrid-child.pid", g_work);
-    kill_pid_file(child_pid_path, "hev-socks5-tproxy");
+    kill_pid_file(child_pid_path, TPROXY_CHILD_MARKER);
     unlink(child_pid_path);
+    /* A pid file may be gone (older release deleted it) or point at a
+     * recycled pid. Sweep the executable path before binding the same port. */
+    kill_stale_binary(binary);
     cleanup_rules(CLEAN_HYBRID);
 
     write_owner_pid_file("root-hybrid.pid");

@@ -1,0 +1,578 @@
+From 969915d82c8d84d6055ff4612925cd835715c745 Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 11:10:16 +0000
+Subject: [PATCH] root: add tether client scan for MAC filter
+
+---
+ .../com/appshub/bettbox/plugins/RootPlugin.kt |  48 +++++++
+ .../appshub/bettbox/plugins/ServicePlugin.kt  |   6 +
+ .../appshub/bettbox/plugins/TetherClients.kt  |  75 ++++++++++
+ arb/intl_en.arb                               |   5 +
+ arb/intl_zh_CN.arb                            |   5 +
+ arb/intl_zh_TC.arb                            |   5 +
+ lib/l10n/intl/messages_en.dart                |  13 ++
+ lib/l10n/intl/messages_zh_CN.dart             |   7 +
+ lib/l10n/intl/messages_zh_TC.dart             |   7 +
+ lib/l10n/l10n.dart                            |  50 +++++++
+ lib/plugins/service.dart                      |  43 ++++++
+ lib/views/config/network.dart                 | 135 ++++++++++++++++++
+ 12 files changed, 399 insertions(+)
+ create mode 100644 android/app/src/main/kotlin/com/appshub/bettbox/plugins/TetherClients.kt
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index e5f414c..a7906b7 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -299,6 +299,27 @@ object RootPlugin {
+         if (mode == "allow" || mode == "deny") mode to macs else "off" to ""
+     }.getOrDefault("off" to "")
+ 
++    /**
++     * Lists neighbors on tether interfaces for the MAC filter dialog.
++     *
++     * `ip neigh show` reports both IPv4 and IPv6 entries. Android hides the
++     * neighbor table from ordinary apps, so this runs through su; a null
++     * result means root access or the `ip` tool is unavailable, which the UI
++     * must not confuse with "no clients connected".
++     */
++    fun scanTetherClients(): List<Map<String, String>>? {
++        val output = runSuCaptureOrNull("ip neigh show 2>/dev/null", 8)
++            ?: return null
++        return TetherClients.parse(output).map {
++            mapOf(
++                "ip" to it.ip,
++                "mac" to it.mac,
++                "iface" to it.iface,
++                "state" to it.state,
++            )
++        }
++    }
++
+     private suspend fun startTetherLocked(options: VpnOptions): Boolean {
+         val context = BettboxApplication.getAppContext()
+         val workDir = File(context.filesDir, "root/$TETHER_DIR").apply { mkdirs() }
+@@ -1490,6 +1511,33 @@ object RootPlugin {
+         }.getOrDefault("")
+     }
+ 
++    /**
++     * Like [runSuCapture], but returns null when su is denied, the command is
++     * missing or it exits non-zero. An empty string is a successful command
++     * with no output (for example a neighbor table with no entries).
++     */
++    private fun runSuCaptureOrNull(command: String, timeoutSeconds: Long): String? =
++        runCatching {
++            val context = BettboxApplication.getAppContext()
++            val outFile = File(context.cacheDir, "root-sudiag-${System.nanoTime()}.txt")
++            try {
++                val helper = ProcessBuilder("su", "-c", command)
++                    .redirectErrorStream(true)
++                    .redirectOutput(outFile)
++                    .start()
++                if (!helper.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
++                    helper.destroy()
++                    return@runCatching null
++                }
++                if (helper.exitValue() != 0) {
++                    return@runCatching null
++                }
++                outFile.readText().trim()
++            } finally {
++                outFile.delete()
++            }
++        }.getOrNull()
++
+     private fun stopRedirCapture(workDir: File, blocking: Boolean) {
+         val pidFile = File(workDir, REDIR_PID_FILE)
+         val hadRedir = redirMode || redirHelper != null || pidFile.exists()
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
+index 2ac36ef..bb49218 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
+@@ -109,6 +109,12 @@ class ServicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
+                         }
+                 }
+             }
++            "scanTetherClients" -> {
++                Thread {
++                    val clients = RootPlugin.scanTetherClients()
++                    mainHandler.post { result.success(clients) }
++                }.start()
++            }
+             "isSmartStopped" -> result.success(GlobalState.isSmartStopped)
+             "requestSmartAutoStopCheck" -> {
+                 VpnPlugin.requestSmartAutoStopCheck()
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/TetherClients.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/TetherClients.kt
+new file mode 100644
+index 0000000..24dea12
+--- /dev/null
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/TetherClients.kt
+@@ -0,0 +1,75 @@
++package com.appshub.bettbox.plugins
++
++/**
++ * A neighbor entry seen on a hotspot, USB or Bluetooth tether interface.
++ *
++ * The entry is deliberately simple: [ip] is only used for display, while
++ * [mac] is what the filter setting stores. Android has no portable API for
++ * listing tethered clients, so the caller runs `ip neigh show` as root and
++ * passes the output through [TetherClients.parse].
++ */
++data class TetherClient(
++    val ip: String,
++    val mac: String,
++    val iface: String,
++    val state: String,
++)
++
++/**
++ * Parser for `ip neigh show` output. No Android classes are used here so the
++ * parser runs in host tests as well as on the device.
++ */
++object TetherClients {
++    /** Enough for a crowded hotspot; the UI is not a network scanner. */
++    const val MAX_RESULTS = 64
++
++    // Keep in sync with g_tether_patterns in helper/root-tun.c. A trailing
++    // '+' matches by prefix; anything else must match the interface exactly.
++    private val patterns = listOf(
++        "ap+",
++        "swlan+",
++        "softap+",
++        "rndis+",
++        "usb+",
++        "ncm+",
++        "bt-pan",
++    )
++
++    private val macPattern = Regex("^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
++
++    fun isTetherInterface(name: String): Boolean =
++        patterns.any { matches(name, it) }
++
++    private fun matches(name: String, pattern: String): Boolean =
++        if (pattern.endsWith("+")) {
++            name.startsWith(pattern.dropLast(1))
++        } else {
++            name == pattern
++        }
++
++    fun parse(output: String): List<TetherClient> {
++        val result = LinkedHashSet<TetherClient>()
++        for (raw in output.lineSequence()) {
++            val line = raw.trim()
++            if (line.isEmpty()) continue
++
++            // <address> dev <iface> lladdr <mac> [flags/state]
++            val parts = line.split(WHITESPACE)
++            if (parts.size < 5 || parts[1] != "dev") continue
++            val iface = parts[2]
++            if (!isTetherInterface(iface)) continue
++
++            val lladdr = parts.indexOf("lladdr")
++            if (lladdr < 0 || lladdr + 1 >= parts.size) continue
++            val mac = parts[lladdr + 1].lowercase()
++            if (!macPattern.matches(mac)) continue
++
++            val state = parts.drop(lladdr + 2).joinToString(" ")
++            result.add(TetherClient(parts[0], mac, iface, state))
++            if (result.size >= MAX_RESULTS) break
++        }
++        return result.toList()
++    }
++
++    private val WHITESPACE = Regex("\\s+")
++}
+diff --git a/arb/intl_en.arb b/arb/intl_en.arb
+index 9790c52..f5ebc1b 100644
+--- a/arb/intl_en.arb
++++ b/arb/intl_en.arb
+@@ -435,6 +435,11 @@
+   "rootTetherFilterInvalid": "Invalid MAC address",
+   "rootTetherFilterEmpty": "Enter at least one MAC address",
+   "rootTetherFilterTooMany": "At most 16 MAC addresses",
++  "rootTetherScan": "Scan connected clients",
++  "rootTetherScanning": "Scanning...",
++  "rootTetherScanEmpty": "No connected clients found",
++  "rootTetherScanFailed": "Scan failed; check ROOT access",
++  "rootTetherScanHint": "Tap a client to add its MAC",
+   "options": "Options",
+   "loopback": "Loopback Unlock",
+   "loopbackDesc": "UWP loopback unlocking tool",
+diff --git a/arb/intl_zh_CN.arb b/arb/intl_zh_CN.arb
+index 5b0a192..64d7c5f 100644
+--- a/arb/intl_zh_CN.arb
++++ b/arb/intl_zh_CN.arb
+@@ -435,6 +435,11 @@
+   "rootTetherFilterInvalid": "MAC 地址格式无效",
+   "rootTetherFilterEmpty": "至少输入一个 MAC 地址",
+   "rootTetherFilterTooMany": "最多 16 个 MAC 地址",
++  "rootTetherScan": "扫描已连接客户端",
++  "rootTetherScanning": "扫描中…",
++  "rootTetherScanEmpty": "未发现已连接客户端",
++  "rootTetherScanFailed": "扫描失败，请确认 ROOT 权限",
++  "rootTetherScanHint": "点按客户端可加入其 MAC",
+   "options": "选项",
+   "loopback": "回环解锁工具",
+   "loopbackDesc": "用于 UWP 回环解锁",
+diff --git a/arb/intl_zh_TC.arb b/arb/intl_zh_TC.arb
+index 092f9c0..b28350e 100644
+--- a/arb/intl_zh_TC.arb
++++ b/arb/intl_zh_TC.arb
+@@ -435,6 +435,11 @@
+   "rootTetherFilterInvalid": "MAC 位址格式無效",
+   "rootTetherFilterEmpty": "至少輸入一個 MAC 位址",
+   "rootTetherFilterTooMany": "最多 16 個 MAC 位址",
++  "rootTetherScan": "掃描已連線用戶端",
++  "rootTetherScanning": "掃描中…",
++  "rootTetherScanEmpty": "未發現已連線用戶端",
++  "rootTetherScanFailed": "掃描失敗，請確認 ROOT 權限",
++  "rootTetherScanHint": "點按用戶端可加入其 MAC",
+   "options": "選項",
+   "loopback": "迴環解鎖工具",
+   "loopbackDesc": "用於 UWP 迴環解鎖",
+diff --git a/lib/l10n/intl/messages_en.dart b/lib/l10n/intl/messages_en.dart
+index 0e79948..e70be96 100644
+--- a/lib/l10n/intl/messages_en.dart
++++ b/lib/l10n/intl/messages_en.dart
+@@ -2319,6 +2319,19 @@ class MessageLookup extends MessageLookupByLibrary {
+     "rootTetherFilterTooMany": MessageLookupByLibrary.simpleMessage(
+       "At most 16 MAC addresses",
+     ),
++    "rootTetherScan": MessageLookupByLibrary.simpleMessage(
++      "Scan connected clients",
++    ),
++    "rootTetherScanEmpty": MessageLookupByLibrary.simpleMessage(
++      "No connected clients found",
++    ),
++    "rootTetherScanFailed": MessageLookupByLibrary.simpleMessage(
++      "Scan failed; check ROOT access",
++    ),
++    "rootTetherScanHint": MessageLookupByLibrary.simpleMessage(
++      "Tap a client to add its MAC",
++    ),
++    "rootTetherScanning": MessageLookupByLibrary.simpleMessage("Scanning..."),
+     "rotatingCircle": MessageLookupByLibrary.simpleMessage("Rotating Circle"),
+     "rotatingPlain": MessageLookupByLibrary.simpleMessage("Rotating Plain"),
+     "routeAddCount": m75,
+diff --git a/lib/l10n/intl/messages_zh_CN.dart b/lib/l10n/intl/messages_zh_CN.dart
+index da392de..4442d7e 100644
+--- a/lib/l10n/intl/messages_zh_CN.dart
++++ b/lib/l10n/intl/messages_zh_CN.dart
+@@ -1739,6 +1739,13 @@ class MessageLookup extends MessageLookupByLibrary {
+     "rootTetherFilterTooMany": MessageLookupByLibrary.simpleMessage(
+       "最多 16 个 MAC 地址",
+     ),
++    "rootTetherScan": MessageLookupByLibrary.simpleMessage("扫描已连接客户端"),
++    "rootTetherScanEmpty": MessageLookupByLibrary.simpleMessage("未发现已连接客户端"),
++    "rootTetherScanFailed": MessageLookupByLibrary.simpleMessage(
++      "扫描失败，请确认 ROOT 权限",
++    ),
++    "rootTetherScanHint": MessageLookupByLibrary.simpleMessage("点按客户端可加入其 MAC"),
++    "rootTetherScanning": MessageLookupByLibrary.simpleMessage("扫描中…"),
+     "rotatingCircle": MessageLookupByLibrary.simpleMessage("单圆自转"),
+     "rotatingPlain": MessageLookupByLibrary.simpleMessage("灵板翻转"),
+     "routeAddCount": m75,
+diff --git a/lib/l10n/intl/messages_zh_TC.dart b/lib/l10n/intl/messages_zh_TC.dart
+index f024639..257fa76 100644
+--- a/lib/l10n/intl/messages_zh_TC.dart
++++ b/lib/l10n/intl/messages_zh_TC.dart
+@@ -1749,6 +1749,13 @@ class MessageLookup extends MessageLookupByLibrary {
+     "rootTetherFilterTooMany": MessageLookupByLibrary.simpleMessage(
+       "最多 16 個 MAC 位址",
+     ),
++    "rootTetherScan": MessageLookupByLibrary.simpleMessage("掃描已連線用戶端"),
++    "rootTetherScanEmpty": MessageLookupByLibrary.simpleMessage("未發現已連線用戶端"),
++    "rootTetherScanFailed": MessageLookupByLibrary.simpleMessage(
++      "掃描失敗，請確認 ROOT 權限",
++    ),
++    "rootTetherScanHint": MessageLookupByLibrary.simpleMessage("點按用戶端可加入其 MAC"),
++    "rootTetherScanning": MessageLookupByLibrary.simpleMessage("掃描中…"),
+     "rotatingCircle": MessageLookupByLibrary.simpleMessage("單圓自轉"),
+     "rotatingPlain": MessageLookupByLibrary.simpleMessage("靈板翻轉"),
+     "routeAddCount": m75,
+diff --git a/lib/l10n/l10n.dart b/lib/l10n/l10n.dart
+index ed59503..39293a1 100644
+--- a/lib/l10n/l10n.dart
++++ b/lib/l10n/l10n.dart
+@@ -3600,6 +3600,56 @@ class AppLocalizations {
+     );
+   }
+ 
++  /// `Scan connected clients`
++  String get rootTetherScan {
++    return Intl.message(
++      'Scan connected clients',
++      name: 'rootTetherScan',
++      desc: '',
++      args: [],
++    );
++  }
++
++  /// `Scanning...`
++  String get rootTetherScanning {
++    return Intl.message(
++      'Scanning...',
++      name: 'rootTetherScanning',
++      desc: '',
++      args: [],
++    );
++  }
++
++  /// `No connected clients found`
++  String get rootTetherScanEmpty {
++    return Intl.message(
++      'No connected clients found',
++      name: 'rootTetherScanEmpty',
++      desc: '',
++      args: [],
++    );
++  }
++
++  /// `Scan failed; check ROOT access`
++  String get rootTetherScanFailed {
++    return Intl.message(
++      'Scan failed; check ROOT access',
++      name: 'rootTetherScanFailed',
++      desc: '',
++      args: [],
++    );
++  }
++
++  /// `Tap a client to add its MAC`
++  String get rootTetherScanHint {
++    return Intl.message(
++      'Tap a client to add its MAC',
++      name: 'rootTetherScanHint',
++      desc: '',
++      args: [],
++    );
++  }
++
+   /// `Options`
+   String get options {
+     return Intl.message('Options', name: 'options', desc: '', args: []);
+diff --git a/lib/plugins/service.dart b/lib/plugins/service.dart
+index 63df5e7..0c685a8 100644
+--- a/lib/plugins/service.dart
++++ b/lib/plugins/service.dart
+@@ -11,6 +11,36 @@ typedef NativeEventCallback = Future<void> Function(
+   dynamic arguments,
+ );
+ 
++/// A client visible on a hotspot, USB or Bluetooth tether interface.
++class TetherClient {
++  const TetherClient({
++    required this.ip,
++    required this.mac,
++    required this.iface,
++    required this.state,
++  });
++
++  final String ip;
++  final String mac;
++  final String iface;
++  final String state;
++
++  static TetherClient? fromMap(Object? value) {
++    if (value is! Map) return null;
++    final ip = value['ip'];
++    final mac = value['mac'];
++    final iface = value['iface'];
++    final state = value['state'];
++    if (ip is! String ||
++        mac is! String ||
++        iface is! String ||
++        state is! String) {
++      return null;
++    }
++    return TetherClient(ip: ip, mac: mac, iface: iface, state: state);
++  }
++}
++
+ class Service {
+   static final Service _instance = Service._internal();
+   final MethodChannel methodChannel = const MethodChannel('service');
+@@ -119,6 +149,19 @@ class Service {
+       methodChannel.invokeMethod<bool>('reloadRootAccess', {
+         'accessControl': accessControlJson,
+       });
++
++  /// Lists clients currently known to the kernel on tether interfaces.
++  /// Returns null when ROOT access or the `ip` tool is unavailable.
++  Future<List<TetherClient>?> scanTetherClients() async {
++    final result = await methodChannel.invokeMethod<List<dynamic>>(
++      'scanTetherClients',
++    );
++    if (result == null) return null;
++    return result
++        .map(TetherClient.fromMap)
++        .whereType<TetherClient>()
++        .toList(growable: false);
++  }
+ }
+ 
+ Service? get service => system.isAndroid ? Service() : null;
+diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
+index f6c9b58..90d563d 100644
+--- a/lib/views/config/network.dart
++++ b/lib/views/config/network.dart
+@@ -3,6 +3,7 @@ import 'dart:async';
+ import 'package:bett_box/common/common.dart';
+ import 'package:bett_box/enum/enum.dart';
+ import 'package:bett_box/models/models.dart';
++import 'package:bett_box/plugins/service.dart';
+ import 'package:bett_box/providers/providers.dart';
+ import 'package:bett_box/state.dart';
+ import 'package:bett_box/widgets/widgets.dart';
+@@ -248,6 +249,9 @@ class _RootTetherFilterItemState extends ConsumerState<RootTetherFilterItem> {
+   Future<void> _edit() async {
+     var mode = _mode;
+     String? error;
++    List<TetherClient>? clients;
++    var scanning = false;
++    var scanFailed = false;
+     final controller = TextEditingController(text: _macs.replaceAll(',', '\n'));
+     final result = await globalState.showCommonDialog<bool>(
+       child: StatefulBuilder(
+@@ -322,6 +326,137 @@ class _RootTetherFilterItemState extends ConsumerState<RootTetherFilterItem> {
+                     });
+                   },
+                 ),
++                Align(
++                  alignment: Alignment.centerLeft,
++                  child: OutlinedButton.icon(
++                    onPressed: scanning
++                        ? null
++                        : () async {
++                            setDialogState(() {
++                              scanning = true;
++                              scanFailed = false;
++                              clients = null;
++                            });
++                            try {
++                              final found = await service?.scanTetherClients();
++                              if (!context.mounted) return;
++                              setDialogState(() {
++                                scanning = false;
++                                clients = found;
++                                scanFailed = found == null;
++                              });
++                            } catch (_) {
++                              if (!context.mounted) return;
++                              setDialogState(() {
++                                scanning = false;
++                                clients = null;
++                                scanFailed = true;
++                              });
++                            }
++                          },
++                    icon: scanning
++                        ? const SizedBox(
++                            width: 16,
++                            height: 16,
++                            child: CircularProgressIndicator(strokeWidth: 2),
++                          )
++                        : const AppIcon(Icons.search, size: 18),
++                    label: Text(
++                      scanning
++                          ? appLocalizations.rootTetherScanning
++                          : appLocalizations.rootTetherScan,
++                    ),
++                  ),
++                ),
++                if (scanFailed)
++                  Text(
++                    appLocalizations.rootTetherScanFailed,
++                    style: TextStyle(color: context.colorScheme.error),
++                  )
++                else if (clients != null) ...[
++                  if (clients!.isEmpty)
++                    Text(appLocalizations.rootTetherScanEmpty)
++                  else ...[
++                    Text(
++                      appLocalizations.rootTetherScanHint,
++                      style: context.textTheme.bodySmall,
++                    ),
++                    SizedBox(
++                      height: 168,
++                      child: DecoratedBox(
++                        decoration: BoxDecoration(
++                          border: Border.all(
++                            color: context.colorScheme.outlineVariant,
++                          ),
++                          borderRadius: BorderRadius.circular(8),
++                        ),
++                        child: ListView.builder(
++                          padding: EdgeInsets.zero,
++                          itemCount: clients!.length,
++                          itemBuilder: (context, index) {
++                            final client = clients![index];
++                            final added = controller.text
++                                .split(RegExp(r'[\s,]+'))
++                                .any(
++                                  (token) =>
++                                      token.isNotEmpty &&
++                                      token.toLowerCase() == client.mac,
++                                );
++                            return ListTile(
++                              dense: true,
++                              visualDensity: VisualDensity.compact,
++                              leading: AppIcon(
++                                added
++                                    ? Icons.check_circle
++                                    : Icons.devices_other,
++                                size: 20,
++                                color: added
++                                    ? context.colorScheme.primary
++                                    : null,
++                              ),
++                              title: Text(client.ip),
++                              subtitle: Text(
++                                [
++                                  client.mac,
++                                  client.iface,
++                                  if (client.state.isNotEmpty) client.state,
++                                ].join(' · '),
++                              ),
++                              onTap: () {
++                                final tokens = controller.text
++                                    .split(RegExp(r'[\s,]+'))
++                                    .where((token) => token.isNotEmpty)
++                                    .toList();
++                                if (tokens.any(
++                                  (token) => token.toLowerCase() == client.mac,
++                                )) {
++                                  return;
++                                }
++                                if (tokens.length >= _maxMacs) {
++                                  setDialogState(() {
++                                    error = appLocalizations
++                                        .rootTetherFilterTooMany;
++                                  });
++                                  return;
++                                }
++                                controller.text = [
++                                  ...tokens,
++                                  client.mac,
++                                ].join('\n');
++                                controller.selection = TextSelection.collapsed(
++                                  offset: controller.text.length,
++                                );
++                                setDialogState(() {
++                                  error = null;
++                                });
++                              },
++                            );
++                          },
++                        ),
++                      ),
++                    ),
++                  ],
++                ],
+                 IdleFocusBuilder(
+                   builder: (_, focusNode) => TvTextField(
+                     focusNode: focusNode,
+-- 
+2.56.1
+

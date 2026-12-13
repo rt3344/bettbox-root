@@ -2108,3 +2108,69 @@ App UID，原有规则完全覆盖不到。
 - bot5 日志确认
   `tg outbox sent (name=Bettbox-1.20.4-root.37-arm64-v8a-slim.apk,
   bytes=50829057)` 于 2026-12-13 10:59:12 UTC。
+
+## root.38 — 热点客户端扫描与点选（2026-12-13）
+
+需求：root.37 的 MAC 过滤只能手动输入 MAC；需要在过滤设置里看到当前
+热点/USB/蓝牙客户端，并点选加入列表。
+
+实现（`patches/0037-root-tether-client-scan.patch`）：
+
+- 新增 `TetherClients.kt` 纯 Kotlin 解析器：读取 `ip neigh show` 的
+  IPv4/IPv6 输出，只保留 `ap+`、`swlan+`、`softap+`、`rndis+`、`usb+`、
+  `ncm+`、`bt-pan` 接口（与 helper 同一套前缀规则），校验并小写化 MAC，
+  按 IP/MAC/接口去重，最多返回 64 条。
+- `RootPlugin.scanTetherClients` 通过 su 执行 `ip neigh show`；ROOT 被拒、
+  `ip` 不存在或命令非零退出时返回 null，与「命令成功但邻居表为空」
+  区分，界面不会把权限失败误报成没有客户端。
+- `ServicePlugin` 的 `service` channel 新增 `scanTetherClients`，在后台
+  线程执行，结果回主线程。
+- Dart 侧新增 `TetherClient` 模型与 `Service.scanTetherClients`；MAC 过滤
+  对话框新增「扫描已连接客户端」按钮、扫描中状态、失败/空结果提示，以及
+  客户端列表（IP、MAC、接口、邻居状态）。点按客户端把 MAC 追加到文本框，
+  已加入的显示勾选，仍受 16 个上限约束；关闭过滤模式不受影响。
+- 新增 en / zh_CN / zh_TC 文案；扫描只读取内核邻居表，不修改任何规则，
+  扫描结果仍需确认保存并重启 VPN 后生效。
+
+同一版本的后端修复（`patches/0038-root-stale-tproxy-recovery.patch`）：
+
+- 根因：TPROXY/hybrid/tether 用 `hev-socks5-tproxy` 校验 pid 文件里的
+  `/data/local/tmp/bettbox-hev-tproxy` 进程，字符串永远不匹配；校验失败
+  后又删除 pid 文件，旧监听器继续占用 7895/7896，之后每次启动都在
+  `spawn_child` 阶段失败，只留下 `cannot start hev-socks5-tproxy`。
+- helper 的 marker 改为实际安装名 `bettbox-hev-tproxy`；启动 TPROXY、
+  hybrid、tether 前先 `kill_pid_file`，再扫描 `/proc`，按 argv[0] 精确
+  回收没有 pid 文件的孤儿监听器。这样从含错误的旧版本升级也能直接恢复，
+  不需要重启手机。
+- 安装 helper/监听器改为写同目录临时文件再 `rename`，运行中的旧二进制
+  不会让安装报 `ETXTBSY`；新 helper 启动后即可回收旧进程。
+- helper 状态文件报错时，Kotlin 日志附带 `root-tun.log` 尾部（子进程退出
+  状态与 `hev-tproxy.log` 的 bind 错误），不再只显示最后一行。
+- 新增 `helper/tests/stale-listener-test.c` 与
+  `scripts/test-stale-listener.sh`：用真实子进程验证 marker 校验和
+  `/proc` 扫描都能终止 argv[0] 匹配的监听器，且不误杀其他进程。
+
+验证：
+
+- 新增 `scripts/test-tether-clients.sh` 与 `TetherClientsTest.kt`：覆盖
+  IPv4/IPv6、tether 前缀、`bt-pan` 精确匹配、大小写 MAC、无 lladdr、
+  非法 MAC、去重、64 条上限，全部通过。
+- `flutter analyze` 无问题；补丁栈重放 38/38。
+- `scripts/test-stale-listener.sh` 通过；`test-tether-clients`、
+  `test-root-access` 通过。
+
+交付 APK（2026-12-13，full + slim 已发送）：
+
+- full: `Bettbox-1.20.4-root.38-arm64-v8a.apk`, 50,780,646 字节,
+  sha256 `86cd36b9db286832f032c5173f62e525d4ad340bd2e9d79d26f8b4b861db0870`；
+  v2 签名, cert SHA-256 `857b5056…1278b9`。
+- slim: `Bettbox-1.20.4-root.38-arm64-v8a-slim.apk`, 50,833,153 字节,
+  sha256 `87b73796e81ac795f4105ebc0b98458ccf0b300290bd8e77c74db479c7729c91`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，native-code 仅 `arm64-v8a`。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.38`,
+  versionCode `2026120939`。
+- bot5 outbox 于 2026-12-13 11:42:09 UTC 接受两文件。
+
+待办：设备日志显示后端切换仍需 15–23 秒，因为每个 UID 段各起一个
+`iptables`/`ip` 进程；root.39 将改为 `iptables-restore` + `ip -batch`
+批量写入。

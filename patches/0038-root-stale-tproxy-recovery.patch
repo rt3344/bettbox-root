@@ -1,0 +1,131 @@
+From 3e79764105ac5ecaf3cabf704b2f23a646f9426b Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 11:29:42 +0000
+Subject: [PATCH] root: reap stale TPROXY listeners before binding
+
+---
+ .../com/appshub/bettbox/plugins/RootPlugin.kt | 45 ++++++++++++++-----
+ 1 file changed, 35 insertions(+), 10 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index a7906b7..3d6b68f 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -66,6 +66,10 @@ object RootPlugin {
+     private const val TUN_BINARY = "libbettbox-root-tunfd.so"
+     private const val TUN_TMP_BINARY = "/data/local/tmp/bettbox-root-tun"
+     private const val TPROXY_TMP_BINARY = "/data/local/tmp/bettbox-hev-tproxy"
++    /* Must match argv[0] of both installed hev listeners. Checking only
++     * "hev-socks5-tproxy" (the vendored .so name) never matched the copied
++     * /data/local/tmp binary, so a stale listener was left holding 7895. */
++    private const val TPROXY_CHILD_MARKER = "bettbox-hev-tproxy"
+     private const val BPF2SOCKS_TMP_BINARY = "/data/local/tmp/bettbox-bpf2socks"
+     private const val TETHER_TMP_BINARY = "/data/local/tmp/bettbox-root-tun-tether"
+     private const val TETHER_TPROXY_TMP_BINARY = "/data/local/tmp/bettbox-hev-tproxy-tether"
+@@ -404,7 +408,12 @@ object RootPlugin {
+                 return true
+             }
+             readError(statusFile)?.let {
+-                ServicePlugin.appWarn(TAG, "Root tether helper failed: $it")
++                val detail = tunLogTail(workDir)
++                ServicePlugin.appWarn(
++                    TAG,
++                    "Root tether helper failed: $it" +
++                        (if (detail.isBlank()) "" else " | $detail")
++                )
+                 stopTetherLocked(workDir, blocking = true)
+                 return false
+             }
+@@ -932,7 +941,7 @@ object RootPlugin {
+         statusFile.delete()
+         killStale(pidFile, "bettbox-root-tun")
+         val staleChild = runCatching { childPidFile.readText().trim().toInt() }.getOrNull()
+-        killVerifiedPid(staleChild, "hev-socks5-tproxy")
++        killVerifiedPid(staleChild, TPROXY_CHILD_MARKER)
+         childPidFile.delete()
+ 
+         if (!binary.exists()) {
+@@ -1008,7 +1017,12 @@ object RootPlugin {
+                 return true
+             }
+             readError(statusFile)?.let {
+-                ServicePlugin.appError(TAG, "Root TPROXY helper failed: $it")
++                val detail = tunLogTail(workDir)
++                ServicePlugin.appError(
++                    TAG,
++                    "Root TPROXY helper failed: $it" +
++                        (if (detail.isBlank()) "" else " | $detail")
++                )
+                 stopInternal(blocking = true)
+                 return false
+             }
+@@ -1055,7 +1069,7 @@ object RootPlugin {
+         statusFile.delete()
+         killStale(pidFile, "bettbox-root-tun")
+         val staleChild = runCatching { childPidFile.readText().trim().toInt() }.getOrNull()
+-        killVerifiedPid(staleChild, "hev-socks5-tproxy")
++        killVerifiedPid(staleChild, TPROXY_CHILD_MARKER)
+         childPidFile.delete()
+ 
+         if (!binary.exists()) {
+@@ -1140,7 +1154,12 @@ object RootPlugin {
+                 return true
+             }
+             readError(statusFile)?.let {
+-                ServicePlugin.appError(TAG, "Root HYBRID helper failed: $it")
++                val detail = tunLogTail(workDir)
++                ServicePlugin.appError(
++                    TAG,
++                    "Root HYBRID helper failed: $it" +
++                        (if (detail.isBlank()) "" else " | $detail")
++                )
+                 stopInternal(blocking = true)
+                 return false
+             }
+@@ -1571,7 +1590,7 @@ object RootPlugin {
+             pidFile.exists() || childPidFile.exists()
+ 
+         val childPid = runCatching { childPidFile.readText().trim().toInt() }.getOrNull()
+-        killVerifiedPid(childPid, "hev-socks5-tproxy")
++        killVerifiedPid(childPid, TPROXY_CHILD_MARKER)
+         val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
+         killVerifiedPid(pid, "bettbox-root-tun")
+         val child = tproxyHelper
+@@ -1598,7 +1617,7 @@ object RootPlugin {
+             pidFile.exists() || childPidFile.exists()
+ 
+         val childPid = runCatching { childPidFile.readText().trim().toInt() }.getOrNull()
+-        killVerifiedPid(childPid, "hev-socks5-tproxy")
++        killVerifiedPid(childPid, TPROXY_CHILD_MARKER)
+         val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
+         killVerifiedPid(pid, "bettbox-root-tun")
+         val child = hybridHelper
+@@ -1659,7 +1678,7 @@ object RootPlugin {
+             pidFile.exists() || childPidFile.exists()
+ 
+         val childPid = runCatching { childPidFile.readText().trim().toInt() }.getOrNull()
+-        killVerifiedPid(childPid, "hev-socks5-tproxy")
++        killVerifiedPid(childPid, TPROXY_CHILD_MARKER)
+         val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
+         killVerifiedPid(pid, "bettbox-root-tun")
+         val child = tetherHelper
+@@ -1698,8 +1717,14 @@ object RootPlugin {
+ 
+     private fun installFile(source: File, destination: String, label: String): Boolean {
+         return try {
+-            val command = "cat > ${shellQuote(destination)} && " +
+-                "chmod 700 ${shellQuote(destination)}"
++            // Write a sibling and rename it over the destination. `cat > dest`
++            // fails with ETXTBSY while a stale root helper is still running
++            // from that path; rename replaces the directory entry and lets
++            // the new helper start and reap the orphan.
++            val staged = "$destination.new"
++            val command = "cat > ${shellQuote(staged)} && " +
++                "chmod 700 ${shellQuote(staged)} && " +
++                "mv -f ${shellQuote(staged)} ${shellQuote(destination)}"
+             val installer = ProcessBuilder("su", "-c", command)
+                 .redirectErrorStream(true)
+                 .start()
+-- 
+2.56.1
+

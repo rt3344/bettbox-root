@@ -10,7 +10,7 @@
 - 从 root.28 起每次交付：提交源码后打 annotated tag `root.N`，tag message
   记录 versionCode 与全量/slim 产物的 sha256。
 - `work/` 与 `dist/` 是可重建的构建缓存与产物，不进入 git。
-- root.1–root.37 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
+- root.1–root.38 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
   对应小节；导入前的真实代码提交历史见 `history/`。
 
 ## 补丁栈索引
@@ -53,6 +53,8 @@
 | 0034 | `0034-root-access-reload-tip.patch` | root: suppress restart tip after access-control reload |
 | 0035 | `0035-root-tether-capture.patch` | root: proxy hotspot and USB tethering clients |
 | 0036 | `0036-root-tether-mac-filter.patch` | root: add optional MAC filter for tether capture |
+| 0037 | `0037-root-tether-client-scan.patch` | root: add tether client scan for MAC filter |
+| 0038 | `0038-root-stale-tproxy-recovery.patch` | root: reap stale TPROXY listeners before binding |
 
 root.33 不含新补丁，只修复 helper 的 16KB 页对齐并在构建时校验全部
 arm64 原生库。
@@ -79,6 +81,19 @@ root.37 新增 0036：热点捕获的可选客户端 MAC 过滤，支持「关�
 内」「排除列表内」三种模式，最多 16 个 MAC。过滤在 TPROXY 与 DNS DNAT
 之前执行：未进入代理的客户端仍可正常上网，但不会被代理或 DNS 劫持。
 过滤只决定是否进入代理，不阻断客户端联网，也不应作为强安全边界。
+
+root.38 新增 0037：MAC 过滤对话框可扫描热点/USB/蓝牙客户端，列出 IP、
+MAC、接口与邻居状态，点按把 MAC 加入列表，最多仍为 16 个。扫描以 root
+执行 `ip neigh show`，只保留 tether 接口前缀并校验 MAC；ROOT 权限或
+`ip` 不可用时明确提示失败，仍可手动输入。解析器为纯 Kotlin，带主机回归。
+
+root.38 同时修复 TPROXY/hybrid/tether 的陈旧监听器回收：旧代码用
+`hev-socks5-tproxy` 匹配 `/data/local/tmp/bettbox-hev-tproxy`，永远匹配
+不到，删除 pid 文件后监听器会继续占用 7895/7896，导致后续启动报
+「cannot start hev-socks5-tproxy」。现在 marker 与实际 argv[0] 一致，
+helper 启动前还会扫描 `/proc` 按可执行文件路径回收无 pid 文件的孤儿；
+安装 helper 改为先写临时文件再 rename，避免覆盖运行中二进制时的
+ETXTBSY。状态文件失败时日志会附带 helper 尾部，便于下次定位。
 
 ## 最近交付
 

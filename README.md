@@ -68,6 +68,9 @@ TPROXY 到 7896 端口，再交给同一个核心的 mixed 端口；本机捕获
 - 可选客户端 MAC 过滤（root.37）：关闭 / 仅列表内 / 排除列表内，最多
   16 个 MAC。未进入代理的客户端仍可正常上网，但不会被 TPROXY 或 DNS
   劫持；过滤只按源 MAC，不阻断客户端联网。
+- 过滤设置里可扫描当前热点/USB/蓝牙客户端（root.38），列出 IP、MAC、
+  接口与邻居状态，点按即可把 MAC 加入列表，无需手抄。扫描只读取内核
+  邻居表，客户端长时间无流量时可能不出现。
 - 不代理 ICMP。
 
 ### 按应用分流（root.28）与热生效（root.29）
@@ -134,7 +137,8 @@ App 自身 UID 和 root 始终绕过捕获，避免核心自己的 dial 回环�
 
 - **设置 → 网络**：新增「ROOT 模式」开关、「ROOT 后端」选择、「热点共享
   捕获」开关与「热点客户端过滤」（仅 Android，且只有开启 ROOT 后显示）。
-  热点开关默认关闭，修改后提示重启 VPN。运行中切换后端会热切换捕获层，
+  热点开关默认关闭，修改后提示重启 VPN；过滤对话框可扫描已连接客户端
+  并点选 MAC。运行中切换后端会热切换捕获层，
   成功才保存选择；失败保留原后端。请求 `redir` 而当前网络纯 IPv6 时，
   实际使用 TUN2SOCKS，但设置仍保留用户选择；IPv4 恢复后不会自动切回，
   重启代理或手动切换时按当时网络重新判断。
@@ -200,6 +204,8 @@ scripts/test-root-dns6.sh    TPROXY/hybrid IPv6 DNS DNAT 规则主机回归（�
 scripts/test-root-access.sh  ROOT 按应用分流的 UID 区间与规则生成主机回归（构建后运行，需 kotlinc）
 scripts/test-root-capture-policy.sh  ROOT 后端回退与访问控制热重载决策主机回归（构建后运行，需 kotlinc）
 scripts/test-root-uid.sh     RootUidResolver /proc/net 解析与匹配主机回归（构建后运行，需 kotlinc）
+scripts/test-tether-clients.sh  热点客户端 `ip neigh` 解析主机回归（构建后运行，需 kotlinc）
+scripts/test-stale-listener.sh  陈旧 TPROXY 监听器回收（pid 文件 + /proc 扫描）主机回归
 scripts/test-ndk-match.sh    ANDROID_NDK 与 Gradle ndkVersion 一致性校验的主机回归（无需设备）
 .github/workflows/       每日检查上游 release，自动构建并发布
 upstream-base            补丁栈对应的上游提交
@@ -343,7 +349,10 @@ git format-patch --binary --no-signature -o ../BettboxRoot/patches \
 - 热点共享捕获只覆盖上述接口转发的 TCP/UDP，不代理 ICMP；IPv4 DNS 被
   DNAT 到核心，IPv6 的链路本地/ULA DNS 与 DHCP、mDNS、组播等本地目标
   仍直连。MAC 过滤只决定客户端是否进入代理，不阻断其上网；客户端可
-  随机化或伪造 MAC，不能把该过滤当作强安全边界。
+  随机化或伪造 MAC，不能把该过滤当作强安全边界。客户端扫描依赖
+  `ip neigh show` 与内核邻居表：刚连上但尚未通信的客户端、长时间无流量
+  的条目可能不显示；设备缺少 `ip` 或 ROOT 拒绝 su 时会提示扫描失败，
+  仍可手动输入 MAC。
 - ICMP 不走代理；TUN2SOCKS、TUN (ROOT)、TPROXY 与 hybrid 已同时劫持
   IPv4/IPv6 DNS；纯 REDIRECT 不能代理 IPv6（TCP/UDP 443/DNS 被 REJECT，
   强制回落 IPv4）。root.30/root.31 起，当前网络仅有 IPv6 而没有 IPv4 时，
