@@ -2246,6 +2246,60 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.50 — 自定义域名连通性测试（2026-12-13）
+
+上游 issue #717：用户希望测试当前订阅的各个节点对自定义域名的连通性与
+延迟，用来判断哪个地区的节点访问某站点相对更快。此前只有设置里的全局
+测试链接，代理页只能逐个节点测速，无法一次看到全部节点对某个域名的
+结果。
+
+实现（`0054`）：
+
+- 工具箱新增「域名测试」：输入域名或 http(s) URL（裸域名自动补全
+  `https://`），用当前订阅的全部节点批量请求该地址；结果按延迟升序、
+  失败项按名称排在后面，显示节点类型与具体延迟，并可一键复制文本结果。
+- 复用批量测速的节点收集与并发上限；期望状态码沿用 root.47 的设置，
+  默认为空（接受任意 HTTP 响应），因此拦截页返回的 403/404 仍算连通，
+  与代理页延迟测试语义一致。需要严格判定时可在设置中收紧状态码。
+- 输入校验拒绝空值、含空白、非 http(s) 或缺少主机的地址；纯函数
+  `normalizeDomainTestUrl` / `isDomainTestReachable` /
+  `sortDomainTestDelays` 抽到 `lib/common/domain_test.dart`，新增
+  `test/common/domain_test_test.dart`（4 项）。
+- 批量节点收集从测速页移到 `lib/common/batch_nodes.dart`，测速页、
+  流媒体解锁页和域名测试共用同一份展开与去重逻辑。
+- 页面复用工具页组件与 `TvTextField`，遥控器可用方向键聚焦、确认键
+  开始测试；测试中「停止」只结束本页等待，原生批量请求没有取消接口，
+  已提交的测试会在后台跑完、结果被丢弃。
+- 新增英、简中、繁中、日、韩、俄、波斯七套文案。
+
+验证（2026-12-13）：
+
+- 补丁栈 0001–0054 在干净 `v1.20.4` 树上 `git am --3way` 通过。
+- `flutter analyze` 无问题。
+- `flutter test test/common/domain_test_test.dart
+  test/pages/batch_target_test.dart test/pages/toolbox_tv_test.dart`
+  共 13 项全部通过（域名纯函数 4 项、批量目标 4 项、工具页 TV 交互
+  5 项）。
+- 十三个主机回归全部通过：`test-root-access`、`test-root-dns6`、
+  `test-root-capture-policy`（54 项）、`test-rule-batching`、
+  `test-stale-listener`、`test-root-uid`、`test-tether-clients`、
+  `test-tun2socks-batch`、`test-tun2socks-dns`、`test-hev-tunnel`、
+  `test-hev-tproxy`、`test-hev-tproxy-shape`、`test-ndk-match`
+  （21 项，NDK 28.2.13676358）。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok，versionName
+  `1.20.4-root.50`，versionCode `2026120951`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign
+  `-P 16 4` 通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.50-arm64-v8a.apk`，50770150 字节，
+  sha256 `da9cf5c0149dfb05208740c5376b3e0320be89b8bf8aa90c9cc0ca0fcc83326a`。
+- slim（安装用）: `Bettbox-1.20.4-root.50-arm64-v8a-slim.apk`，50820865
+  字节，sha256 `73676e7547f13cc23de4a2f0fd031f9b475b48213f5407326cfd65fabc1b19e2`；v2+v3 签名，`zipalign -c -P 16 4` 通过，
+  体积低于 50 MiB 上限。
+- 本环境没有 Android 真机/模拟器，域名测试页只验证到 analyze、纯函数
+  单测、TV 焦点路径与 APK 打包层面，未做真机联调。
+- bot5 于 2026-12-13 22:10 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
+
 ## root.49 — 通知栏显示更多内容（2026-12-13）
 
 上游 issue #743：通知栏只有一行总速率，看不到当前配置，也没有常用操作。

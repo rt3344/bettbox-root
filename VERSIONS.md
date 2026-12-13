@@ -70,6 +70,7 @@
 | 0051 | `0051-root-delay-expected-status.patch` | root: honor expected status when testing proxy delays |
 | 0052 | `0052-root-tv-outbound-mode-switch.patch` | root: unlock TV outbound mode switching |
 | 0053 | `0053-root-rich-notification.patch` | root: rich status-bar notification with traffic split and actions |
+| 0054 | `0054-root-domain-test.patch` | root: test every node against a custom domain |
 
 `vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
 由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，
@@ -153,6 +154,17 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.50（2026-12-13），tag `root.50`：
+
+- 新增 0054：工具箱「域名测试」（上游 #717）。输入域名或 http(s) URL，
+  一次测试当前订阅全部节点对该地址的延迟与连通性，按延迟排序并支持
+  复制；裸域名自动补全 `https://`，沿用期望状态码设置，非法输入拦截。
+- full `Bettbox-1.20.4-root.50-arm64-v8a.apk`，50770150 B，sha256
+  `da9cf5c0149dfb05208740c5376b3e0320be89b8bf8aa90c9cc0ca0fcc83326a`
+- slim `Bettbox-1.20.4-root.50-arm64-v8a-slim.apk`，50820865 B，sha256
+  `73676e7547f13cc23de4a2f0fd031f9b475b48213f5407326cfd65fabc1b19e2`
+- versionCode `2026120951`，cert SHA-256 `857b5056…1278b9`
 
 root.49（2026-12-13），tag `root.49`：
 
