@@ -77,6 +77,7 @@
 #define QUIC_CHAIN "BETTBOX_QUIC"
 #define REDIR6_CHAIN "BETTBOX_REDIR6"
 #define TPROXY_CHAIN "BETTBOX_TPROXY"
+#define TPROXY_PRE_CHAIN "BETTBOX_TPROXY_PRE"
 #define TPROXY_TABLE "1088"
 #define TPROXY_MARK "0x4b42"
 #define TPROXY_MARK_MASK "0xffff"
@@ -1022,6 +1023,8 @@ static void cleanup_rules(enum cleanup_scope scope) {
         cleanup_hook_chain(6, "mangle", "OUTPUT", TPROXY_CHAIN);
         cleanup_hook_chain(4, "mangle", "PREROUTING", TPROXY_CHAIN);
         cleanup_hook_chain(6, "mangle", "PREROUTING", TPROXY_CHAIN);
+        cleanup_hook_chain(4, "mangle", "PREROUTING", TPROXY_PRE_CHAIN);
+        cleanup_hook_chain(6, "mangle", "PREROUTING", TPROXY_PRE_CHAIN);
         /* TPROXY reuses the TUN DNS chain name; only one backend runs. */
         cleanup_output_chain(4, "nat", CHAIN_NAME);
         cleanup_output_chain(6, "nat", CHAIN_NAME);
@@ -2574,6 +2577,41 @@ static void install_backend_dns(const char *uid, const char *dns_listen,
     }
 }
 
+/*
+ * Local output packets cannot be handed to a TPROXY listener from OUTPUT:
+ * xt_TPROXY is only valid in mangle PREROUTING. The OUTPUT chain marks the
+ * selected UIDs and policy-routes those packets to the loopback table; when
+ * the packet re-enters PREROUTING on lo this chain must match the mark and
+ * apply the TPROXY target, which assigns the transparent listener socket.
+ * Without it hev starts and policy routing sends marked traffic to lo, but
+ * no socket owns the foreign destination, so every proxied connection is
+ * black-holed (root.40 on-device report: "tproxy 完全没有网").
+ */
+static bool install_tproxy_pre_rules(int family, const char *port) {
+    const char *create[] = {"-t", "mangle", "-N", TPROXY_PRE_CHAIN, NULL};
+    run_iptables(family, create);
+    const char *flush[] = {"-t", "mangle", "-F", TPROXY_PRE_CHAIN, NULL};
+    run_iptables(family, flush);
+    if (!ensure_pre_hook(family, "mangle", "PREROUTING", TPROXY_PRE_CHAIN)) {
+        return false;
+    }
+
+    char mark[64];
+    snprintf(mark, sizeof(mark), "%s/%s", TPROXY_MARK, TPROXY_MARK_MASK);
+    const char *tcp[] = {"-t", "mangle", "-A", TPROXY_PRE_CHAIN, "-p", "tcp",
+                         "-m", "mark", "--mark", mark, "-j", "TPROXY",
+                         "--on-port", port, "--tproxy-mark", mark, NULL};
+    const char *udp[] = {"-t", "mangle", "-A", TPROXY_PRE_CHAIN, "-p", "udp",
+                         "-m", "mark", "--mark", mark, "-j", "TPROXY",
+                         "--on-port", port, "--tproxy-mark", mark, NULL};
+    if (run_iptables(family, tcp) != 0 ||
+        run_iptables(family, udp) != 0) {
+        log_msg("cannot install the TPROXY target for family %d", family);
+        return false;
+    }
+    return true;
+}
+
 static bool install_tproxy_rules(const char *uid, const char *port,
                                  const char *dns_listen,
                                  const char *dns6_listen, bool v4_tcp,
@@ -2755,6 +2793,13 @@ static bool install_tproxy_rules(const char *uid, const char *port,
         ok = false;
     }
 
+    /* Marked local packets are rerouted to lo above; only a PREROUTING
+     * TPROXY rule can assign them to the hev listener. */
+    if (!install_tproxy_pre_rules(4, port) ||
+        !install_tproxy_pre_rules(6, port)) {
+        ok = false;
+    }
+
     /* Hybrid installs IPv4 DNS through the REDIRECT chain; IPv6 DNS has no
      * REDIRECT path and is always redirected to the core's loopback relay. */
     install_backend_dns(uid, dns_listen, dns6_listen, dns_chain);
@@ -2767,9 +2812,26 @@ static bool install_tproxy_rules(const char *uid, const char *port,
                                NULL};
     const char *check_hook6[] = {"-t", "mangle", "-C", "OUTPUT", "-j",
                                  TPROXY_CHAIN, NULL};
+    const char *check_pre[] = {"-t", "mangle", "-C", "PREROUTING", "-j",
+                               TPROXY_PRE_CHAIN, NULL};
     bool verify_ok = run_iptables(4, check_hook) == 0 &&
                      run_iptables(4, check_app) == 0 &&
-                     run_iptables(6, check_hook6) == 0;
+                     run_iptables(6, check_hook6) == 0 &&
+                     run_iptables(4, check_pre) == 0 &&
+                     run_iptables(6, check_pre) == 0;
+    char mark_check[64];
+    snprintf(mark_check, sizeof(mark_check), "%s/%s", TPROXY_MARK,
+             TPROXY_MARK_MASK);
+    const char *check_pre_tcp4[] = {"-t", "mangle", "-C", TPROXY_PRE_CHAIN,
+                                    "-p", "tcp", "-m", "mark", "--mark",
+                                    mark_check, "-j", "TPROXY", "--on-port",
+                                    port, "--tproxy-mark", mark_check, NULL};
+    const char *check_pre_udp6[] = {"-t", "mangle", "-C", TPROXY_PRE_CHAIN,
+                                    "-p", "udp", "-m", "mark", "--mark",
+                                    mark_check, "-j", "TPROXY", "--on-port",
+                                    port, "--tproxy-mark", mark_check, NULL};
+    verify_ok = verify_ok && run_iptables(4, check_pre_tcp4) == 0 &&
+                run_iptables(6, check_pre_udp6) == 0;
     char first_range[64];
     if (first_access_range(first_range, sizeof(first_range))) {
         const char *check_udp[] = {"-t", "mangle", "-C", TPROXY_CHAIN, "-p",
@@ -2792,7 +2854,7 @@ static bool install_tproxy_rules(const char *uid, const char *port,
     }
 
     if (ok) {
-        log_msg("tproxy rules installed: %s mark=%s port=%s dns=%s",
+        log_msg("tproxy rules installed: %s mark=%s port=%s pre=on dns=%s",
                 v4_tcp ? "tcp/udp (v4), tcp/udp (v6)"
                        : "udp v4, tcp/udp v6",
                 TPROXY_MARK, port,

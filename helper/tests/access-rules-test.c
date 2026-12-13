@@ -75,6 +75,10 @@ int main(int argc, char **argv) {
     snprintf(bpf, sizeof(bpf), "%s/bpf.json", work);
     write_bpf_config(bpf, 7890, 7891, "/tmp/bpf", "10123", "token", true);
 
+    /* The PREROUTING TPROXY chain must be unhooked and deleted again; a
+     * leftover jump keeps delivering marked packets to a dead listener. */
+    cleanup_rules(CLEAN_TPROXY);
+
     /* Cleanup must consume the count written by load_access_config. */
     cleanup_access_prefs();
 

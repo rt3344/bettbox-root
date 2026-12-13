@@ -1,0 +1,86 @@
+From 63a09cba8d6b9be10cc42e6641b2fd76f250c9ae Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:02:21 +0000
+Subject: [PATCH] root: use built-in option sheet for tether filter mode
+
+---
+ lib/views/config/network.dart | 52 +++++++++++++++++------------------
+ 1 file changed, 25 insertions(+), 27 deletions(-)
+
+diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
+index 90d563d..112c473 100644
+--- a/lib/views/config/network.dart
++++ b/lib/views/config/network.dart
+@@ -237,12 +237,18 @@ class _RootTetherFilterItemState extends ConsumerState<RootTetherFilterItem> {
+     return result;
+   }
+ 
++  String _modeLabel(String mode) => switch (mode) {
++    'allow' => appLocalizations.rootTetherFilterAllow,
++    'deny' => appLocalizations.rootTetherFilterDeny,
++    _ => appLocalizations.rootTetherFilterOff,
++  };
++
+   String _subtitle() {
+     final count = _macs.isEmpty ? 0 : _macs.split(',').length;
+     return switch (_mode) {
+-      'allow' => '${appLocalizations.rootTetherFilterAllow} ($count)',
+-      'deny' => '${appLocalizations.rootTetherFilterDeny} ($count)',
+-      _ => appLocalizations.rootTetherFilterOff,
++      'allow' => '${_modeLabel(_mode)} ($count)',
++      'deny' => '${_modeLabel(_mode)} ($count)',
++      _ => _modeLabel(_mode),
+     };
+   }
+ 
+@@ -300,31 +306,23 @@ class _RootTetherFilterItemState extends ConsumerState<RootTetherFilterItem> {
+               crossAxisAlignment: CrossAxisAlignment.stretch,
+               spacing: 12,
+               children: [
+-                DropdownButtonFormField<String>(
+-                  initialValue: mode,
+-                  decoration: InputDecoration(
+-                    labelText: appLocalizations.rootTetherFilterMode,
++                ListItem<String>.options(
++                  padding: EdgeInsets.zero,
++                  title: Text(appLocalizations.rootTetherFilterMode),
++                  subtitle: Text(_modeLabel(mode)),
++                  delegate: OptionsDelegate<String>(
++                    title: appLocalizations.rootTetherFilterMode,
++                    options: const ['off', 'allow', 'deny'],
++                    textBuilder: _modeLabel,
++                    value: mode,
++                    onChanged: (value) {
++                      if (value == null) return;
++                      setDialogState(() {
++                        mode = value;
++                        error = null;
++                      });
++                    },
+                   ),
+-                  items: [
+-                    DropdownMenuItem(
+-                      value: 'off',
+-                      child: Text(appLocalizations.rootTetherFilterOff),
+-                    ),
+-                    DropdownMenuItem(
+-                      value: 'allow',
+-                      child: Text(appLocalizations.rootTetherFilterAllow),
+-                    ),
+-                    DropdownMenuItem(
+-                      value: 'deny',
+-                      child: Text(appLocalizations.rootTetherFilterDeny),
+-                    ),
+-                  ],
+-                  onChanged: (value) {
+-                    setDialogState(() {
+-                      mode = value ?? 'off';
+-                      error = null;
+-                    });
+-                  },
+                 ),
+                 Align(
+                   alignment: Alignment.centerLeft,
+-- 
+2.56.1
+

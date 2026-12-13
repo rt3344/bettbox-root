@@ -1,0 +1,351 @@
+From 76b6db1f2c1335736cd6d8a82567de2436598fc1 Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:12:50 +0000
+Subject: [PATCH] root: bind DNS listeners synchronously and fall back when
+ 15353 is busy
+
+---
+ core/Clash.Meta/dns/server.go           | 171 +++++++++++++++++-------
+ core/Clash.Meta/dns/server_bind_test.go |  79 +++++++++++
+ core/lib_android.go                     |   9 +-
+ 3 files changed, 207 insertions(+), 52 deletions(-)
+ create mode 100644 core/Clash.Meta/dns/server_bind_test.go
+
+diff --git a/core/Clash.Meta/dns/server.go b/core/Clash.Meta/dns/server.go
+index 312261c..52f66d0 100644
+--- a/core/Clash.Meta/dns/server.go
++++ b/core/Clash.Meta/dns/server.go
+@@ -2,7 +2,11 @@ package dns
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"net"
++	"strconv"
++	"sync"
++	"syscall"
+ 
+ 	"github.com/metacubex/mihomo/common/sockopt"
+ 	"github.com/metacubex/mihomo/component/resolver"
+@@ -13,8 +17,10 @@ import (
+ )
+ 
+ var (
+-	address string
+-	server  = &Server{}
++	serverMu  sync.Mutex
++	address   string // address the listener actually bound
++	requested string // address requested by the current config
++	server    *Server
+ 
+ 	dnsDefaultTTL uint32 = 600
+ )
+@@ -66,81 +72,144 @@ func (s *Server) SetService(service resolver.Service) {
+ // installing a :53 DNAT: pointing DNS at a port that failed to bind would
+ // black-hole every lookup instead of merely falling back to real-IP DNS.
+ func IsServerRunning() bool {
++	serverMu.Lock()
++	defer serverMu.Unlock()
+ 	return server != nil && (server.udpServer != nil || server.tcpServer != nil)
+ }
+ 
++// ListenAddr reports the address the DNS listener actually bound. Android
++// profiles often carry 0.0.0.0:1053, which the patch stack moves to 15353;
++// if that port is already occupied the listener falls back to an ephemeral
++// loopback port, and the root helpers must DNAT :53 to the port in use.
++func ListenAddr() string {
++	serverMu.Lock()
++	defer serverMu.Unlock()
++	return address
++}
++
++func isAddrInUse(err error) bool {
++	return errors.Is(err, syscall.EADDRINUSE)
++}
++
++/*
++ * Bind UDP and TCP before publishing the server. Binding inside goroutines
++ * let two overlapping config updates race: the second shutdown saw nil
++ * listeners, the first goroutine bound the old address afterwards, and the
++ * next bind failed with "address already in use". If the configured port is
++ * taken (another app or a stale core), fall back to an ephemeral loopback
++ * port so getDnsListen still points the :53 DNAT at a live resolver.
++ */
++func bindDNSListeners(addr string, lc C.InboundListenConfig) (net.PacketConn, net.Listener, string, error) {
++	host, _, err := net.SplitHostPort(addr)
++	if err != nil {
++		return nil, nil, "", err
++	}
++	fallbackHost := host
++	if fallbackHost == "" || fallbackHost == "0.0.0.0" || fallbackHost == "::" {
++		fallbackHost = "127.0.0.1"
++	}
++
++	var lastErr error
++	for attempt := 0; attempt < 2; attempt++ {
++		listen := addr
++		if attempt == 1 {
++			listen = net.JoinHostPort(fallbackHost, "0")
++		}
++		p, err := lc.ListenPacket(context.Background(), "udp", listen)
++		if err != nil {
++			lastErr = err
++			if attempt == 0 && isAddrInUse(err) {
++				continue
++			}
++			return nil, nil, "", err
++		}
++		if err := sockopt.UDPReuseaddr(p); err != nil {
++			log.Warnln("Failed to Reuse UDP Address: %s", err)
++		}
++		pHost, pPort, err := net.SplitHostPort(p.LocalAddr().String())
++		if err != nil {
++			_ = p.Close()
++			return nil, nil, "", err
++		}
++		if _, err := strconv.Atoi(pPort); err != nil {
++			_ = p.Close()
++			return nil, nil, "", err
++		}
++		bound := net.JoinHostPort(pHost, pPort)
++		l, err := lc.Listen(context.Background(), "tcp", bound)
++		if err != nil {
++			_ = p.Close()
++			lastErr = err
++			if attempt == 0 && isAddrInUse(err) {
++				continue
++			}
++			return nil, nil, "", err
++		}
++		return p, l, bound, nil
++	}
++	return nil, nil, "", lastErr
++}
++
+ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Service) {
+-	if addr == address && service != nil {
++	serverMu.Lock()
++	defer serverMu.Unlock()
++
++	if addr == requested && service != nil && server != nil {
+ 		server.SetService(service)
+ 		return
+ 	}
+ 
+ 	stopLoopbackRelay()
+ 
+-	if server.tcpServer != nil {
+-		_ = server.tcpServer.Shutdown()
+-		server.tcpServer = nil
+-	}
+-
+-	if server.udpServer != nil {
+-		_ = server.udpServer.Shutdown()
+-		server.udpServer = nil
++	if server != nil {
++		if server.tcpServer != nil {
++			_ = server.tcpServer.Shutdown()
++			server.tcpServer = nil
++		}
++		if server.udpServer != nil {
++			_ = server.udpServer.Shutdown()
++			server.udpServer = nil
++		}
++		server = nil
+ 	}
+-
+-	server.service = nil
+ 	address = ""
++	requested = ""
+ 
+ 	if addr == "" || lc == nil || service == nil {
+ 		return
+ 	}
+ 
+-	var err error
+-	defer func() {
+-		if err != nil {
+-			log.Errorln("Start DNS server error: %s", err.Error())
+-		}
+-	}()
+-
+ 	_, port, err := net.SplitHostPort(addr)
+ 	if port == "0" || port == "" || err != nil {
+ 		return
+ 	}
+ 
+-	address = addr
+-	server = &Server{service: service}
++	p, l, bound, err := bindDNSListeners(addr, lc)
++	if err != nil {
++		log.Errorln("Start DNS server error: %s", err.Error())
++		return
++	}
++
++	requested = addr
++	address = bound
++	s := &Server{service: service}
++	server = s
+ 
+-	if relay := startAndroidLoopbackRelay(addr); relay != nil {
++	if relay := startAndroidLoopbackRelay(bound); relay != nil {
+ 		loopbackRelayMu.Lock()
+ 		loopbackRelay = relay
+ 		loopbackRelayMu.Unlock()
+ 	}
+ 
+-	go func() {
+-		p, err := lc.ListenPacket(context.Background(), "udp", addr)
+-		if err != nil {
+-			log.Errorln("Start DNS server(UDP) error: %s", err.Error())
+-			return
+-		}
+-
+-		if err := sockopt.UDPReuseaddr(p); err != nil {
+-			log.Warnln("Failed to Reuse UDP Address: %s", err)
+-		}
+-
+-		log.Infoln("DNS server(UDP) listening at: %s", p.LocalAddr().String())
+-		server.udpServer = &D.Server{Addr: addr, PacketConn: p, Handler: server.UDPHandler()}
+-		_ = server.udpServer.ActivateAndServe()
+-	}()
+-
+-	go func() {
+-		l, err := lc.Listen(context.Background(), "tcp", addr)
+-		if err != nil {
+-			log.Errorln("Start DNS server(TCP) error: %s", err.Error())
+-			return
+-		}
+-
+-		log.Infoln("DNS server(TCP) listening at: %s", l.Addr().String())
+-		server.tcpServer = &D.Server{Addr: addr, Listener: l, Handler: server.TCPHandler()}
+-		_ = server.tcpServer.ActivateAndServe()
+-	}()
+-
++	log.Infoln("DNS server(UDP) listening at: %s", p.LocalAddr().String())
++	s.udpServer = &D.Server{Addr: bound, PacketConn: p, Handler: s.UDPHandler()}
++	go func(udp *D.Server) {
++		_ = udp.ActivateAndServe()
++	}(s.udpServer)
++
++	log.Infoln("DNS server(TCP) listening at: %s", l.Addr().String())
++	s.tcpServer = &D.Server{Addr: bound, Listener: l, Handler: s.TCPHandler()}
++	go func(tcp *D.Server) {
++		_ = tcp.ActivateAndServe()
++	}(s.tcpServer)
+ }
+diff --git a/core/Clash.Meta/dns/server_bind_test.go b/core/Clash.Meta/dns/server_bind_test.go
+new file mode 100644
+index 0000000..ec97678
+--- /dev/null
++++ b/core/Clash.Meta/dns/server_bind_test.go
+@@ -0,0 +1,79 @@
++package dns
++
++import (
++	"context"
++	"net"
++	"testing"
++)
++
++// directListen is the plain-Go InboundListenConfig used by the tests; the
++// Android runtime wraps the same calls with protect/interface bindings.
++type directListen struct{}
++
++func (directListen) Listen(_ context.Context, network, address string) (net.Listener, error) {
++	return net.Listen(network, address)
++}
++
++func (directListen) ListenPacket(_ context.Context, network, address string) (net.PacketConn, error) {
++	return net.ListenPacket(network, address)
++}
++
++// A configured port that someone else already owns must not black-hole DNS:
++// bindDNSListeners has to fall back to an ephemeral loopback port and report
++// the address it actually bound, because getDnsListen DNATs :53 there.
++func TestBindDNSListenersFallsBackOnAddrInUse(t *testing.T) {
++	busy, err := net.ListenPacket("udp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer busy.Close()
++	addr := busy.LocalAddr().String()
++
++	p, l, bound, err := bindDNSListeners(addr, directListen{})
++	if err != nil {
++		t.Fatalf("bindDNSListeners(%q): %v", addr, err)
++	}
++	defer p.Close()
++	defer l.Close()
++
++	if bound == addr {
++		t.Fatalf("bound %q, want fallback away from the busy address", bound)
++	}
++	host, port, err := net.SplitHostPort(bound)
++	if err != nil {
++		t.Fatalf("split %q: %v", bound, err)
++	}
++	if host != "127.0.0.1" {
++		t.Errorf("bound host = %q, want 127.0.0.1", host)
++	}
++	if port == "0" || port == "" {
++		t.Errorf("bound port = %q, want a concrete ephemeral port", port)
++	}
++	if p.LocalAddr().String() != bound {
++		t.Errorf("udp local = %q, bound = %q", p.LocalAddr(), bound)
++	}
++	if l.Addr().String() != bound {
++		t.Errorf("tcp local = %q, bound = %q", l.Addr(), bound)
++	}
++}
++
++// The normal path must keep using the requested address and port.
++func TestBindDNSListenersUsesRequestedAddress(t *testing.T) {
++	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	addr := probe.LocalAddr().String()
++	probe.Close()
++
++	p, l, bound, err := bindDNSListeners(addr, directListen{})
++	if err != nil {
++		t.Fatalf("bindDNSListeners(%q): %v", addr, err)
++	}
++	defer p.Close()
++	defer l.Close()
++
++	if bound != addr {
++		t.Fatalf("bound = %q, want %q", bound, addr)
++	}
++}
+diff --git a/core/lib_android.go b/core/lib_android.go
+index d78f4d7..1dc66e8 100644
+--- a/core/lib_android.go
++++ b/core/lib_android.go
+@@ -165,6 +165,10 @@ func handleStopRedir() {
+ // Android port patch), so the REDIRECT helper can DNAT :53 into it. When the
+ // IPv6 loopback relay is running, its address is appended as a second
+ // comma-separated entry; TUN2SOCKS uses it for the IPv6 :53 DNAT.
++//
++// The address comes from the DNS server itself, not from the config: if the
++// configured port (15353) was already occupied, ReCreateServer falls back to
++// an ephemeral port and the :53 DNAT must follow the port actually bound.
+ func handleGetDnsListen() string {
+ 	tunLock.Lock()
+ 	defer tunLock.Unlock()
+@@ -174,7 +178,10 @@ func handleGetDnsListen() string {
+ 	if !dns.IsServerRunning() {
+ 		return ""
+ 	}
+-	listen := currentConfig.DNS.Listen
++	listen := dns.ListenAddr()
++	if listen == "" {
++		return ""
++	}
+ 	if relay := dns.RelayListen(); relay != "" {
+ 		return listen + "," + relay
+ 	}
+-- 
+2.56.1
+

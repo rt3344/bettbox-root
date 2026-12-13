@@ -2246,6 +2246,81 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.41 — TPROXY PREROUTING 目标规则与 DNS 端口回退（2026-12-13）
+
+用户装 root.40 后 TPROXY 能启动但「完全没有网」，同时报告
+`Start DNS server(TCP) error: listen tcp 0.0.0.0:15353: bind: address
+already in use`（UDP 同样），并要求热点客户端过滤的「过滤模式」使用
+应用内置的选择器。
+
+根因一：`install_tproxy_rules()` 只在 mangle `OUTPUT` 给选中的 UID 打
+`0x4b42` 标记，再用 table 1088 把带标记的包策略路由到 lo，但从未安装
+`TPROXY --on-port`。TPROXY target 只能出现在 mangle `PREROUTING`；缺少
+它时，包被路由到 lo 后没有 socket 认领，TCP/UDP 全部被丢弃。root.40
+之前 hev 因 SIGILL 根本没启动，所以这个规则缺口没有暴露；root.40 修好
+可执行文件后，表现就是「能启动、完全没有网」。
+
+实现一：
+
+- `helper/root-tun.c` 新增 `BETTBOX_TPROXY_PRE` 链，由
+  `ensure_pre_hook()` 挂在 mangle `PREROUTING` 第 1 条，对
+  `-m mark --mark 0x4b42/0xffff` 的 TCP 与 UDP 执行
+  `-j TPROXY --on-port <port> --tproxy-mark 0x4b42/0xffff`。IPv4 与
+  IPv6 都安装；pure TPROXY 与 hybrid 共用同一套规则。
+- `cleanup_rules()` 在 `CLEAN_TPROXY`/`CLEAN_HYBRID`/`CLEAN_ALL` 下删除
+  v4/v6 的 `PREROUTING` 跳转并 `-X` 该链，避免旧链在下次启动时继续
+  把标记流量送给已退出的监听器。
+- 启动校验用 `-C` 复查 PREROUTING 跳转以及 v4 TCP、v6 UDP 的完整
+  TPROXY 参数（含 `--on-port` 与 mark），不再只相信命令行退出码。
+- `scripts/test-root-access.sh` 断言 v4/v6 的 `-N`、`-I PREROUTING 1`、
+  两条 TPROXY 目标规则，以及清理时的 `-D`/`-X`；测试桩驱动的是真实
+  `install_tproxy_rules()` 与 `cleanup_rules()`。
+
+根因二：DNS `15353` 冲突来自 `ReCreateServer` 的发布顺序。旧代码先在
+`address` 里登记新地址、创建 `server`，再把 UDP/TCP bind 丢进
+goroutine。配置连续更新时，第二次 `Shutdown()` 只能看到 nil 监听器，
+第一次的 goroutine 随后才绑定旧地址；等下一次 bind 时端口已被自己占
+住，日志就是 `address already in use`。
+
+实现二（`0041-root-dns-port-fallback.patch`）：
+
+- `core/Clash.Meta/dns/server.go` 引入 `serverMu`，在锁内同步 bind UDP
+  与 TCP，两个监听器都成功后才赋值并启动 `ActivateAndServe()`。
+  `address` 记录实际绑定地址，`requested` 记录配置请求地址。
+- 如果配置端口被其他进程（或升级前的残留 core）占用，退回到
+  `127.0.0.1:<临时端口>`；`getDnsListen` 改为返回
+  `dns.ListenAddr()` 的实际地址，`:53` DNAT 始终指向活着的解析器。
+- 新增 `dns/server_bind_test.go`：占用端口后必须回退且 UDP/TCP 端口
+  一致；端口空闲时必须使用配置地址。`go test ./dns` 全绿。
+
+UI（`0040-root-tether-filter-mode-ui.patch`）：
+
+- 热点 MAC 过滤对话框的「过滤模式」不再使用
+  `DropdownButtonFormField`，改为 `ListItem<String>.options` +
+  `OptionsDelegate`，点击后打开应用内置的自适应选项面板，与
+  fake-IP 过滤模式等设置项保持一致。仅替换该选择器，未重做对话框。
+- `flutter analyze lib/views/config/network.dart` 无告警。
+
+验证与交付（2026-12-13）：
+
+- 十三个主机回归全部通过，另加 `go test ./dns`。补丁栈在干净克隆上
+  依次 `git am` 通过（0001–0041）。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok，versionName
+  `1.20.4-root.41`，versionCode `2026120942`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign
+  `-P 16 4` 通过，14 个库均满足 16 KB ELF 对齐。四个 exec helper
+  均为 PIE：TPROXY 入口 `0x8C80`，root TUN 入口 `0x89B0`。
+- APK 内 helper 已确认包含 `BETTBOX_TPROXY_PRE` 字符串，
+  `libmeta.so` 已包含新的 DNS 监听日志路径，说明打包的是本版代码。
+- full: `Bettbox-1.20.4-root.41-arm64-v8a.apk`，50,743,566 字节，
+  sha256 `d67cd7843cedd16f1f5b2391cffdeed79312f2fa1736e83297fc8339ed1f379e`。
+- slim（安装用）: `Bettbox-1.20.4-root.41-arm64-v8a-slim.apk`，
+  50,796,289 字节，sha256
+  `0ab03549dde8975d16bd2b931268561b43078765ceed8f00e3f416688f6ab3d1`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- bot5 于 2026-12-13 15:42 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
+
 ## root.40 — TPROXY 独立可执行文件（2026-12-13）
 
 设备日志（root.39，`Bettbox_2026-12-13 (1).log`）里 TPROXY 与 hybrid

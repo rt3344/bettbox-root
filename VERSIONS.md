@@ -10,7 +10,7 @@
 - 从 root.28 起每次交付：提交源码后打 annotated tag `root.N`，tag message
   记录 versionCode 与全量/slim 产物的 sha256。
 - `work/` 与 `dist/` 是可重建的构建缓存与产物，不进入 git。
-- root.1–root.40 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
+- root.1–root.41 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
   对应小节；导入前的真实代码提交历史见 `history/`。
 
 ## 补丁栈索引
@@ -56,6 +56,8 @@
 | 0037 | `0037-root-tether-client-scan.patch` | root: add tether client scan for MAC filter |
 | 0038 | `0038-root-stale-tproxy-recovery.patch` | root: reap stale TPROXY listeners before binding |
 | 0039 | `0039-root-tun2socks-rule-batching.patch` | root: batch TUN2SOCKS rule installation |
+| 0040 | `0040-root-tether-filter-mode-ui.patch` | root: use built-in option sheet for tether filter mode |
+| 0041 | `0041-root-dns-port-fallback.patch` | root: bind DNS listeners synchronously and fall back when 15353 is busy |
 
 `vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
 由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，
@@ -120,7 +122,39 @@ root.40 修复 TPROXY/hybrid 无法启动。设备日志里的
 helper，`test-hev-tproxy-shape.sh` 覆盖产物形状与 UID 归属字符串。
 内置 WebUI 的解压流程在 root.39 日志中已确认正常，root.40 未改 UI。
 
+root.41 修复 TPROXY/hybrid「能启动但完全无网」。root.40 让 hev 真正
+开始监听后暴露了规则缺口：helper 只在 mangle `OUTPUT` 打 `0x4b42`
+标记并用 table 1088 把流量路由到 lo，却没有任何 `TPROXY --on-port`
+目标规则，包到达 lo 后没有 socket 认领，TCP/UDP 全部被丢弃。现在新增
+`BETTBOX_TPROXY_PRE` 链挂在 mangle `PREROUTING` 第 1 条，对带标记的
+TCP/UDP 执行 TPROXY；清理与启动 `-C` 校验同步覆盖，主机回归断言
+v4/v6 的安装、校验与删除。
+
+同一版修复 DNS `15353` 冲突。`ReCreateServer` 原先把 UDP/TCP 的 bind
+放进 goroutine，配置连续更新时第二次 shutdown 看不到尚未发布的监听器，
+旧 goroutine 随后绑定旧地址，下一次 bind 就报 `address already in use`。
+现在在 `serverMu` 下同步 bind 两个监听器后再发布，并让 `getDnsListen`
+返回实际绑定地址；若 15353 被其他进程占用，自动退回 `127.0.0.1` 的
+临时端口，`:53` DNAT 跟随真实端口，而不是继续指向死端口。
+
+热点 MAC 过滤的「过滤模式」改用应用内置的 `ListItem.options` +
+`OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
+
 ## 最近交付
+
+root.41（2026-12-13），tag `root.41`：
+
+- 新增 0040：热点 MAC 过滤的「过滤模式」改为应用内置选项面板。
+- 新增 0041：DNS 监听改为锁内同步 bind；15353 被占用时回退到
+  `127.0.0.1` 临时端口，`getDnsListen` 返回实际绑定地址。
+- `helper/root-tun.c` 新增 `BETTBOX_TPROXY_PRE` 链，在 mangle
+  `PREROUTING` 对 `0x4b42` 标记的 TCP/UDP 执行 `TPROXY --on-port`；
+  清理与启动校验覆盖 v4/v6。修复 root.40 TPROXY 能启动但完全无网。
+- full `Bettbox-1.20.4-root.41-arm64-v8a.apk`，50,743,566 B，sha256
+  `d67cd7843cedd16f1f5b2391cffdeed79312f2fa1736e83297fc8339ed1f379e`
+- slim `Bettbox-1.20.4-root.41-arm64-v8a-slim.apk`，50,796,289 B，sha256
+  `0ab03549dde8975d16bd2b931268561b43078765ceed8f00e3f416688f6ab3d1`
+- versionCode `2026120942`，cert SHA-256 `857b5056…1278b9`
 
 root.40（2026-12-13），tag `root.40`：
 
