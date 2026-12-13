@@ -6,11 +6,11 @@
 ## 规则
 
 - 每条交付对应 `root.N`（N 从 1 递增），APK versionName 为
-  `1.20.4-root.N`，versionCode 为上游 + N（root.32 实测 `2026120933`）。
+  `1.20.4-root.N`，versionCode 为上游 + N（root.33 实测 `2026120934`）。
 - 从 root.28 起每次交付：提交源码后打 annotated tag `root.N`，tag message
   记录 versionCode 与全量/slim 产物的 sha256。
 - `work/` 与 `dist/` 是可重建的构建缓存与产物，不进入 git。
-- root.1–root.32 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
+- root.1–root.33 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
   对应小节；导入前的真实代码提交历史见 `history/`。
 
 ## 补丁栈索引
@@ -50,12 +50,15 @@
 | 0031 | `0031-root-network-adapt.patch` | root: adapt capture backend when the network becomes IPv6-only |
 | 0032 | `0032-root-switch-noncancel.patch` | root: finish automatic backend swap when a network update cancels the check |
 
+root.33 不含新补丁，只修复 helper 的 16KB 页对齐并在构建时校验全部
+arm64 原生库。
+
 ## 最近交付
 
-root.32（2026-12-13），tag `root.32`：
+root.33（2026-12-13），tag `root.33`：
 
-- full `Bettbox-1.20.4-root.32-arm64-v8a.apk`，55,200,764 B，sha256
-  `c3dff096e2f489abb073c824c4f698d08670df2aef06e417f1056be24bcae6e8`
-- slim `Bettbox-1.20.4-root.32-arm64-v8a-slim.apk`，50,796,289 B，sha256
-  `9a0e9a16cb7a0170c045f45ed5f1cc7e43d3650144b5cab509b7f8319911261b`
-- versionCode `2026120933`，cert SHA-256 `857b5056…1278b9`
+- full `Bettbox-1.20.4-root.33-arm64-v8a.apk`，55,200,760 B，sha256
+  `35fb23dafaf469e5024f0dc453d66f958bfabdd0e361e558a4cd24e2500d6b01`
+- slim `Bettbox-1.20.4-root.33-arm64-v8a-slim.apk`，50,796,289 B，sha256
+  `374907e1f3fe63f41827a42660bdf4d74887198fa323980d0dd5f4fc917903f2`
+- versionCode `2026120934`，cert SHA-256 `857b5056…1278b9`

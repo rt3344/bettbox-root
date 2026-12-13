@@ -242,6 +242,9 @@ git format-patch --binary --no-signature -o ../BettboxRoot/patches \
   为 1024 个连续区间；
 - 分流以 UID 为单位：声明了同一 `sharedUserId` 的多个包会一起被选中或
   排除；工作资料/多用户里的 App UID 与主用户不同，需在对应资料内配置；
+- root.32 的 root helper 误按 4KB 页对齐链接，Android 15 的 16KB 页
+  设备上 TUN(ROOT) 可能启动失败并回退 TUN2SOCKS；root.33 起固定
+  16KB 对齐，并在构建时校验包内所有 arm64 原生库。
 - ICMP 不走代理；TUN2SOCKS、TUN (ROOT)、TPROXY 与 hybrid 已同时劫持
   IPv4/IPv6 DNS；纯 REDIRECT 不能代理 IPv6（TCP/UDP 443/DNS 被 REJECT，
   强制回落 IPv4）。root.30/root.31 起，当前网络仅有 IPv6 而没有 IPv4 时，

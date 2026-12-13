@@ -1847,3 +1847,48 @@ IPv6 而没有 IPv4（例如没有 CLAT 的 IPv6-only Wi-Fi/蜂窝），就没�
 - bot5 日志确认
   `tg outbox sent (name=Bettbox-1.20.4-root.32-arm64-v8a-slim.apk,
   bytes=50796289)` 于 2026-12-13 08:12:59 UTC。
+
+## root.33 — 16KB 页对齐修复（2026-12-13）
+
+问题：root.32 的 helper（`libbettbox-root-tunfd.so`）由构建环境默认的
+NDK 27.3 编译，该 NDK 仍以 4KB 作为最大页大小，包内 LOAD 段最小对齐为
+`0x1000`。root.31 及更早的包使用 NDK 28.x，helper 为 `0x4000`。Android 15
+的 16KB 页设备要求可执行文件与原生库按 16KB 对齐；4KB 的 helper 在 exec
+时会被拒绝，TUN(ROOT) 启动失败并回退 TUN2SOCKS——App 仍可用，但 ROOT TUN
+后端在 16KB 设备上静默失效。
+
+实现：
+
+- `scripts/build.sh` 编译 helper 时显式加入
+  `-Wl,-z,max-page-size=16384`，不再依赖 NDK 默认值。
+- 新增 `scripts/check-apk-align.sh`：解包 APK 的 `lib/arm64-v8a/*.so`，用
+  NDK 的 `llvm-readelf` 读取每个 LOAD 段，最小对齐低于 16384 即失败。
+  `build.sh` 在 Flutter 构建完成后、复制产物前调用它。
+- 无 Kotlin 改动，补丁栈仍为 32 个；工作树 HEAD 仍 `30e6832`。root.33 是
+  构建/ABI 修复，不改变代理行为。
+
+验证：
+
+- 新脚本检查 root.31：全部库为 16384 或 65536，通过。
+- 新脚本检查 root.32：准确报出
+  `libbettbox-root-tunfd.so: 4096 < 16384`，失败——证明门禁能抓住本次回归。
+- root.33 构建日志中的门禁输出见下方；所有 arm64 库均 >= 16384。
+- root.32 已通过全部宿主机回归（policy 32 passed、access、uid、
+  tun2socks-dns、dns6、hev-tproxy、hev-tunnel）；本次未改 Kotlin。
+- 构建环境：Flutter 3.47.9（Dart 3.13.7）、NDK 27.3.13750724、
+  JDK 21、SDK 37 build-tools。
+
+交付 APK（2026-12-13，slim 已发送）：
+
+- full: `Bettbox-1.20.4-root.33-arm64-v8a.apk`, 55,200,760 字节,
+  sha256 `35fb23dafaf469e5024f0dc453d66f958bfabdd0e361e558a4cd24e2500d6b01`；v2 签名, cert SHA-256 `857b5056…1278b9`。
+- slim（已发送）: `Bettbox-1.20.4-root.33-arm64-v8a-slim.apk`,
+  50,796,289 字节, sha256 `374907e1f3fe63f41827a42660bdf4d74887198fa323980d0dd5f4fc917903f2`；v2+v3 签名，
+  cert SHA-256 `857b5056…1278b9`，`zipalign -c -P 16 4` 通过，
+  native-code 仅 `arm64-v8a`。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.33`,
+  versionCode `2026120934`。
+- helper: 60,576 字节, sha256 `16e05ab79cd024fba3b9f0a54d817b0f6b5d1b5e1427d3085069d49849a55f24`，LOAD 对齐 `0x4000`。
+- bot5 日志确认
+  `tg outbox sent (name=Bettbox-1.20.4-root.33-arm64-v8a-slim.apk,
+  bytes=50796289)` 于 2026-12-13 08:46:38 UTC。

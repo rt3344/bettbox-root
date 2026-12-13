@@ -107,6 +107,7 @@ HELPER_CC=$(find "$ANDROID_NDK/toolchains/llvm/prebuilt" -maxdepth 3 \
   -name 'aarch64-linux-android26-clang' | head -1)
 [ -n "$HELPER_CC" ] || { echo "cannot find NDK clang in $ANDROID_NDK" >&2; exit 1; }
 "$HELPER_CC" -O2 -s -fPIE -pie \
+  -Wl,-z,max-page-size=16384 \
   -o android/app/src/main/jniLibs/arm64-v8a/libbettbox-root-tunfd.so \
   "$HELPER_SRC"
 
@@ -133,6 +134,12 @@ export BETTBOX_ROOT_REV="$ROOT_REV"
 "$DART" run setup.dart android --arch arm64 --out core
 
 "$FLUTTER" build apk --release --target-platform android-arm64 --no-pub
+
+# Android 15 can run with 16 KB pages; a library linked with the 4 KB default
+# is rejected at load/exec time. NDK 27 still defaults to 4 KB, so the helper
+# compile above pins 16384 and this gate catches any dependency that regresses.
+"$REPO_DIR/scripts/check-apk-align.sh" \
+  build/app/outputs/flutter-apk/app-release.apk
 
 VERSION=$(awk '/^version:/{print $2}' pubspec.yaml | cut -d+ -f1)
 [ -n "$VERSION" ] || VERSION=${TAG#v}
