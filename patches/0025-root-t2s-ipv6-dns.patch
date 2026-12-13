@@ -1,0 +1,703 @@
+From b01d48d035c01ade573df8ccb24c03be251946c6 Mon Sep 17 00:00:00 2001
+From: Bettbox Root <root@bettbox.local>
+Date: Sun, 13 Dec 2026 03:24:51 +0000
+Subject: [PATCH] root: hijack IPv6 DNS in TUN2SOCKS
+
+IPv6-only networks hand out IPv6 DNS servers, but TUN2SOCKS only DNATed
+IPv4 :53 to the core listener, so those lookups went through hev as
+ordinary UDP and never got a fake-IP. The core keeps its main DNS
+listener on 127.0.0.1; a new [::1]:port relay forwards UDP and TCP
+queries to it, and the helper installs the matching ip6tables NAT chain.
+The relay is only started on Android and only for IPv4 loopback/wildcard
+listeners, so it cannot turn a LAN-facing resolver into a second public
+one. When the relay or the ip6tables nat table is unavailable the helper
+leaves IPv6 DNS on the old path instead of black-holing it.
+---
+ android/app/src/main/assets/root/tun2socks.sh | 122 ++++++++----
+ .../com/appshub/bettbox/plugins/RootPlugin.kt |  41 +++--
+ core/Clash.Meta/dns/relay_v6.go               | 174 ++++++++++++++++++
+ core/Clash.Meta/dns/relay_v6_test.go          | 144 +++++++++++++++
+ core/Clash.Meta/dns/server.go                 |   8 +
+ core/lib_android.go                           |  10 +-
+ 6 files changed, 455 insertions(+), 44 deletions(-)
+ create mode 100644 core/Clash.Meta/dns/relay_v6.go
+ create mode 100644 core/Clash.Meta/dns/relay_v6_test.go
+
+diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
+index e6f67d7..6f869db 100644
+--- a/android/app/src/main/assets/root/tun2socks.sh
++++ b/android/app/src/main/assets/root/tun2socks.sh
+@@ -6,7 +6,7 @@
+ # control files (ready/status/pid) live in the app's files directory.
+ #
+ # Modes:
+-#   run <port> <tun> <mtu> <ipv4> <ipv6> <appUid> <appPid> <workDir> <hevPath> [dnsListen]
++#   run <port> <tun> <mtu> <ipv4> <ipv6> <appUid> <appPid> <workDir> <hevPath> [dnsListen] [dns6Listen]
+ #       Start hev-socks5-tunnel and keep the policy routing in sync.
+ #   up <tun> <index>
+ #       Called by hev after the tunnel device is configured.
+@@ -39,8 +39,10 @@ BB_UID="${BB_UID:-}"
+ BB_V6="${BB_V6:-}"
+ BB_TUN="${BB_TUN:-}"
+ BB_DNS="${BB_DNS:-}"
++BB_DNS6="${BB_DNS6:-}"
+ BB_OWNER="${BB_OWNER:-}"
+ DNS_CHAIN="BETTBOX_T2S_DNS"
++DNS_CHAIN6="BETTBOX_T2S_DNS6"
+ OWNER_FILE="${OWNER_FILE:-}"
+ 
+ log() {
+@@ -74,48 +76,105 @@ delete_rules() {
+   done
+ }
+ 
+-remove_dns_rules() {
++# Parse "host:port" or "[v6]:port" into dns_host/dns_port. The bracketed
++# form is what the core returns for its IPv6 loopback relay.
++parse_dns_listen() {
++  dns_host=${1%:*}
++  dns_port=${1##*:}
++  dns_host=${dns_host#[}
++  dns_host=${dns_host%]}
++  case "$dns_port" in
++    ''|*[!0-9]*) return 1 ;;
++  esac
++  if [ "$dns_port" -lt 1 ] || [ "$dns_port" -gt 65535 ]; then
++    return 1
++  fi
++  return 0
++}
++
++remove_dns_rules_v4() {
+   iptables -w 2 -t nat -D OUTPUT -j "$DNS_CHAIN" 2>/dev/null
+   iptables -w 2 -t nat -F "$DNS_CHAIN" 2>/dev/null
+   iptables -w 2 -t nat -X "$DNS_CHAIN" 2>/dev/null
+ }
+ 
++remove_dns_rules_v6() {
++  ip6tables -w 2 -t nat -D OUTPUT -j "$DNS_CHAIN6" 2>/dev/null
++  ip6tables -w 2 -t nat -F "$DNS_CHAIN6" 2>/dev/null
++  ip6tables -w 2 -t nat -X "$DNS_CHAIN6" 2>/dev/null
++}
++
++remove_dns_rules() {
++  remove_dns_rules_v4
++  remove_dns_rules_v6
++}
++
+ install_dns_rules() {
+-  [ -n "$BB_DNS" ] || {
++  if [ -z "$BB_DNS" ]; then
+     log "no DNS listen address; fake-IP is not available in TUN2SOCKS"
+-    return 0
+-  }
++  elif ! parse_dns_listen "$BB_DNS"; then
++    log "invalid DNS listen address: $BB_DNS"
++  else
++    case "$dns_host" in
++      ""|"0.0.0.0"|"::"|"[::]") dns_host=127.0.0.1 ;;
++    esac
++    case "$dns_host" in
++      *:*) log "DNS listen is IPv6 ($BB_DNS); skipping IPv4 :53 hijack" ;;
++      *)
++        remove_dns_rules_v4
++        iptables -w 2 -t nat -N "$DNS_CHAIN" 2>/dev/null ||
++          log "cannot create DNS chain; fake-IP is not available in TUN2SOCKS"
++        iptables -w 2 -t nat -C OUTPUT -j "$DNS_CHAIN" 2>/dev/null ||
++          iptables -w 2 -t nat -A OUTPUT -j "$DNS_CHAIN" 2>/dev/null
++        iptables -w 2 -t nat -A "$DNS_CHAIN" -m owner --uid-owner "$BB_UID" \
++          -j RETURN 2>/dev/null
++        iptables -w 2 -t nat -A "$DNS_CHAIN" -m owner --uid-owner 0 \
++          -j RETURN 2>/dev/null
++        iptables -w 2 -t nat -A "$DNS_CHAIN" -d 127.0.0.0/8 -j RETURN 2>/dev/null
++        if iptables -w 2 -t nat -A "$DNS_CHAIN" -p udp --dport 53 \
++            -j DNAT --to-destination "$dns_host:$dns_port" 2>/dev/null &&
++          iptables -w 2 -t nat -A "$DNS_CHAIN" -p tcp --dport 53 \
++            -j DNAT --to-destination "$dns_host:$dns_port" 2>/dev/null; then
++          log "DNS :53 redirected to $dns_host:$dns_port (fake-IP enabled)"
++        else
++          log "cannot install DNS redirect rules; fake-IP is not available"
++        fi
++        ;;
++    esac
++  fi
+ 
+-  host=${BB_DNS%:*}
+-  port=${BB_DNS##*:}
+-  case "$host" in
+-    ""|"0.0.0.0"|"::"|"[::]") host=127.0.0.1 ;;
+-    *:*) log "DNS listen is IPv6 ($BB_DNS); skipping :53 hijack"; return 0 ;;
+-  esac
+-  case "$port" in
+-    ''|*[!0-9]*) log "invalid DNS listen port: $BB_DNS"; return 0 ;;
+-  esac
+-  if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+-    log "invalid DNS listen port: $BB_DNS"
++  # IPv6-only networks hand out IPv6 DNS servers. The core keeps its main
++  # listener on IPv4 loopback and exposes an [::1]:port relay for exactly
++  # this case; without the redirect, those lookups bypass fake-IP.
++  if [ -z "$BB_DNS6" ]; then
++    return 0
++  fi
++  if ! parse_dns_listen "$BB_DNS6"; then
++    log "invalid IPv6 DNS listen address: $BB_DNS6"
++    return 0
++  fi
++  if [ "$dns_host" != "::1" ]; then
++    log "unexpected IPv6 DNS relay address: $BB_DNS6"
+     return 0
+   fi
+ 
+-  remove_dns_rules
+-  iptables -w 2 -t nat -N "$DNS_CHAIN" 2>/dev/null ||
+-    log "cannot create DNS chain; fake-IP is not available in TUN2SOCKS"
+-  iptables -w 2 -t nat -C OUTPUT -j "$DNS_CHAIN" 2>/dev/null ||
+-    iptables -w 2 -t nat -A OUTPUT -j "$DNS_CHAIN" 2>/dev/null
+-  iptables -w 2 -t nat -A "$DNS_CHAIN" -m owner --uid-owner "$BB_UID" \
++  remove_dns_rules_v6
++  ip6tables -w 2 -t nat -N "$DNS_CHAIN6" 2>/dev/null ||
++    log "cannot create IPv6 DNS chain; IPv6 fake-IP is not available"
++  ip6tables -w 2 -t nat -C OUTPUT -j "$DNS_CHAIN6" 2>/dev/null ||
++    ip6tables -w 2 -t nat -A OUTPUT -j "$DNS_CHAIN6" 2>/dev/null
++  ip6tables -w 2 -t nat -A "$DNS_CHAIN6" -m owner --uid-owner "$BB_UID" \
++    -j RETURN 2>/dev/null
++  ip6tables -w 2 -t nat -A "$DNS_CHAIN6" -m owner --uid-owner 0 \
+     -j RETURN 2>/dev/null
+-  iptables -w 2 -t nat -A "$DNS_CHAIN" -m owner --uid-owner 0 -j RETURN 2>/dev/null
+-  iptables -w 2 -t nat -A "$DNS_CHAIN" -d 127.0.0.0/8 -j RETURN 2>/dev/null
+-  if iptables -w 2 -t nat -A "$DNS_CHAIN" -p udp --dport 53 \
+-      -j DNAT --to-destination "$host:$port" 2>/dev/null &&
+-    iptables -w 2 -t nat -A "$DNS_CHAIN" -p tcp --dport 53 \
+-      -j DNAT --to-destination "$host:$port" 2>/dev/null; then
+-    log "DNS :53 redirected to $host:$port (fake-IP enabled)"
++  ip6tables -w 2 -t nat -A "$DNS_CHAIN6" -d ::1/128 -j RETURN 2>/dev/null
++  if ip6tables -w 2 -t nat -A "$DNS_CHAIN6" -p udp --dport 53 \
++      -j DNAT --to-destination "[$dns_host]:$dns_port" 2>/dev/null &&
++    ip6tables -w 2 -t nat -A "$DNS_CHAIN6" -p tcp --dport 53 \
++      -j DNAT --to-destination "[$dns_host]:$dns_port" 2>/dev/null; then
++    log "IPv6 DNS :53 redirected to [$dns_host]:$dns_port (fake-IP enabled)"
+   else
+-    log "cannot install DNS redirect rules; fake-IP is not available"
++    log "cannot install IPv6 DNS redirect rules; IPv6 fake-IP is not available"
+   fi
+ }
+ 
+@@ -266,9 +325,10 @@ do_run() {
+   BB_WORK="$8"
+   hev="$9"
+   BB_DNS="${10:-}"
++  BB_DNS6="${11:-}"
+ 
+   OWNER_FILE="$BB_WORK/root-t2s.owner"
+-  export BB_WORK BB_UID BB_V6 BB_TUN BB_DNS OWNER_FILE
++  export BB_WORK BB_UID BB_V6 BB_TUN BB_DNS BB_DNS6 OWNER_FILE
+ 
+   [ -x "$hev" ] || fail "hev helper is not executable: $hev"
+   [ -n "$BB_UID" ] || fail "missing app uid"
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index 395b610..fcb0f17 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -365,8 +365,11 @@ object RootPlugin {
+         val tunName = uniqueTunName("bbt2s")
+         // TUN2SOCKS has no core TUN reader, so the core never sees the DNS
+         // packets. The script DNATs :53 to the core's DNS listener instead;
+-        // that is what makes fake-IP work in this backend.
+-        val dns = waitForDnsListen()
++        // that is what makes fake-IP work in this backend. The IPv6 relay is
++        // used for networks that only advertise IPv6 DNS servers.
++        val dnsListen = waitForDnsListen()
++        val dns = dnsListen.v4
++        val dns6 = dnsListen.v6
+         val command = buildString {
+             append(shellQuote(TMP_SCRIPT))
+             append(" run ")
+@@ -380,8 +383,13 @@ object RootPlugin {
+             append(' ').append(shellQuote(workDir.absolutePath))
+             append(' ').append(shellQuote(hev.absolutePath))
+             append(' ').append(shellQuote(dns))
++            append(' ').append(shellQuote(dns6))
+         }
+-        Log.i(TAG, "Root TUN2SOCKS DNS listener: ${dns.ifBlank { "(none)" }}")
++        Log.i(
++            TAG,
++            "Root TUN2SOCKS DNS listener: ${dns.ifBlank { "(none)" }}" +
++                " / IPv6 relay: ${dns6.ifBlank { "(none)" }}"
++        )
+ 
+         Log.i(TAG, "Starting root TUN2SOCKS: $command")
+         val child = try {
+@@ -435,7 +443,7 @@ object RootPlugin {
+             }
+             if (!upIssued && interfaceExists(tunName)) {
+                 upIssued = true
+-                val (code, text) = runT2sUp(workDir, tunName, ipv6, dns)
++                val (code, text) = runT2sUp(workDir, tunName, ipv6, dns, dns6)
+                 upOutput = text
+                 Log.i(TAG, "Root TUN2SOCKS up exit=$code output=${text.take(400)}")
+                 if (readyFile.exists()) {
+@@ -632,7 +640,7 @@ object RootPlugin {
+             )
+             return false
+         }
+-        val dns = waitForDnsListen()
++        val dns = waitForDnsListen().v4
+         val uid = Process.myUid().toString()
+         val pid = Process.myPid().toString()
+ 
+@@ -749,7 +757,7 @@ object RootPlugin {
+             )
+             return false
+         }
+-        val dns = waitForDnsListen()
++        val dns = waitForDnsListen().v4
+         val uid = Process.myUid().toString()
+         val pid = Process.myPid().toString()
+ 
+@@ -871,7 +879,7 @@ object RootPlugin {
+             )
+             return false
+         }
+-        val dns = waitForDnsListen()
++        val dns = waitForDnsListen().v4
+         val uid = Process.myUid().toString()
+         val pid = Process.myPid().toString()
+ 
+@@ -1534,7 +1542,8 @@ object RootPlugin {
+         workDir: File,
+         tunName: String,
+         ipv6: String,
+-        dns: String
++        dns: String,
++        dns6: String
+     ): Pair<Int, String> {
+         val ownerFile = File(workDir, "root-t2s.owner")
+         val owner = runCatching { ownerFile.readText().trim() }.getOrDefault("")
+@@ -1543,6 +1552,7 @@ object RootPlugin {
+             append(" BB_UID=").append(shellQuote(Process.myUid().toString()))
+             append(" BB_V6=").append(shellQuote(ipv6))
+             append(" BB_DNS=").append(shellQuote(dns))
++            append(" BB_DNS6=").append(shellQuote(dns6))
+             append(" OWNER_FILE=").append(shellQuote(ownerFile.absolutePath))
+             append(" BB_OWNER=").append(shellQuote(owner))
+             append(' ').append(shellQuote(TMP_SCRIPT))
+@@ -1632,20 +1642,29 @@ object RootPlugin {
+     private fun uniqueTunName(prefix: String): String =
+         prefix + (System.nanoTime() and 0xffffff).toString(16)
+ 
++    private data class DnsListen(val v4: String, val v6: String)
++
+     /**
+      * The core starts its DNS listener asynchronously after the config is
+      * applied. The :53 DNAT must point at a port that is actually bound (a
+      * closed port would black-hole DNS), so wait briefly before installing it.
++     * The core appends its IPv6 loopback relay address as the second
++     * comma-separated value; helpers that only understand IPv4 take [v4].
+      */
+-    private fun waitForDnsListen(timeoutMs: Long = 3_000L): String {
++    private fun waitForDnsListen(timeoutMs: Long = 3_000L): DnsListen {
+         val deadline = System.currentTimeMillis() + timeoutMs
+         while (System.currentTimeMillis() < deadline) {
+             val dns = runCatching { Core.getDnsListen() }.getOrDefault("")
+-            if (dns.isNotBlank()) return dns
++            if (dns.isNotBlank()) {
++                return DnsListen(
++                    dns.substringBefore(','),
++                    dns.substringAfter(',', "")
++                )
++            }
+             Thread.sleep(100)
+         }
+         ServicePlugin.appWarn(TAG, "Core DNS listener is not ready; :53 hijack skipped")
+-        return ""
++        return DnsListen("", "")
+     }
+ 
+     /**
+diff --git a/core/Clash.Meta/dns/relay_v6.go b/core/Clash.Meta/dns/relay_v6.go
+new file mode 100644
+index 0000000..261f14a
+--- /dev/null
++++ b/core/Clash.Meta/dns/relay_v6.go
+@@ -0,0 +1,174 @@
++package dns
++
++import (
++	"io"
++	"net"
++	"runtime"
++	"strconv"
++	"sync"
++	"time"
++
++	"github.com/metacubex/mihomo/log"
++)
++
++// v6LoopbackRelay forwards DNS requests arriving on [::1]:<port> to the
++// IPv4 loopback listener used by the core. Android apps resolve through
++// IPv6 when the network only advertises IPv6 DNS servers; the root
++// TUN2SOCKS helper needs a loopback v6 target for its ip6tables :53 DNAT.
++// The main DNS listener stays on 127.0.0.1, so it is not exposed on a
++// wildcard address just to gain IPv6 support.
++type v6LoopbackRelay struct {
++	addr      string
++	udp       *net.UDPConn
++	tcp       net.Listener
++	closeOnce sync.Once
++}
++
++var (
++	loopbackRelayMu sync.Mutex
++	loopbackRelay   *v6LoopbackRelay
++)
++
++// loopbackRelayTargets derives the relay bind address and its IPv4 target
++// from the configured DNS listen address. It deliberately refuses anything
++// that is not an IPv4 loopback/wildcard listener: the relay must never turn
++// a LAN-facing DNS listener into a second public resolver.
++func loopbackRelayTargets(listen string) (bind string, target string, ok bool) {
++	host, port, err := net.SplitHostPort(listen)
++	if err != nil || port == "" || port == "0" {
++		return "", "", false
++	}
++	if _, err := strconv.Atoi(port); err != nil {
++		return "", "", false
++	}
++	if host == "" {
++		return net.JoinHostPort("::1", port), net.JoinHostPort("127.0.0.1", port), true
++	}
++	ip := net.ParseIP(host)
++	if ip == nil || ip.To4() == nil {
++		return "", "", false
++	}
++	if !ip.IsLoopback() && !ip.IsUnspecified() {
++		return "", "", false
++	}
++	targetHost := host
++	if ip.IsUnspecified() {
++		targetHost = "127.0.0.1"
++	}
++	return net.JoinHostPort("::1", port), net.JoinHostPort(targetHost, port), true
++}
++
++func startLoopbackRelay(listen string) *v6LoopbackRelay {
++	bind, target, ok := loopbackRelayTargets(listen)
++	if !ok {
++		return nil
++	}
++	udpAddr, err := net.ResolveUDPAddr("udp6", bind)
++	if err != nil {
++		log.Warnln("DNS IPv6 loopback relay: resolve %s: %s", bind, err)
++		return nil
++	}
++	udp, err := net.ListenUDP("udp6", udpAddr)
++	if err != nil {
++		log.Warnln("DNS IPv6 loopback relay(UDP) error: %s", err)
++		return nil
++	}
++	tcp, err := net.Listen("tcp6", bind)
++	if err != nil {
++		_ = udp.Close()
++		log.Warnln("DNS IPv6 loopback relay(TCP) error: %s", err)
++		return nil
++	}
++	r := &v6LoopbackRelay{addr: bind, udp: udp, tcp: tcp}
++	go r.serveUDP(target)
++	go r.serveTCP(target)
++	log.Infoln("DNS server(IPv6 loopback relay) listening at: %s -> %s", bind, target)
++	return r
++}
++
++func startAndroidLoopbackRelay(listen string) *v6LoopbackRelay {
++	if runtime.GOOS != "android" {
++		return nil
++	}
++	return startLoopbackRelay(listen)
++}
++
++func stopLoopbackRelay() {
++	loopbackRelayMu.Lock()
++	r := loopbackRelay
++	loopbackRelay = nil
++	loopbackRelayMu.Unlock()
++	if r != nil {
++		r.Close()
++	}
++}
++
++// RelayListen returns the IPv6 loopback relay address when it is running.
++// An empty string means the helper must not install an IPv6 :53 redirect.
++func RelayListen() string {
++	loopbackRelayMu.Lock()
++	defer loopbackRelayMu.Unlock()
++	if loopbackRelay == nil {
++		return ""
++	}
++	return loopbackRelay.addr
++}
++
++func (r *v6LoopbackRelay) Close() {
++	r.closeOnce.Do(func() {
++		_ = r.udp.Close()
++		_ = r.tcp.Close()
++	})
++}
++
++func (r *v6LoopbackRelay) serveUDP(target string) {
++	buf := make([]byte, 65535)
++	for {
++		n, src, err := r.udp.ReadFromUDP(buf)
++		if err != nil {
++			return
++		}
++		payload := append([]byte(nil), buf[:n]...)
++		go func(src *net.UDPAddr, payload []byte) {
++			conn, err := net.DialTimeout("udp4", target, 2*time.Second)
++			if err != nil {
++				return
++			}
++			defer conn.Close()
++			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
++			if _, err := conn.Write(payload); err != nil {
++				return
++			}
++			resp := make([]byte, 65535)
++			n, err := conn.Read(resp)
++			if err != nil {
++				return
++			}
++			_, _ = r.udp.WriteToUDP(resp[:n], src)
++		}(src, payload)
++	}
++}
++
++func (r *v6LoopbackRelay) serveTCP(target string) {
++	for {
++		conn, err := r.tcp.Accept()
++		if err != nil {
++			return
++		}
++		go func(conn net.Conn) {
++			defer conn.Close()
++			upstream, err := net.DialTimeout("tcp4", target, 3*time.Second)
++			if err != nil {
++				return
++			}
++			defer upstream.Close()
++			go func() {
++				_, _ = io.Copy(upstream, conn)
++				if tcp, ok := upstream.(*net.TCPConn); ok {
++					_ = tcp.CloseWrite()
++				}
++			}()
++			_, _ = io.Copy(conn, upstream)
++		}(conn)
++	}
++}
+diff --git a/core/Clash.Meta/dns/relay_v6_test.go b/core/Clash.Meta/dns/relay_v6_test.go
+new file mode 100644
+index 0000000..0196541
+--- /dev/null
++++ b/core/Clash.Meta/dns/relay_v6_test.go
+@@ -0,0 +1,144 @@
++package dns
++
++import (
++	"fmt"
++	"io"
++	"net"
++	"testing"
++	"time"
++)
++
++func TestLoopbackRelayTargets(t *testing.T) {
++	cases := []struct {
++		listen string
++		bind   string
++		target string
++		ok     bool
++	}{
++		{"127.0.0.1:15353", "[::1]:15353", "127.0.0.1:15353", true},
++		{"0.0.0.0:15353", "[::1]:15353", "127.0.0.1:15353", true},
++		{":15353", "[::1]:15353", "127.0.0.1:15353", true},
++		{"[::1]:15353", "", "", false},
++		{"192.168.1.10:15353", "", "", false},
++		{"localhost:15353", "", "", false},
++		{"127.0.0.1:0", "", "", false},
++		{"127.0.0.1:notaport", "", "", false},
++	}
++	for _, tc := range cases {
++		bind, target, ok := loopbackRelayTargets(tc.listen)
++		if ok != tc.ok || bind != tc.bind || target != tc.target {
++			t.Errorf("loopbackRelayTargets(%q) = (%q, %q, %v), want (%q, %q, %v)",
++				tc.listen, bind, target, ok, tc.bind, tc.target, tc.ok)
++		}
++	}
++}
++
++func freeLoopbackPort(t *testing.T) int {
++	t.Helper()
++	l, err := net.Listen("tcp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer l.Close()
++	return l.Addr().(*net.TCPAddr).Port
++}
++
++func startUDPEcho(t *testing.T, port int) net.PacketConn {
++	t.Helper()
++	conn, err := net.ListenPacket("udp4", fmt.Sprintf("127.0.0.1:%d", port))
++	if err != nil {
++		t.Fatal(err)
++	}
++	go func() {
++		buf := make([]byte, 2048)
++		for {
++			n, addr, err := conn.ReadFrom(buf)
++			if err != nil {
++				return
++			}
++			_, _ = conn.WriteTo(buf[:n], addr)
++		}
++	}()
++	return conn
++}
++
++func startTCPEcho(t *testing.T, port int) net.Listener {
++	t.Helper()
++	ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
++	if err != nil {
++		t.Fatal(err)
++	}
++	go func() {
++		for {
++			conn, err := ln.Accept()
++			if err != nil {
++				return
++			}
++			go func(conn net.Conn) {
++				defer conn.Close()
++				_, _ = io.Copy(conn, conn)
++			}(conn)
++		}
++	}()
++	return ln
++}
++
++func TestLoopbackRelayUDPAndTCP(t *testing.T) {
++	var relay *v6LoopbackRelay
++	var port int
++	for attempt := 0; attempt < 5 && relay == nil; attempt++ {
++		port = freeLoopbackPort(t)
++		udpEcho := startUDPEcho(t, port)
++		tcpEcho := startTCPEcho(t, port)
++		relay = startLoopbackRelay(fmt.Sprintf("127.0.0.1:%d", port))
++		if relay == nil {
++			_ = udpEcho.Close()
++			_ = tcpEcho.Close()
++			continue
++		}
++		t.Cleanup(func() {
++			_ = udpEcho.Close()
++			_ = tcpEcho.Close()
++		})
++	}
++	if relay == nil {
++		t.Fatal("could not start the IPv6 loopback relay")
++	}
++	defer relay.Close()
++
++	addr := fmt.Sprintf("[::1]:%d", port)
++
++	udp, err := net.Dial("udp6", addr)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer udp.Close()
++	_ = udp.SetDeadline(time.Now().Add(3 * time.Second))
++	if _, err := udp.Write([]byte("udp-query")); err != nil {
++		t.Fatal(err)
++	}
++	resp := make([]byte, 64)
++	n, err := udp.Read(resp)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if string(resp[:n]) != "udp-query" {
++		t.Fatalf("UDP relay returned %q", resp[:n])
++	}
++
++	tcp, err := net.Dial("tcp6", addr)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer tcp.Close()
++	_ = tcp.SetDeadline(time.Now().Add(3 * time.Second))
++	if _, err := tcp.Write([]byte("tcp-query")); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := io.ReadFull(tcp, resp[:9]); err != nil {
++		t.Fatal(err)
++	}
++	if string(resp[:9]) != "tcp-query" {
++		t.Fatalf("TCP relay returned %q", resp[:9])
++	}
++}
+diff --git a/core/Clash.Meta/dns/server.go b/core/Clash.Meta/dns/server.go
+index 546cc16..312261c 100644
+--- a/core/Clash.Meta/dns/server.go
++++ b/core/Clash.Meta/dns/server.go
+@@ -75,6 +75,8 @@ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Serv
+ 		return
+ 	}
+ 
++	stopLoopbackRelay()
++
+ 	if server.tcpServer != nil {
+ 		_ = server.tcpServer.Shutdown()
+ 		server.tcpServer = nil
+@@ -107,6 +109,12 @@ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Serv
+ 	address = addr
+ 	server = &Server{service: service}
+ 
++	if relay := startAndroidLoopbackRelay(addr); relay != nil {
++		loopbackRelayMu.Lock()
++		loopbackRelay = relay
++		loopbackRelayMu.Unlock()
++	}
++
+ 	go func() {
+ 		p, err := lc.ListenPacket(context.Background(), "udp", addr)
+ 		if err != nil {
+diff --git a/core/lib_android.go b/core/lib_android.go
+index 4c666de..d78f4d7 100644
+--- a/core/lib_android.go
++++ b/core/lib_android.go
+@@ -162,7 +162,9 @@ func handleStopRedir() {
+ }
+ 
+ // handleGetDnsListen reports the effective DNS listener address (after the
+-// Android port patch), so the REDIRECT helper can DNAT :53 into it.
++// Android port patch), so the REDIRECT helper can DNAT :53 into it. When the
++// IPv6 loopback relay is running, its address is appended as a second
++// comma-separated entry; TUN2SOCKS uses it for the IPv6 :53 DNAT.
+ func handleGetDnsListen() string {
+ 	tunLock.Lock()
+ 	defer tunLock.Unlock()
+@@ -172,7 +174,11 @@ func handleGetDnsListen() string {
+ 	if !dns.IsServerRunning() {
+ 		return ""
+ 	}
+-	return currentConfig.DNS.Listen
++	listen := currentConfig.DNS.Listen
++	if relay := dns.RelayListen(); relay != "" {
++		return listen + "," + relay
++	}
++	return listen
+ }
+ 
+ func handleStartTun(fd int, callback unsafe.Pointer) bool {
+-- 
+2.56.1
+

@@ -1,0 +1,116 @@
+diff --git a/src/hev-socks5-client-udp.c b/src/hev-socks5-client-udp.c
+index cb986bc..ffb1b27 100644
+--- a/src/hev-socks5-client-udp.c
++++ b/src/hev-socks5-client-udp.c
+@@ -8,6 +8,9 @@
+  */
+ 
+ #include <string.h>
++#include <unistd.h>
++#include <arpa/inet.h>
++#include <netinet/in.h>
+ #include <hev-sys.h>
+ 
+ #include <hev-task.h>
+@@ -46,21 +49,64 @@ hev_socks5_client_udp_new (HevSocks5Type type)
+ static HevSocks5Addr *
+ hev_socks5_client_udp_get_upstream_addr (HevSocks5Client *base)
+ {
++    HevSocks5ClientUDP *self = HEV_SOCKS5_CLIENT_UDP (base);
+     HevSocks5AddrFamily family;
+     HevSocks5Addr *addr;
++    uint16_t port = 0;
+ 
+     family = hev_socks5_get_addr_family (HEV_SOCKS5 (base));
+ 
++    /* Bind the UDP relay socket before the ASSOCIATE request so the request
++     * can name its port. The core then keeps the UID for datagrams from that
++     * relay socket. A failure only loses attribution, not connectivity. */
++    if (HEV_SOCKS5 (base)->type == HEV_SOCKS5_TYPE_UDP_IN_UDP) {
++        struct sockaddr_in6 local;
++        socklen_t local_len = sizeof (local);
++        int fd = self->fd;
++
++        if (fd < 0) {
++            fd = hev_socks5_socket (SOCK_DGRAM);
++            if (fd >= 0) {
++                memset (&local, 0, sizeof (local));
++                local.sin6_family = AF_INET6;
++                local.sin6_addr = in6addr_any;
++                if ((bind (fd, (struct sockaddr *)&local, sizeof (local)) == 0) &&
++                    (getsockname (fd, (struct sockaddr *)&local, &local_len) ==
++                     0) &&
++                    (local.sin6_port != 0)) {
++                    self->fd = fd;
++                } else {
++                    hev_task_del_fd (hev_task_self (), fd);
++                    hev_task_io_close (fd);
++                }
++            }
++        }
++
++        if (self->fd >= 0) {
++            struct sockaddr_in6 local;
++            socklen_t local_len = sizeof (local);
++
++            if ((getsockname (self->fd, (struct sockaddr *)&local,
++                              &local_len) == 0) &&
++                (local.sin6_port != 0))
++                port = local.sin6_port;
++        }
++    }
++
+     switch (family) {
+     case HEV_SOCKS5_ADDR_FAMILY_IPV4:
+         addr = hev_malloc0 (7);
+-        if (addr)
++        if (addr) {
+             addr->atype = HEV_SOCKS5_ADDR_TYPE_IPV4;
++            addr->ipv4.port = port;
++        }
+         break;
+     case HEV_SOCKS5_ADDR_FAMILY_IPV6:
+         addr = hev_malloc0 (19);
+-        if (addr)
++        if (addr) {
+             addr->atype = HEV_SOCKS5_ADDR_TYPE_IPV6;
++            addr->ipv6.port = port;
++        }
+         break;
+     default:
+         addr = NULL;
+@@ -92,10 +138,13 @@ hev_socks5_client_udp_set_upstream_addr (HevSocks5Client *base,
+         return -1;
+     }
+ 
+-    fd = hev_socks5_socket (SOCK_DGRAM);
++    fd = self->fd;
+     if (fd < 0) {
+-        LOG_E ("%p socks5 client udp socket", self);
+-        return -1;
++        fd = hev_socks5_socket (SOCK_DGRAM);
++        if (fd < 0) {
++            LOG_E ("%p socks5 client udp socket", self);
++            return -1;
++        }
+     }
+ 
+     sadp = (struct sockaddr *)&saddr;
+@@ -105,6 +154,8 @@ hev_socks5_client_udp_set_upstream_addr (HevSocks5Client *base,
+         LOG_W ("%p socks5 client udp bind", self);
+         hev_task_del_fd (hev_task_self (), fd);
+         hev_task_io_close (fd);
++        if (self->fd == fd)
++            self->fd = -1;
+         return -1;
+     }
+ 
+@@ -114,6 +165,8 @@ hev_socks5_client_udp_set_upstream_addr (HevSocks5Client *base,
+         LOG_I ("%p socks5 client udp connect", self);
+         hev_task_del_fd (hev_task_self (), fd);
+         hev_task_io_close (fd);
++        if (self->fd == fd)
++            self->fd = -1;
+         return -1;
+     }
+ 

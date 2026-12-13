@@ -1,0 +1,369 @@
+From cb09afa19c581117abdfef21d0dc594f5da1ece2 Mon Sep 17 00:00:00 2001
+From: Bettbox Root <root@bettbox.local>
+Date: Sat, 12 Dec 2026 10:25:22 +0000
+Subject: [PATCH] root: attribute BPF2SOCKS UDP datagrams to the originating
+ app
+
+The TCP side already authenticates as uid:<n>, but every UDP datagram
+arrived on the shared relay listener without a username, so UDP rules and the
+connections page fell back to the root helper.
+
+bpf2socks now binds its per-session relay socket before the ASSOCIATE request
+and names that loopback port. The SOCKS listener records the username for the
+announced address (a wildcard address only from loopback), and the UDP
+listener attaches the username to datagrams from the same source port. The
+existing metadata path turns uid:<n> into metadata.Uid, so UDP connections
+keep the app attribution too. Registrations live exactly as long as the
+ASSOCIATE control connection and are refcounted so a retried association
+cannot remove a live one.
+
+Exact client addresses work for any SOCKS client; the port-only form is
+restricted to loopback, where only the local bridge can bind it. The shared
+UDP listener reports its wildcard bind address as InIP, so UID trust is
+anchored to the datagram source (SrcIP) being loopback instead.
+---
+ core/Clash.Meta/adapter/inbound/addition.go   |  20 +++-
+ .../adapter/inbound/addition_test.go          |  77 ++++++++++++
+ core/Clash.Meta/listener/socks/tcp.go         |   2 +
+ core/Clash.Meta/listener/socks/udp.go         |   8 ++
+ .../listener/socks/udp_associate.go           | 110 ++++++++++++++++++
+ .../listener/socks/udp_associate_test.go      |  57 +++++++++
+ 6 files changed, 273 insertions(+), 1 deletion(-)
+ create mode 100644 core/Clash.Meta/adapter/inbound/addition_test.go
+ create mode 100644 core/Clash.Meta/listener/socks/udp_associate.go
+ create mode 100644 core/Clash.Meta/listener/socks/udp_associate_test.go
+
+diff --git a/core/Clash.Meta/adapter/inbound/addition.go b/core/Clash.Meta/adapter/inbound/addition.go
+index 16c7bc0..495a129 100644
+--- a/core/Clash.Meta/adapter/inbound/addition.go
++++ b/core/Clash.Meta/adapter/inbound/addition.go
+@@ -25,7 +25,8 @@ func WithInUser(user string) Addition {
+ 	return func(metadata *C.Metadata) {
+ 		metadata.InUser = user
+ 		// Only a loopback client may assert a UID: the root relay bridge runs
+-		// on 127.0.0.1, while a LAN client must not spoof attribution.
++		// on 127.0.0.1, while a LAN client must not spoof attribution. This is
++		// for stream inbounds, where InIP is the concrete accepted address.
+ 		if !metadata.InIP.IsValid() || !metadata.InIP.IsLoopback() {
+ 			return
+ 		}
+@@ -35,6 +36,23 @@ func WithInUser(user string) Addition {
+ 	}
+ }
+ 
++// WithInUserFromSource is WithInUser for datagram inbounds. A shared UDP
++// listener reports its wildcard bind address in InIP, so the only trustworthy
++// peer identity is the datagram source in SrcIP. UID attribution therefore
++// requires a loopback datagram source; other clients still get InUser but can
++// never set Uid.
++func WithInUserFromSource(user string) Addition {
++	return func(metadata *C.Metadata) {
++		metadata.InUser = user
++		if !metadata.SrcIP.IsValid() || !metadata.SrcIP.IsLoopback() {
++			return
++		}
++		if uid, ok := auth.UidUser(user); ok {
++			metadata.Uid = uid
++		}
++	}
++}
++
+ func WithSpecialRules(specialRules string) Addition {
+ 	return func(metadata *C.Metadata) {
+ 		metadata.SpecialRules = specialRules
+diff --git a/core/Clash.Meta/adapter/inbound/addition_test.go b/core/Clash.Meta/adapter/inbound/addition_test.go
+new file mode 100644
+index 0000000..efa8d27
+--- /dev/null
++++ b/core/Clash.Meta/adapter/inbound/addition_test.go
+@@ -0,0 +1,77 @@
++package inbound
++
++import (
++	"net/netip"
++	"testing"
++
++	C "github.com/metacubex/mihomo/constant"
++)
++
++func TestWithInUserUidOnLoopback(t *testing.T) {
++	metadata := &C.Metadata{InIP: netip.MustParseAddr("127.0.0.1")}
++	WithInUser("uid:10123")(metadata)
++	if metadata.InUser != "uid:10123" {
++		t.Fatalf("InUser=%q", metadata.InUser)
++	}
++	if metadata.Uid != 10123 {
++		t.Fatalf("Uid=%d, want 10123", metadata.Uid)
++	}
++}
++
++func TestWithInUserUidNeedsLoopback(t *testing.T) {
++	metadata := &C.Metadata{InIP: netip.MustParseAddr("192.168.1.5")}
++	WithInUser("uid:10123")(metadata)
++	if metadata.Uid != 0 {
++		t.Fatalf("non-loopback client set Uid=%d", metadata.Uid)
++	}
++}
++
++func TestWithInUserRejectsInvalidUid(t *testing.T) {
++	for _, user := range []string{"uid:0", "uid:", "uid:abc", "uid:-1", "alice"} {
++		metadata := &C.Metadata{InIP: netip.MustParseAddr("127.0.0.1")}
++		WithInUser(user)(metadata)
++		if metadata.Uid != 0 {
++			t.Fatalf("%q set Uid=%d", user, metadata.Uid)
++		}
++	}
++}
++
++func TestWithInUserFromSourceUidOnLoopbackDatagram(t *testing.T) {
++	// A shared UDP listener reports its wildcard bind address in InIP; the
++	// datagram source is what proves the relay is local.
++	metadata := &C.Metadata{
++		InIP:  netip.MustParseAddr("0.0.0.0"),
++		SrcIP: netip.MustParseAddr("127.0.0.1"),
++	}
++	WithInUserFromSource("uid:10123")(metadata)
++	if metadata.InUser != "uid:10123" {
++		t.Fatalf("InUser=%q", metadata.InUser)
++	}
++	if metadata.Uid != 10123 {
++		t.Fatalf("Uid=%d, want 10123", metadata.Uid)
++	}
++}
++
++func TestWithInUserFromSourceNeedsLoopbackDatagram(t *testing.T) {
++	metadata := &C.Metadata{
++		InIP:  netip.MustParseAddr("0.0.0.0"),
++		SrcIP: netip.MustParseAddr("192.168.1.5"),
++	}
++	WithInUserFromSource("uid:10123")(metadata)
++	if metadata.InUser != "uid:10123" {
++		t.Fatalf("InUser=%q", metadata.InUser)
++	}
++	if metadata.Uid != 0 {
++		t.Fatalf("non-loopback datagram set Uid=%d", metadata.Uid)
++	}
++}
++
++func TestWithInUserFromSourceRejectsInvalidUid(t *testing.T) {
++	for _, user := range []string{"uid:0", "uid:", "uid:abc", "uid:-1", "alice"} {
++		metadata := &C.Metadata{SrcIP: netip.MustParseAddr("127.0.0.1")}
++		WithInUserFromSource(user)(metadata)
++		if metadata.Uid != 0 {
++			t.Fatalf("%q set Uid=%d", user, metadata.Uid)
++		}
++	}
++}
+diff --git a/core/Clash.Meta/listener/socks/tcp.go b/core/Clash.Meta/listener/socks/tcp.go
+index 013d9ba..6287bb7 100644
+--- a/core/Clash.Meta/listener/socks/tcp.go
++++ b/core/Clash.Meta/listener/socks/tcp.go
+@@ -213,6 +213,8 @@ func HandleSocks5(conn net.Conn, tunnel C.Tunnel, store auth.AuthStore, addition
+ 		return
+ 	}
+ 	if command == socks5.CmdUDPAssociate {
++		unregister := registerUDPAssociate(target, conn.RemoteAddr(), user)
++		defer unregister()
+ 		defer conn.Close()
+ 		io.Copy(io.Discard, conn)
+ 		return
+diff --git a/core/Clash.Meta/listener/socks/udp.go b/core/Clash.Meta/listener/socks/udp.go
+index 1963163..f75c1da 100644
+--- a/core/Clash.Meta/listener/socks/udp.go
++++ b/core/Clash.Meta/listener/socks/udp.go
+@@ -94,5 +94,13 @@ func handleSocksUDP(pc net.PacketConn, tunnel C.Tunnel, buf []byte, put func(),
+ 		payload: payload,
+ 		put:     put,
+ 	}
++	if user := lookupUDPAssociate(addr); user != "" {
++		// Copy the shared additions slice before appending: the listener
++		// passes the same backing array to every datagram goroutine.
++		withUser := make([]inbound.Addition, 0, len(additions)+1)
++		withUser = append(withUser, additions...)
++		withUser = append(withUser, inbound.WithInUserFromSource(user))
++		additions = withUser
++	}
+ 	tunnel.HandleUDPPacket(inbound.NewPacket(target, packet, C.SOCKS5, additions...))
+ }
+diff --git a/core/Clash.Meta/listener/socks/udp_associate.go b/core/Clash.Meta/listener/socks/udp_associate.go
+new file mode 100644
+index 0000000..e7c48ab
+--- /dev/null
++++ b/core/Clash.Meta/listener/socks/udp_associate.go
+@@ -0,0 +1,110 @@
++package socks
++
++import (
++	"net"
++	"net/netip"
++	"sync"
++
++	"github.com/metacubex/mihomo/transport/socks5"
++)
++
++// UDP ASSOCIATE carries the SOCKS5 username on the TCP control connection,
++// but every datagram is a separate packet on the shared UDP listener. Root
++// relay helpers (bpf2socks) create one UDP socket per app and name it in the
++// ASSOCIATE request, so datagrams from that address can keep the username
++// (and therefore the Android UID) that authenticated the control connection.
++var udpAssociations = struct {
++	sync.Mutex
++	byAddr map[string][]string
++	byPort map[uint16][]string
++}{
++	byAddr: make(map[string][]string),
++	byPort: make(map[uint16][]string),
++}
++
++// registerUDPAssociate records user for the client address in an ASSOCIATE
++// request. A wildcard address is only accepted from loopback, where the
++// port alone identifies the relay socket bpf2socks just created. The returned
++// function removes exactly one registration.
++func registerUDPAssociate(target socks5.Addr, remote net.Addr, user string) func() {
++	if user == "" {
++		return func() {}
++	}
++	udpAddr := target.UDPAddr()
++	if udpAddr == nil {
++		return func() {}
++	}
++	port := udpAddr.Port
++	if port == 0 {
++		return func() {}
++	}
++	addr := udpAddr.AddrPort().Addr().Unmap()
++	if addr.IsValid() && !addr.IsUnspecified() {
++		key := netip.AddrPortFrom(addr, uint16(port)).String()
++		udpAssociations.Lock()
++		udpAssociations.byAddr[key] = append(udpAssociations.byAddr[key], user)
++		udpAssociations.Unlock()
++		return func() {
++			udpAssociations.Lock()
++			udpAssociations.byAddr[key] = removeUDPUser(udpAssociations.byAddr[key], user)
++			if len(udpAssociations.byAddr[key]) == 0 {
++				delete(udpAssociations.byAddr, key)
++			}
++			udpAssociations.Unlock()
++		}
++	}
++	if !isLoopbackRemote(remote) {
++		return func() {}
++	}
++	udpAssociations.Lock()
++	udpAssociations.byPort[uint16(port)] = append(udpAssociations.byPort[uint16(port)], user)
++	udpAssociations.Unlock()
++	return func() {
++		udpAssociations.Lock()
++		udpAssociations.byPort[uint16(port)] = removeUDPUser(udpAssociations.byPort[uint16(port)], user)
++		if len(udpAssociations.byPort[uint16(port)]) == 0 {
++			delete(udpAssociations.byPort, uint16(port))
++		}
++		udpAssociations.Unlock()
++	}
++}
++
++// lookupUDPAssociate returns the newest username registered for a datagram's
++// source address, or "" when the datagram is unrelated to an ASSOCIATE.
++func lookupUDPAssociate(addr net.Addr) string {
++	if addr == nil {
++		return ""
++	}
++	udpAddr, ok := addr.(*net.UDPAddr)
++	if !ok || udpAddr == nil {
++		return ""
++	}
++	ip := udpAddr.AddrPort().Addr().Unmap()
++	port := udpAddr.Port
++	if port <= 0 {
++		return ""
++	}
++	udpAssociations.Lock()
++	defer udpAssociations.Unlock()
++	if ip.IsValid() && !ip.IsUnspecified() {
++		key := netip.AddrPortFrom(ip, uint16(port)).String()
++		if users := udpAssociations.byAddr[key]; len(users) > 0 {
++			return users[len(users)-1]
++		}
++	}
++	if ip.IsLoopback() {
++		if users := udpAssociations.byPort[uint16(port)]; len(users) > 0 {
++			return users[len(users)-1]
++		}
++	}
++	return ""
++}
++
++func removeUDPUser(users []string, user string) []string {
++	for i := len(users) - 1; i >= 0; i-- {
++		if users[i] == user {
++			return append(users[:i], users[i+1:]...)
++		}
++	}
++	return users
++}
+diff --git a/core/Clash.Meta/listener/socks/udp_associate_test.go b/core/Clash.Meta/listener/socks/udp_associate_test.go
+new file mode 100644
+index 0000000..24e65de
+--- /dev/null
++++ b/core/Clash.Meta/listener/socks/udp_associate_test.go
+@@ -0,0 +1,57 @@
++package socks
++
++import (
++	"net"
++	"testing"
++
++	"github.com/metacubex/mihomo/transport/socks5"
++)
++
++func loopbackTCP(port int) net.Addr {
++	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}
++}
++
++func udpAddr(ip string, port int) net.Addr {
++	return &net.UDPAddr{IP: net.ParseIP(ip), Port: port}
++}
++
++func TestUDPAssociateWildcardPortOnLoopback(t *testing.T) {
++	target := socks5.ParseAddr("0.0.0.0:40123")
++	unregister := registerUDPAssociate(target, loopbackTCP(50000), "uid:10123")
++	defer unregister()
++
++	if got := lookupUDPAssociate(udpAddr("127.0.0.1", 40123)); got != "uid:10123" {
++		t.Fatalf("loopback relay datagram got %q, want uid:10123", got)
++	}
++	if got := lookupUDPAssociate(udpAddr("192.168.1.9", 40123)); got != "" {
++		t.Fatalf("non-loopback datagram must not inherit the port registration, got %q", got)
++	}
++}
++
++func TestUDPAssociateWildcardRequiresLoopbackControl(t *testing.T) {
++	target := socks5.ParseAddr("0.0.0.0:40124")
++	unregister := registerUDPAssociate(target, &net.TCPAddr{IP: net.IPv4(192, 168, 1, 9), Port: 50000}, "uid:10124")
++	defer unregister()
++
++	if got := lookupUDPAssociate(udpAddr("127.0.0.1", 40124)); got != "" {
++		t.Fatalf("remote control connection must not register a port, got %q", got)
++	}
++}
++
++func TestUDPAssociateExactAddress(t *testing.T) {
++	target := socks5.ParseAddr("127.0.0.1:40125")
++	unregister := registerUDPAssociate(target, loopbackTCP(50000), "alice")
++	defer unregister()
++
++	if got := lookupUDPAssociate(udpAddr("127.0.0.1", 40125)); got != "alice" {
++		t.Fatalf("exact address lookup got %q, want alice", got)
++	}
++	if got := lookupUDPAssociate(udpAddr("127.0.0.1", 40126)); got != "" {
++		t.Fatalf("different port must not match, got %q", got)
++	}
++
++	unregister()
++	if got := lookupUDPAssociate(udpAddr("127.0.0.1", 40125)); got != "" {
++		t.Fatalf("registration survived unregister: %q", got)
++	}
++}
+-- 
+2.56.1
+

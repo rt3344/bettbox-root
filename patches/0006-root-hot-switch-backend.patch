@@ -1,0 +1,247 @@
+From 84b99b98a4452366c4412fa9a2335856cae7a0f8 Mon Sep 17 00:00:00 2001
+From: BettboxRoot <bettbox-root@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 03:14:43 +0000
+Subject: [PATCH] root: hot-swap capture backend without restarting the core
+
+---
+ .../appshub/bettbox/plugins/ServicePlugin.kt  |  7 ++
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 97 +++++++++++++++++++
+ lib/controller.dart                           | 12 +++
+ lib/plugins/service.dart                      |  7 ++
+ lib/views/config/network.dart                 | 31 +++++-
+ 5 files changed, 149 insertions(+), 5 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
+index faa3282..6a0df7b 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
+@@ -80,6 +80,13 @@ class ServicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
+                     mainHandler.post { result.success(true) }
+                 }.start()
+             }
++            "switchRootBackend" -> {
++                val type = call.argument<String>("rootModeType") ?: ""
++                Thread {
++                    val ok = VpnPlugin.switchRootBackendBlocking(type)
++                    mainHandler.post { result.success(ok) }
++                }.start()
++            }
+             "isSmartStopped" -> result.success(GlobalState.isSmartStopped)
+             "requestSmartAutoStopCheck" -> {
+                 VpnPlugin.requestSmartAutoStopCheck()
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index 59e7a11..22519db 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -40,6 +40,9 @@ import java.util.Collections
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.isActive
+ import kotlinx.coroutines.launch
++import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
+ import kotlinx.coroutines.withContext
+ import kotlinx.coroutines.withTimeoutOrNull
+ import java.net.Inet4Address
+@@ -54,6 +57,9 @@ data object VpnPlugin {
+     @Volatile
+     private var options: VpnOptions? = null
+ 
++    /** Serializes capture-layer backend swaps triggered from settings. */
++    private val backendSwitchLock = Mutex()
++
+     @Volatile
+     private var isBind = false
+     private val isBinding = AtomicBoolean(false)
+@@ -834,6 +840,97 @@ data object VpnPlugin {
+         ""
+     }
+ 
++    /**
++     * Capture-layer backend swap used when the user changes ROOT backend
++     * while the proxy is running.
++     *
++     * The core keeps its config, fake-IP/DNS cache and mixed listener; only
++     * the kernel capture is replaced. The three backends are mutually
++     * exclusive (a TUN device, hev's TUN, and nat rules + redir listener
++     * cannot coexist), so the old one is torn down first. Packets in flight
++     * are dropped and reconnect; a failed swap rolls back to the old backend
++     * before giving up.
++     */
++    suspend fun switchRootBackend(newType: String): Boolean = backendSwitchLock.withLock {
++        val current = options ?: return@withLock false
++        if (!current.rootMode) return@withLock false
++        val oldType = current.rootModeType ?: "tun2socks"
++        if (oldType == newType) return@withLock true
++        if (GlobalState.currentRunState != RunState.START) {
++            // Not running: the setting is applied on the next start.
++            options = current.copy(rootModeType = newType)
++            return@withLock true
++        }
++
++        ServicePlugin.appWarn("VpnPlugin", "Switching root backend: $oldType -> $newType")
++        if (applyRootCapture(newType)) {
++            ServicePlugin.appWarn("VpnPlugin", "Root backend switched to $newType")
++            return@withLock true
++        }
++
++        ServicePlugin.appError("VpnPlugin", "Root backend $newType failed, rolling back to $oldType")
++        if (applyRootCapture(oldType)) {
++            // The requested backend is not active, so report failure. The
++            // caller keeps the previous setting instead of displaying a
++            // backend that is not actually capturing traffic.
++            return@withLock false
++        }
++
++        ServicePlugin.appError("VpnPlugin", "Root backend rollback failed, stopping proxy")
++        Core.stopTun()
++        RootUidResolver.stop()
++        RootPlugin.stop()
++        GlobalState.runLock.withLock {
++            GlobalState.updateRunState(RunState.STOP)
++        }
++        ServicePlugin.notifyRunStateChanged(RunState.STOP)
++        ServicePlugin.notifyVpnStartFailed()
++        false
++    }
++
++    /** Blocking entry point for the MethodChannel worker thread. */
++    fun switchRootBackendBlocking(newType: String): Boolean =
++        runBlocking { switchRootBackend(newType) }
++
++    /**
++     * Replaces the running capture with [type]. Returns false with the old
++     * capture already torn down; the caller decides whether to roll back.
++     */
++    private suspend fun applyRootCapture(type: String): Boolean {
++        val base = options ?: return false
++        Core.stopTun()
++        RootUidResolver.stop()
++        RootPlugin.stop()
++        if (GlobalState.currentRunState != RunState.START) return false
++
++        val next = base.copy(rootModeType = type)
++        options = next
++        if (!RootPlugin.start(next)) return false
++        if (GlobalState.currentRunState != RunState.START) {
++            RootPlugin.stop()
++            return false
++        }
++
++        if (!Core.startTun(
++                fd = RootPlugin.takeTunFd(),
++                protect = this@VpnPlugin::protect,
++                resolverProcess = this@VpnPlugin::resolverProcess,
++            )
++        ) {
++            RootPlugin.stop()
++            return false
++        }
++        if (RootPlugin.isTunMode() && !RootPlugin.activate()) {
++            Core.stopTun()
++            RootPlugin.stop()
++            return false
++        }
++        if (RootPlugin.isTunMode() || RootPlugin.isRedirMode()) {
++            RootUidResolver.ensureStarted(BettboxApplication.getAppContext())
++        }
++        return true
++    }
++
+     fun handleStop(force: Boolean = false) {
+         val serviceRef: BaseServiceInterface?
+         val wasBound: Boolean
+diff --git a/lib/controller.dart b/lib/controller.dart
+index 96b8eaf..7c4ab39 100644
+--- a/lib/controller.dart
++++ b/lib/controller.dart
+@@ -225,6 +225,18 @@ class AppController {
+     }
+   }
+ 
++  /// Swaps the ROOT capture backend while the core keeps running.
++  ///
++  /// Returns false when the device had to fall back to a full restart
++  /// (hot swap failed or the proxy is not in a swappable state).
++  Future<bool> switchRootBackend(RootMode mode) async {
++    final ok = await vpn_service.service?.switchRootBackend(mode.name) ?? false;
++    if (ok) {
++      addCheckIpNumDebounce();
++    }
++    return ok;
++  }
++
+   Future<void> updateStatus(bool isStart) {
+     _autoStartPending = false;
+     return _coreLifecycleLock.synchronized(() => _updateStatus(isStart));
+diff --git a/lib/plugins/service.dart b/lib/plugins/service.dart
+index 2b5d64a..78f1c2f 100644
+--- a/lib/plugins/service.dart
++++ b/lib/plugins/service.dart
+@@ -107,6 +107,13 @@ class Service {
+   }
+ 
+   Future<bool?> resumeCore() => methodChannel.invokeMethod<bool>('resumeCore');
++
++  /// Replaces the root capture backend without restarting the core.
++  /// Returns false when the device could not switch and a restart is needed.
++  Future<bool?> switchRootBackend(String rootModeType) =>
++      methodChannel.invokeMethod<bool>('switchRootBackend', {
++        'rootModeType': rootModeType,
++      });
+ }
+ 
+ Service? get service => system.isAndroid ? Service() : null;
+diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
+index 9b1c061..8c532c4 100644
+--- a/lib/views/config/network.dart
++++ b/lib/views/config/network.dart
+@@ -31,6 +31,17 @@ Future<void> _handleNetworkConfigChange(WidgetRef ref) async {
+   unawaited(globalState.appController.updateClashConfig());
+ }
+ 
++/// Backend swap is a capture-layer operation: the core keeps running, only
++/// the TUN device / hev process / nat rules are replaced. Fall back to the
++/// restart tip when the swap is refused or fails.
++Future<bool> _switchRootBackend(WidgetRef ref, RootMode mode) async {
++  try {
++    return await globalState.appController.switchRootBackend(mode);
++  } catch (_) {
++    return false;
++  }
++}
++
+ class VPNItem extends ConsumerWidget {
+   const VPNItem({super.key});
+ 
+@@ -104,12 +115,22 @@ class RootModeTypeItem extends ConsumerWidget {
+         value: type,
+         options: RootMode.values,
+         textBuilder: _text,
+-        onChanged: (value) {
++        onChanged: (value) async {
+           if (value == null || value == type) return;
+-          ref
+-              .read(vpnSettingProvider.notifier)
+-              .updateState((state) => state.copyWith(rootModeType: value));
+-          showVpnRestartTip(ref);
++          final wasRunning = ref.read(runTimeProvider) != null;
++          final notifier = ref.read(vpnSettingProvider.notifier);
++          // Changing the backend while stopped is just a setting.
++          if (!wasRunning) {
++            notifier.updateState(
++              (state) => state.copyWith(rootModeType: value),
++            );
++            return;
++          }
++          // While running, only persist the choice after the capture layer
++          // actually switched. A failed swap rolls back to the old backend,
++          // so saving first would display a backend that is not in use.
++          if (!await _switchRootBackend(ref, value)) return;
++          notifier.updateState((state) => state.copyWith(rootModeType: value));
+         },
+       ),
+     );
+-- 
+2.56.1
+

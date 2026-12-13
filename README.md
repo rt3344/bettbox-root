@@ -1,0 +1,232 @@
+# BettboxRoot
+
+Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游源码，只有
+补丁、hev helper 二进制、构建脚本与 CI。每次构建按上游正式 release tag
+现拉源码、打补丁、出包。
+
+当前实现六个后端：
+
+- **TUN (ROOT)**（`rootModeType=tun`，推荐）：root helper 创建
+  `/dev/net/tun`，通过 Unix socket + `SCM_RIGHTS` 把 fd 交给 App 进程内的
+  Clash 核心。核心自己的 TUN 栈、fake-IP、DNS 劫持和规则全部复用；连接
+  列表的进程/应用图标也通过 root shell 读取 `/proc/net` 的 UID 映射还原。
+  查找先按完整四元组匹配，再按源地址/端口兜底；TIME_WAIT 等 inode 0 的
+  死行会被跳过，绑定 `0.0.0.0`/`::` 的 UDP（QUIC 常见）按本地端口归属。
+- **TUN2SOCKS**（`rootModeType=tun2socks`，兼容线路）：hev-socks5-tunnel
+  在 root 侧创建 TUN，把流量交给 Bettbox 进程内核心的 mixed 端口。hev 会把
+  DNS 当普通 SOCKS UDP 转发，因此脚本额外在 nat OUTPUT 把 IPv4/IPv6 的 :53
+  DNAT 到核心 DNS 监听（默认 `127.0.0.1:15353`；IPv6 走核心在
+  `[::1]:15353` 上的中继，仅绑定回环地址），fake-IP 才生效；只有核心 DNS
+  真正绑定后才安装该规则，避免把 DNS 指到未监听的端口。hev 同样用
+  `NETLINK_SOCK_DIAG` 解析原 socket 的 UID，以 `uid:<数字 UID>:<令牌>`
+  认证，UID 与 PROCESS-NAME 规则可用。
+- **REDIRECT (ROOT)**（`rootModeType=redir`）：核心在本进程绑定 redir
+  监听（默认 `127.0.0.1:7894`），root helper 用 nat OUTPUT 把本机 TCP
+  REDIRECT 进去，DNS 用 DNAT 交给核心 DNS 监听，UDP 443（QUIC）拒绝以
+  迫使客户端回落 TCP。不需要 TUN 设备或 fd 传递，兼容性最好；但只能代理
+  TCP（DNS 除外），UDP 流量不走代理。
+- **TPROXY (ROOT)**（`rootModeType=tproxy`）：hev-socks5-tproxy 在 root 侧
+  绑定透明 TCP+UDP 监听，helper 用 mangle mark `0x4b42` + 表 1088 把本机
+  TCP/UDP（含 QUIC 和 IPv6）送到监听器。TCP/UDP 都完整；hev 通过
+  `NETLINK_SOCK_DIAG` 解析原 socket 的 UID（含通配地址绑定的 UDP 和双栈
+  IPv4-mapped socket），并用 `uid:<数字 UID>:<令牌>` 认证把原 App 交给核心，
+  UID 与 PROCESS-NAME 规则可用。DNS 在 nat OUTPUT 做 IPv4/IPv6 :53 DNAT；
+  IPv6 走核心的 `[::1]` 回环中继，fake-IP 同样生效。
+- **REDIRECT+TPROXY (ROOT)**（`rootModeType=hybrid`）：IPv4 TCP 继续走
+  核心的 redir 监听以保留原始五元组和按应用归属，UDP（含 QUIC）与 IPv6
+  走 TPROXY；IPv4 TCP 由核心直接归属，UDP/IPv6 由 hev 解析原 socket 的
+  UID 后归属。是 REDIRECT 补上 UDP 短板后的混合后端。IPv4 DNS 由
+  REDIRECT 链劫持，IPv6 DNS 与 TPROXY 一样 DNAT 到核心的 `[::1]` 中继。
+- **BPF2SOCKS (ROOT)**（`rootModeType=bpf2socks`）：bpf2socks 挂 cgroup
+  socket BPF，把 TCP/UDP 重写到本地 SOCKS5 bridge，不依赖 iptables；
+  对内核和 BPF/SELinux 要求最高。TCP 与 UDP 都用 SOCKS5
+  `uid:<数字 UID>:<令牌>` 用户名（UDP 还带上中继端口）把原 App 交给核心，
+  UID 与 PROCESS-NAME 规则仍可用。
+
+TUN、TUN2SOCKS、REDIRECT、TPROXY/hybrid 与 BPF2SOCKS 都可按应用归属：
+TUN 复用核心自己的 TUN 栈，REDIRECT/hybrid 的 IPv4 TCP 保留原始五元组，
+TUN2SOCKS、TPROXY/hybrid 的 TCP/UDP 与 BPF2SOCKS 由 hev/bpf2socks 用
+`uid:` SOCKS5 用户名（附带 helper 每次启动生成的令牌）交给核心。
+
+### 按应用分流（root.28）
+
+设置页的「访问控制」在 ROOT 模式下不再被忽略。App 启动时把包名解析成
+UID，生成捕获区间后写入 `filesDir/root/access-*`，六个后端共用同一份
+选择：
+
+- 关闭开关 → `all`：捕获除 App 自身 UID 外的全部本机 UID；
+- 白名单（仅选中）→ `allow`：只捕获列表内的 UID；
+- 黑名单（排除选中）→ `deny`：捕获列表外的 UID。
+
+对应实现：
+
+- TUN (ROOT)：每个捕获区间一条 `ip rule ... uidrange`（pref 8900 起），
+  IPv4/IPv6 相同 pref；TUN 的 DNS nat 链也只对区间内 UID 做 DNAT；
+- TUN2SOCKS：脚本按同一份区间安装 `ip rule` 和 DNS owner 规则；
+- REDIRECT/hybrid：nat 链的 TCP REDIRECT、DNS DNAT，filter 链的 QUIC
+  REJECT 与 IPv6 guard 都带 `-m owner --uid-owner` 区间；
+- TPROXY/hybrid：mangle 链每个区间分别 MARK，未选中的 App 不会被
+  TPROXY 路由；
+- BPF2SOCKS：写入 bpf2socks 原生 `policy.mode`（0 黑名单 / 1 白名单 /
+  2 全局）、`policy.uids` 与 `policy.bypassUids`（始终含 App 自身 UID）。
+
+App 自身 UID 和 root 始终绕过捕获，避免核心自己的 dial 回环。访问列表
+变更在下次连接（或切换后端）时生效；运行中修改不会热更新已有规则。
+白名单为空表示「不捕获任何 App」，而不是回退到全部。
+
+产物与官方 Bettbox 共存：
+
+- 包名 `com.appshub.bettbox.root`
+- `versionName = <上游版本>-root.<ROOT_REV>`（默认 root.1）
+- `versionCode = 上游 + ROOT_REV`
+- 仅 `arm64-v8a`
+
+## 版本与历史
+
+仓库位于 `/home/runner/work/targets/BettboxRoot`，旧路径
+`/home/runner/.config/opencode/bettbox-root` 是指向它的符号链接。从 root.28
+起每次交付都会提交并打 annotated tag `root.N`；版本规则、补丁栈索引与最近
+产物见 `VERSIONS.md`，逐轮变更与验签记录见 `BUILD-NOTES.md`，导入前的真实
+代码提交历史打包在 `history/`。
+
+## 目录
+
+```
+patches/                 补丁栈（基于上游 v1.20.4 / 5ddc7f0）
+helper/root-tun.c        root helper 源码（TUN fd 交接 + REDIRECT/TPROXY/hybrid 规则，构建时用 NDK 编译）
+vendor/arm64-v8a/        hev 与 bpf2socks CLI（来源见 NOTICE.md）
+vendor/patches/          bpf2socks（GPL-3.0）与 hev TPROXY/TUNNEL（MIT）的 UID/令牌认证补丁
+vendor/tests/            UID/令牌解析的主机回归测试（无需设备或 root）
+scripts/build.sh         拉取上游 tag → 打补丁 → 构建 helper 与 APK
+scripts/slim-apk.sh      剔除未使用的 v7a/x86 库并重签，生成 <50 MB 的 Telegram 可发版本
+scripts/build-hev-tproxy.sh   从固定提交重建 hev TPROXY 二进制（可复现校验）
+scripts/build-hev-tunnel.sh  从固定提交重建 hev-socks5-tunnel 二进制（可复现校验）
+scripts/test-hev-tproxy.sh    准备打过补丁的 hev TPROXY 树并运行 UID/令牌主机测试
+scripts/test-hev-tunnel.sh    准备打过补丁的 hev TUN2SOCKS 树并运行 UID/令牌主机测试
+scripts/test-tun2socks-dns.sh TUN2SOCKS IPv4/IPv6 DNS NAT 规则主机回归（无需 root）
+scripts/test-root-dns6.sh    TPROXY/hybrid IPv6 DNS DNAT 规则主机回归（无需 root）
+scripts/test-root-access.sh  ROOT 按应用分流的 UID 区间与规则生成主机回归（构建后运行，需 kotlinc）
+scripts/test-root-uid.sh     RootUidResolver /proc/net 解析与匹配主机回归（构建后运行，需 kotlinc）
+.github/workflows/       每日检查上游 release，自动构建并发布
+upstream-base            补丁栈对应的上游提交
+```
+
+## 本地构建
+
+依赖：JDK 21、Android SDK + NDK `28.2.13676358`、Flutter `3.47.9`、
+Go（`setup.dart` 构建核心用）。
+
+```bash
+export JAVA_HOME=/path/to/jdk21
+export ANDROID_NDK=/path/to/android-sdk/ndk/28.2.13676358
+
+# 构建指定上游版本
+TAG=v1.20.4 scripts/build.sh
+
+# 同一上游版本上发新 root 修订时递增 ROOT_REV（root.2, root.3, ...）
+TAG=v1.20.4 ROOT_REV=2 scripts/build.sh
+
+# 或跟随最新 release
+scripts/build.sh
+```
+
+产物在 `dist/Bettbox-<version>-root.<ROOT_REV>-arm64-v8a.apk`。
+
+## 主机测试
+
+hev 的 UID 解析、令牌加载与 SOCKS5 用户名格式化可以在主机上直接验证，
+无需设备或 root：
+
+```bash
+scripts/test-hev-tproxy.sh
+scripts/test-hev-tunnel.sh
+```
+
+脚本会先用对应的 `build-hev-*.sh --prepare` 在 `work/` 准备固定提交并
+打好补丁。TPROXY 运行 `vendor/tests/hev-uid-test.c`；TUNNEL 运行同一份
+UID/令牌测试以及 `vendor/tests/hev-tunnel-auth-test.c`。覆盖 32 位小写
+十六进制令牌的精确匹配、空白裁剪、长度/字符集/缺失文件拒绝，
+TCP/UDP、IPv4/IPv6（含通配地址绑定与 IPv4-mapped）的
+`NETLINK_SOCK_DIAG` 归属查询，以及 `uid:<n>:<token>` 用户名/密码的
+生成与拒绝路径。`WORK` 可覆盖源码树与构建产物目录。CI 的 `build.yml`
+会在每次打包前运行两个脚本，补丁导致回归时直接失败。
+
+签名：不设置 `ANDROID_KEYSTORE_BASE64` 等变量时使用 debug 签名；设置后
+使用 `ANDROID_KEYSTORE_BASE64`（base64 的 jks）、`ANDROID_KEYSTORE_PASSWORD`、
+`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 生成正式签名。
+
+## 跟随上游更新
+
+CI 每天检查 `appshubcc/Bettbox` 的最新 release。若 `root-<tag>` release
+不存在，就构建并发布；已存在则跳过。也可以手动触发
+`workflow_dispatch` 并指定 tag。同一上游 tag 需要重发修订时，把
+`root_rev` 设为 2、3…，release tag 会变成 `root-<tag>-r<N>`。
+
+上游改动碰到补丁上下文时 `git am --3way` 可能失败。此时在
+`work/<tag>/Bettbox-<tag>` 里解决冲突、提交，然后：
+
+```bash
+# 在维护用的 Bettbox 克隆里重放补丁栈
+git format-patch --binary --no-signature -o ../BettboxRoot/patches \
+  5ddc7f0..HEAD -- . \
+  ':(exclude)android/app/src/main/jniLibs/**' \
+  ':(exclude)lib/models/generated/**' \
+  ':(exclude)lib/l10n/intl/**' \
+  ':(exclude)lib/l10n/l10n.dart' \
+  ':(exclude)scripts/**'
+```
+
+并把 `upstream-base` 更新为新的基线提交。
+
+## CI secrets
+
+| Secret | 用途 |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | base64 编码的 release jks（可选） |
+| `ANDROID_KEYSTORE_PASSWORD` | keystore 密码 |
+| `ANDROID_KEY_ALIAS` | key alias |
+| `ANDROID_KEY_PASSWORD` | key 密码 |
+
+未配置时 CI 产物为 debug 签名，可直接安装但不建议长期分发。
+
+## 已知限制
+
+详见补丁中的 `ROOT-MODE.md`。要点：
+
+- ROOT 模式只捕获本机流量（`iif lo` + 表 100），不走 VpnService；
+- TUN (ROOT) 依赖 su 域向 App 通过 `SCM_RIGHTS` 传 fd；若设备
+  SELinux/内核拒绝，启动阶段会自动改用 TUN2SOCKS，也可手动切换；
+- REDIRECT 只代理 TCP（DNS 除外）：UDP 443 被 REJECT 后客户端回落 TCP，
+  BT、游戏等纯 UDP 应用不可用；同时依赖内核 nat OUTPUT/REDIRECT 与 owner
+  匹配，缺少 nat 表或 owner 模块时会回退 TUN2SOCKS；
+- REDIRECT+TPROXY 的 IPv4 TCP 仍受 REDIRECT 限制，UDP/IPv6 依赖 TPROXY
+  mark 与表 1088；与 netd 或其他代理模块的 mark 冲突时可能启动失败，失败
+  会回退到 TUN2SOCKS；
+- TPROXY / REDIRECT+TPROXY 的 TCP/UDP、TUN2SOCKS 以及 BPF2SOCKS 的
+  TCP/UDP 已通过 `uid:` SOCKS5 用户名恢复归属；用户名里的令牌由 helper
+  每次启动生成并写入 App 私有目录，防止本机其他 App 伪造 UID。UID 解析
+  失败或令牌不可读时仍可正常代理，但该连接不归属；
+- TUN(ROOT)/REDIRECT/hybrid 的 TCP 归属依赖 `/proc/net` 中仍存在的
+  socket；连接在核心查询前已关闭，或 UID 没有对应包名（isolated/system）
+  时仍可能为空。UDP 绑定通配地址时按本地端口兜底，`SO_REUSEPORT` 共用
+  同一端口时可能取到其中一个所有者；
+- 按应用分流在连接建立时写入；修改访问列表后需要重新连接（或切换一次
+  后端）才会生效。BPF2SOCKS 的 UID 列表上限为 8192（含绕过 UID），
+  其余后端为 1024 个连续区间；
+- 分流以 UID 为单位：声明了同一 `sharedUserId` 的多个包会一起被选中或
+  排除；工作资料/多用户里的 App UID 与主用户不同，需在对应资料内配置；
+- ICMP 不走代理；TUN2SOCKS、TUN (ROOT)、TPROXY 与 hybrid 已同时劫持
+  IPv4/IPv6 DNS；纯 REDIRECT 不能代理 IPv6（TCP/UDP 443/DNS 被 REJECT，
+  强制回落 IPv4）。
+
+## 许可
+
+- 上游 Bettbox：见其仓库许可证。
+- `vendor/arm64-v8a/libhev-socks5-tunnel-cli.so`：由
+  https://github.com/heiher/hev-socks5-tunnel 的 2.21.0 标签（MIT）加本地
+  UID 认证补丁后重新编译，源码固定提交与可复现哈希见 `vendor/NOTICE.md`。
+- `vendor/arm64-v8a/libhev-socks5-tproxy-cli.so`：由
+  https://github.com/heiher/hev-socks5-tproxy 的固定提交（MIT）加本地
+  UID 认证补丁后重新编译。
+- `vendor/arm64-v8a/libbpf2socks.so`：来自 Asterisk4Magisk/bpf2socks
+  （GPL-3.0），再分发 APK 时需保留来源说明并提供对应源码或书面要约。

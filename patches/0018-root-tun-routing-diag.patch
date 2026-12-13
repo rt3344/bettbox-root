@@ -1,0 +1,150 @@
+From d620e8d6e9cd25ad4bb333c55aa866f211393422 Mon Sep 17 00:00:00 2001
+From: Bettbox Root <root@localhost>
+Date: Sat, 12 Dec 2026 09:04:41 +0000
+Subject: [PATCH] root: dump TUN routing and default network changes
+
+---
+ .../com/appshub/bettbox/plugins/RootPlugin.kt | 26 ++++++++++
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 50 ++++++++++++++++++-
+ 2 files changed, 75 insertions(+), 1 deletion(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index 028159d..ce6df1b 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -231,6 +231,7 @@ object RootPlugin {
+         while (System.currentTimeMillis() < deadline) {
+             if (readyFile.exists()) {
+                 ServicePlugin.appWarn(TAG, "Root TUN started")
++                logTunRouting()
+                 return@withContext true
+             }
+             readError(statusFile)?.let {
+@@ -253,6 +254,31 @@ object RootPlugin {
+         false
+     }
+ 
++    /**
++     * Record the routing state after the TUN rules go live. `network is
++     * unreachable` in the core is ambiguous: it can mean Android lost its
++     * default route, or our capture rule caught the core's own dial. The
++     * `route get ... uid <app uid>` line distinguishes the two.
++     */
++    fun logTunRouting() {
++        val uid = Process.myUid().toString()
++        val command = "ip -4 rule show; ip -4 route show table 100; " +
++            "ip -4 route get 1.1.1.1 uid $uid; ip -4 route get 1.1.1.1"
++        runCatching {
++            val child = ProcessBuilder("su", "-c", command)
++                .redirectErrorStream(true)
++                .start()
++            val output = child.inputStream.bufferedReader().use { it.readText() }
++            child.waitFor()
++            ServicePlugin.appWarn(
++                TAG,
++                "Root TUN routing: " + output.trim().replace('\n', ' ')
++            )
++        }.onFailure {
++            Log.w(TAG, "TUN routing dump failed: ${it.message}")
++        }
++    }
++
+     suspend fun stop() = withContext(Dispatchers.IO) {
+         lifecycle.withLock { stopInternal(blocking = true) }
+     }
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index bbf350b..9eeb79a 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -76,6 +76,7 @@ data object VpnPlugin {
+ 
+     private var defaultNetwork: Network? = null
+     private var defaultNetworkTracked = false
++    private var defaultNetworkDescription = "none"
+     @Volatile
+     private var defaultNetworkChangedAt = 0L
+     @Volatile
+@@ -352,7 +353,14 @@ data object VpnPlugin {
+         }
+ 
+         override fun onLost(network: Network) {
+-            if (network == defaultNetwork) defaultNetwork = null
++            if (network == defaultNetwork) {
++                defaultNetwork = null
++                ServicePlugin.appWarn(
++                    "VpnPlugin",
++                    "Default network lost: $defaultNetworkDescription"
++                )
++                ServicePlugin.notifyNetworkChanged()
++            }
+         }
+     }
+ 
+@@ -413,10 +421,37 @@ data object VpnPlugin {
+         if (!changed) return
+ 
+         defaultNetworkChangedAt = SystemClock.elapsedRealtime()
++        defaultNetworkDescription = describeNetwork(network)
++        ServicePlugin.appWarn(
++            "VpnPlugin",
++            "Default network changed: $defaultNetworkDescription"
++        )
++        if (RootPlugin.isTunMode()) {
++            scope.launch(Dispatchers.IO) { RootPlugin.logTunRouting() }
++        }
+         ServicePlugin.notifyNetworkChanged()
+         SmartAutoStop.check(defaultChanged = true)
+     }
+ 
++    private fun describeNetwork(network: Network): String {
++        val cm = connectivity ?: return network.toString()
++        val caps = cm.getNetworkCapabilities(network)
++        val lp = cm.getLinkProperties(network)
++        val transport = when {
++            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "wifi"
++            caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "cellular"
++            caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "ethernet"
++            caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true -> "vpn"
++            else -> "other"
++        }
++        val addrs = lp?.linkAddresses
++            ?.mapNotNull { it.address?.hostAddress }
++            ?.joinToString(",")
++            .orEmpty()
++        val dns = lp?.dnsServers?.joinToString(",").orEmpty()
++        return "$transport if=${lp?.interfaceName} addrs=$addrs dns=$dns"
++    }
++
+     fun handleQuickResponse() {
+         if (GlobalState.currentRunState != RunState.START) return
+         if (defaultNetworkChangedAt <= maxOf(tunStartedAt, quickResponseAt)) return
+@@ -727,6 +762,14 @@ data object VpnPlugin {
+             return
+         }
+ 
++        if (currentOptions.rootMode) {
++            ServicePlugin.appWarn(
++                "VpnPlugin",
++                "Root ${currentOptions.rootModeType ?: "tun2socks"} network: " +
++                    (defaultNetwork?.let { describeNetwork(it) } ?: "none")
++            )
++        }
++
+         if (currentOptions.rootMode && RootPlugin.isTunMode()) {
+             val rootReady = try {
+                 RootPlugin.activate()
+@@ -924,6 +967,11 @@ data object VpnPlugin {
+             RootPlugin.stop()
+             return false
+         }
++        ServicePlugin.appWarn(
++            "VpnPlugin",
++            "Root $type network: " +
++                (defaultNetwork?.let { describeNetwork(it) } ?: "none")
++        )
+         if (RootPlugin.isTunMode() && !RootPlugin.activate()) {
+             Core.stopTun()
+             RootPlugin.stop()
+-- 
+2.56.1
+

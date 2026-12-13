@@ -1,0 +1,123 @@
+From 1373a01ff45102e2f903d213f188c5c611e422cc Mon Sep 17 00:00:00 2001
+From: Bettbox Root <root@bettbox.local>
+Date: Sun, 13 Dec 2026 02:50:50 +0000
+Subject: [PATCH] root: attribute TUN2SOCKS sessions to the originating app
+
+TUN2SOCKS forwarded every flow through the core's mixed SOCKS5 listener as
+the root helper, so UID / PROCESS-NAME rules matched the helper instead of
+the app and the connections list showed no owner.
+
+hev-socks5-tunnel now resolves the UID that owns the app's original socket
+with NETLINK_SOCK_DIAG and authenticates the core with
+"uid:<n>:<token>". The per-run token is written by the root helper before
+hev starts; the core only honours a claim whose token matches that
+app-private file, so another local app cannot spoof attribution. The token
+is optional: a missing or malformed token disables attribution instead of
+aborting the session.
+
+The helper now writes socks-uid-token into the app's root work directory
+and points socks5.uid-token-file at it. The core side already validates
+token-bearing uid claims on loopback (root.21-root.23), so no core change
+is required.
+---
+ android/app/src/main/assets/root/tun2socks.sh     | 13 +++++++++++++
+ .../com/appshub/bettbox/plugins/RootPlugin.kt     |  2 ++
+ .../appshub/bettbox/plugins/RootUidResolver.kt    |  3 ++-
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt      | 15 ++++++++-------
+ 4 files changed, 25 insertions(+), 8 deletions(-)
+
+diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
+index b7e279b..e6f67d7 100644
+--- a/android/app/src/main/assets/root/tun2socks.sh
++++ b/android/app/src/main/assets/root/tun2socks.sh
+@@ -278,6 +278,18 @@ do_run() {
+   rm -f "$BB_WORK/root-t2s.ready" "$BB_WORK/root.status" "$BB_WORK/root.pid"
+   umask 022
+ 
++  # Per-run token for SOCKS5 UID attribution. hev puts it into the username
++  # as "uid:<n>:<token>"; the core only accepts a UID claim whose token
++  # matches this app-private file, so another local app cannot spoof it.
++  uid_token=$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
++  case "$uid_token" in
++    ''|*[!0-9a-f]*) fail "cannot generate the SOCKS UID token" ;;
++  esac
++  [ "${#uid_token}" -eq 32 ] || fail "cannot generate the SOCKS UID token"
++  printf '%s\n' "$uid_token" > "$BB_WORK/socks-uid-token" ||
++    fail "cannot write the SOCKS UID token"
++  unset uid_token
++
+   {
+     printf 'tunnel:\n'
+     printf '  name: %s\n' "$BB_TUN"
+@@ -292,6 +304,7 @@ do_run() {
+     printf '  address: 127.0.0.1\n'
+     printf '  port: %s\n' "$port"
+     printf '  udp: udp\n'
++    printf '  uid-token-file: %s\n' "$BB_WORK/socks-uid-token"
+     printf 'misc:\n'
+     printf '  log-file: %s\n' "$BB_WORK/hev.log"
+     printf '  log-level: info\n'
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index 785ca3f..395b610 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -33,6 +33,8 @@ import java.util.concurrent.TimeUnit
+  * - TUN2SOCKS: a root shell runs hev-socks5-tunnel, which forwards packets
+  *   to the core's local mixed listener. It does not need a TUN reader in the
+  *   core and is kept as the fallback for devices where the fd handoff fails.
++ *   hev resolves the owning UID and authenticates with "uid:<n>:<token>",
++ *   so per-app rules and the connections list keep working.
+  *
+  * - REDIRECT(ROOT): nat OUTPUT rules redirect TCP into the core's redir
+  *   listener; QUIC and non-exempt IPv6 are rejected so clients fall back to
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
+index 65a4a99..009bde0 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
+@@ -33,7 +33,8 @@ import kotlin.concurrent.thread
+  *
+  * TUN2SOCKS, TPROXY and BPF2SOCKS are deliberately excluded: the core only
+  * sees a loopback SOCKS connection from the helper there, not the original
+- * app socket.
++ * app socket. Those backends attribute the flow themselves and send a
++ * token-bearing "uid:<n>:<token>" SOCKS5 username.
+  */
+ object RootUidResolver {
+     private const val TAG = "RootUidResolver"
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index d3a4b6e..ab6100a 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -737,10 +737,11 @@ data object VpnPlugin {
+         if (!canStart) return
+ 
+         if (currentOptions.rootMode && (RootPlugin.isTunMode() || RootPlugin.isRedirMode())) {
+-            // Root TUN/REDIRECT keep the original client tuple, so the core
+-            // can map it to a UID through the root /proc/net poller.
++            // Root TUN/REDIRECT/hybrid keep the original client tuple, so the
++            // core can map it to a UID through the root /proc/net poller.
+             // TUN2SOCKS, TPROXY and BPF2SOCKS relay through a local socket
+-            // owned by the helper, so attribution does not apply there.
++            // owned by the helper and attribute the flow with a token-bearing
++            // "uid:<n>:<token>" SOCKS5 username instead.
+             RootUidResolver.ensureStarted(BettboxApplication.getAppContext())
+         }
+ 
+@@ -862,10 +863,10 @@ data object VpnPlugin {
+         // In root capture this process is not the active VpnService, so
+         // getConnectionOwnerUid() throws SecurityException. TUN, REDIRECT and
+         // the hybrid TCP half keep the original client tuple, so resolve it
+-        // from the root /proc/net map instead. TUN2SOCKS and TPROXY relay
+-        // through a socket owned by the helper and cannot be attributed.
+-        // BPF2SOCKS relays TCP with a "uid:<n>" SOCKS5 username, which the
+-        // core turns into metadata.Uid and passes back as the uid hint.
++        // from the root /proc/net map instead. TUN2SOCKS, TPROXY and
++        // BPF2SOCKS relay through a socket owned by the helper and send a
++        // token-bearing "uid:<n>:<token>" SOCKS5 username, which the core
++        // turns into metadata.Uid and passes back as the uid hint.
+         val rootType = options?.rootModeType ?: "tun2socks"
+         val rootCapture = options?.rootMode == true &&
+             (rootType == "tun" || rootType == "redir" || rootType == "hybrid")
+-- 
+2.56.1
+

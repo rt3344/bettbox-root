@@ -1,0 +1,448 @@
+From 41e40be3c38f02363845ff945bf6c420776fddb1 Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 18:23:16 +0000
+Subject: [PATCH] root: resolve process owner for root capture
+
+ConnectivityManager.getConnectionOwnerUid() only answers the active
+VpnService (it throws SecurityException otherwise), so every process
+lookup in root mode returned an empty name. REDIRECT/TUN(ROOT) keep the
+original client tuple, so poll /proc/net/{tcp,tcp6,udp,udp6} through a
+persistent root shell and map the source address:port back to a UID.
+
+The Go core installed the package resolver only when a TUN fd was handed
+over, which left the REDIRECT backend without a callback. Keep the JNI
+callback for root REDIRECT, build the source tuple from SrcIP/SrcPort
+when RawSrcAddr is absent, and stop requiring a sing-tun listener.
+---
+ .../bettbox/plugins/RootUidResolver.kt        | 244 ++++++++++++++++++
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  |  28 +-
+ core/lib_android.go                           |  45 +++-
+ 3 files changed, 309 insertions(+), 8 deletions(-)
+ create mode 100644 android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
+new file mode 100644
+index 0000000..841c6e9
+--- /dev/null
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
+@@ -0,0 +1,244 @@
++package com.appshub.bettbox.plugins
++
++import android.content.Context
++import android.os.SystemClock
++import android.util.Log
++import java.io.BufferedReader
++import java.io.BufferedWriter
++import java.io.InputStreamReader
++import java.io.OutputStreamWriter
++import java.net.InetAddress
++import java.net.InetSocketAddress
++import java.util.concurrent.LinkedBlockingQueue
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicBoolean
++import kotlin.concurrent.thread
++
++/**
++ * Process-name lookup for ROOT capture.
++ *
++ * ConnectivityManager.getConnectionOwnerUid() only answers the active
++ * VpnService (it throws SecurityException for everyone else), so the stock
++ * resolver in VpnPlugin always returns an empty name in root mode and the
++ * connection list loses app icons. Root REDIRECT/TUN keep the original
++ * source address of every connection, so the owning UID can instead be read
++ * from /proc/net/{tcp,tcp6,udp,udp6} with the root shell, then mapped back to
++ * a package name by VpnPlugin.
++ *
++ * The core resolves the process right after a socket is created, so a
++ * background poll would normally miss the socket. Keep one persistent `su`
++ * shell and query it on demand (the request is a single line, the reply is
++ * the two matching /proc files), which costs a few milliseconds per new
++ * connection instead of the ~50 ms of spawning `su` every time.
++ *
++ * TUN2SOCKS is deliberately excluded: the core only sees hev's loopback
++ * SOCKS connection there, not the original app socket.
++ */
++object RootUidResolver {
++    private const val TAG = "RootUidResolver"
++    private const val QUERY_TIMEOUT_MS = 400L
++    private const val CACHE_VALID_MS = 50L
++    private const val EOF = "\u0000eof"
++
++    // `su -c` keeps stdin free for requests. The caller's fds are inherited,
++    // so the shell exits when the app process dies and the pipe closes.
++    private val SHELL = """
++        while IFS= read -r req; do
++          case "${'$'}req" in
++            t) echo '@@s'; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null; echo '@@e';;
++            u) echo '@@s'; cat /proc/net/udp /proc/net/udp6 2>/dev/null; echo '@@e';;
++            *) exit 0;;
++          esac
++        done
++    """
++
++    private class Shell(
++        val process: Process,
++        val writer: BufferedWriter,
++        val queue: LinkedBlockingQueue<String>,
++    )
++
++    private val enabled = AtomicBoolean(false)
++    private val lock = Any()
++    private var shell: Shell? = null
++
++    @Volatile private var tcpCache: Map<String, Int>? = null
++    @Volatile private var tcpCacheAt = 0L
++    @Volatile private var udpCache: Map<String, Int>? = null
++    @Volatile private var udpCacheAt = 0L
++
++    fun ensureStarted(@Suppress("UNUSED_PARAMETER") context: Context) {
++        if (!enabled.compareAndSet(false, true)) return
++        // Pre-open the root shell so the first connection does not pay the
++        // su startup cost.
++        thread(name = "RootUidResolver", isDaemon = true) {
++            synchronized(lock) {
++                if (enabled.get()) ensureShell()
++            }
++        }
++    }
++
++    fun stop() {
++        if (!enabled.compareAndSet(true, false)) return
++        synchronized(lock) { closeShell() }
++        tcpCache = null
++        udpCache = null
++    }
++
++    /** Returns the owning UID for [source], or -1 when it cannot be resolved. */
++    fun lookup(source: InetSocketAddress, protocol: Int): Int {
++        if (!enabled.get()) return -1
++        val address = source.address ?: return -1
++        val key = "${hostKey(address)}:${source.port}"
++        val isTcp = protocol == 6
++        synchronized(lock) {
++            if (!enabled.get()) return -1
++            val now = SystemClock.elapsedRealtime()
++            val cached = if (isTcp) tcpCache else udpCache
++            val cachedAt = if (isTcp) tcpCacheAt else udpCacheAt
++            if (cached != null && now - cachedAt <= CACHE_VALID_MS) {
++                cached[key]?.let { return it }
++            }
++            val snapshot = query(if (isTcp) 't' else 'u') ?: return -1
++            if (isTcp) {
++                tcpCache = snapshot
++                tcpCacheAt = SystemClock.elapsedRealtime()
++            } else {
++                udpCache = snapshot
++                udpCacheAt = SystemClock.elapsedRealtime()
++            }
++            return snapshot[key] ?: -1
++        }
++    }
++
++    private fun query(kind: Char): Map<String, Int>? {
++        val sh = ensureShell() ?: return null
++        sh.queue.clear()
++        try {
++            sh.writer.write(kind.toString())
++            sh.writer.newLine()
++            sh.writer.flush()
++            val map = HashMap<String, Int>(512)
++            var started = false
++            val deadline = SystemClock.elapsedRealtime() + QUERY_TIMEOUT_MS
++            while (true) {
++                val remain = deadline - SystemClock.elapsedRealtime()
++                if (remain <= 0) {
++                    closeShell()
++                    return null
++                }
++                when (val line = sh.queue.poll(remain, TimeUnit.MILLISECONDS)) {
++                    null -> continue
++                    EOF -> {
++                        closeShell()
++                        return null
++                    }
++                    "@@s" -> started = true
++                    "@@e" -> return if (started) map else null
++                    else -> if (started) {
++                        parseLine(line)?.let { map[it.first] = it.second }
++                    }
++                }
++            }
++        } catch (e: InterruptedException) {
++            Thread.currentThread().interrupt()
++            closeShell()
++            return null
++        } catch (e: Throwable) {
++            Log.w(TAG, "root uid query failed: ${e.message}")
++            closeShell()
++            return null
++        }
++        return null
++    }
++
++    private fun ensureShell(): Shell? {
++        shell?.let { if (it.process.isAlive) return it }
++        closeShell()
++        return try {
++            val process = ProcessBuilder("su", "-c", SHELL).start()
++            val queue = LinkedBlockingQueue<String>()
++            val sh = Shell(process, BufferedWriter(OutputStreamWriter(process.outputStream)), queue)
++            shell = sh
++            thread(name = "RootUidResolverIo", isDaemon = true) {
++                try {
++                    BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
++                        while (true) {
++                            queue.offer(reader.readLine() ?: break)
++                        }
++                    }
++                } catch (_: Throwable) {
++                } finally {
++                    queue.offer(EOF)
++                }
++            }
++            sh
++        } catch (e: Throwable) {
++            Log.w(TAG, "cannot start root uid shell: ${e.message}")
++            closeShell()
++            null
++        }
++    }
++
++    private fun closeShell() {
++        val sh = shell
++        shell = null
++        runCatching { sh?.writer?.close() }
++        runCatching { sh?.process?.destroy() }
++    }
++
++    /**
++     * /proc/net/tcp6 lists dual-stack sockets as IPv4-mapped IPv6, while the
++     * packet source handed over by the core is plain IPv4. Collapse
++     * ::ffff:a.b.c.d to a.b.c.d and strip IPv6 zone ids so both sides match.
++     */
++    private fun hostKey(address: InetAddress): String {
++        val bytes = address.address
++        if (bytes.size == 16 &&
++            bytes[10] == 0xFF.toByte() && bytes[11] == 0xFF.toByte() &&
++            (0 until 10).all { bytes[it] == 0.toByte() }
++        ) {
++            return InetAddress.getByAddress(bytes.copyOfRange(12, 16)).hostAddress
++        }
++        return address.hostAddress.substringBefore('%')
++    }
++
++    private fun parseLine(line: String): Pair<String, Int>? {
++        val fields = line.trim().split(WHITESPACE)
++        if (fields.size <= 7) return null
++        val local = fields[1]
++        val uid = fields[7].toIntOrNull() ?: return null
++        val colon = local.lastIndexOf(':')
++        if (colon <= 0) return null
++        val ip = hexToText(local.substring(0, colon)) ?: return null
++        val port = local.substring(colon + 1).toIntOrNull(16) ?: return null
++        return "$ip:$port" to uid
++    }
++
++    /**
++     * /proc prints each 32-bit word in host byte order, so reverse every
++     * four-byte group (the same rule as platform.QuerySocketUidFromProcFs).
++     */
++    private fun hexToText(hex: String): String? = runCatching {
++        val bytes = when (hex.length) {
++            8 -> {
++                val value = hex.toLong(16)
++                byteArrayOf(
++                    (value and 0xff).toByte(),
++                    ((value shr 8) and 0xff).toByte(),
++                    ((value shr 16) and 0xff).toByte(),
++                    ((value shr 24) and 0xff).toByte(),
++                )
++            }
++            32 -> ByteArray(16) { index ->
++                val chunk = hex.substring((index / 4) * 8, (index / 4) * 8 + 8)
++                val offset = 6 - (index % 4) * 2
++                chunk.substring(offset, offset + 2).toInt(16).toByte()
++            }
++            else -> return null
++        }
++        hostKey(InetAddress.getByAddress(bytes))
++    }.getOrNull()
++
++    private val WHITESPACE = Regex("\\s+")
++}
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index cef98ec..f311eab 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -691,6 +691,12 @@ data object VpnPlugin {
+         }
+         if (!canStart) return
+ 
++        if (currentOptions.rootMode && (RootPlugin.isTunMode() || RootPlugin.isRedirMode())) {
++            // Root traffic keeps the original client tuple, so the core can
++            // map it to a UID through the root /proc/net poller.
++            RootUidResolver.ensureStarted(BettboxApplication.getAppContext())
++        }
++
+         tunStartedAt = SystemClock.elapsedRealtime()
+         val rootTunFd = if (currentOptions.rootMode) RootPlugin.takeTunFd() else 0
+         val tunStarted = com.appshub.bettbox.core.Core.startTun(
+@@ -699,6 +705,7 @@ data object VpnPlugin {
+             resolverProcess = this@VpnPlugin::resolverProcess,
+         )
+         if (!tunStarted) {
++            RootUidResolver.stop()
+             if (currentOptions.rootMode) RootPlugin.stop()
+             ServicePlugin.appError("VpnPlugin", "Start TUN failed")
+             GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
+@@ -717,6 +724,7 @@ data object VpnPlugin {
+             }
+             if (!rootReady) {
+                 Core.stopTun()
++                RootUidResolver.stop()
+                 RootPlugin.stop()
+                 ServicePlugin.appError("VpnPlugin", "Start root TUN failed")
+                 GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
+@@ -730,6 +738,7 @@ data object VpnPlugin {
+         val started = GlobalState.runLock.withLock {
+             if (GlobalState.currentRunState != RunState.START) {
+                 Core.stopTun()
++                RootUidResolver.stop()
+                 if (currentOptions.rootMode) scope.launch { RootPlugin.stop() }
+                 return@withLock false
+             }
+@@ -795,10 +804,19 @@ data object VpnPlugin {
+         target: InetSocketAddress,
+         uid: Int,
+     ): String = runCatching {
+-        val nextUid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+-            connectivity?.getConnectionOwnerUid(protocol, source, target) ?: -1
+-        } else {
+-            uid
++        // In root capture this process is not the active VpnService, so
++        // getConnectionOwnerUid() throws SecurityException. REDIRECT/TUN keep
++        // the original client tuple, so resolve it from the root /proc/net map
++        // instead. TUN2SOCKS only exposes hev's loopback socket and cannot be
++        // attributed to the originating app.
++        val rootCapture = options?.rootMode == true &&
++            (options?.rootModeType ?: "tun2socks") != "tun2socks"
++        val nextUid = when {
++            rootCapture -> RootUidResolver.lookup(source, protocol)
++            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
++                connectivity?.getConnectionOwnerUid(protocol, source, target) ?: -1
++            }
++            else -> uid
+         }
+         if (nextUid == -1) {
+             return@runCatching ""
+@@ -839,6 +857,7 @@ data object VpnPlugin {
+             scope.launch { RootPlugin.stop() }
+         }
+         Core.stopTun()
++        RootUidResolver.stop()
+         serviceRef?.stop()
+ 
+         runCatching {
+@@ -893,6 +912,7 @@ data object VpnPlugin {
+             scope.launch { RootPlugin.stop() }
+         }
+         Core.stopTun()
++        RootUidResolver.stop()
+         Core.suspended(true)
+         (bettBoxService as? BettboxService)?.resetNotificationBuilder()
+         (bettBoxService as? BettboxVpnService)?.resetNotificationBuilder()
+diff --git a/core/lib_android.go b/core/lib_android.go
+index d2a415f..1198f02 100644
+--- a/core/lib_android.go
++++ b/core/lib_android.go
+@@ -24,6 +24,7 @@ import (
+ 	"github.com/metacubex/mihomo/tunnel"
+ 	"golang.org/x/sync/semaphore"
+ 	"net"
++	"net/netip"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+@@ -71,7 +72,10 @@ func (t *TunHandler) handleResolveProcess(source, target net.Addr) string {
+ 	_ = t.limit.Acquire(context.Background(), 1)
+ 	defer t.limit.Release(1)
+ 
+-	if t.listener == nil {
++	// Root REDIRECT installs the hook without a sing-tun listener; only the
++	// callback is required. It can also be cleared by a concurrent close().
++	cb := t.callback
++	if cb == nil {
+ 		return ""
+ 	}
+ 	var protocol int
+@@ -85,7 +89,7 @@ func (t *TunHandler) handleResolveProcess(source, target net.Addr) string {
+ 	if version < 29 {
+ 		uid = platform.QuerySocketUidFromProcFs(source, target)
+ 	}
+-	return ResolveProcess(t.callback, protocol, source.String(), target.String(), uid)
++	return ResolveProcess(cb, protocol, source.String(), target.String(), uid)
+ }
+ 
+ var (
+@@ -197,9 +201,20 @@ func handleStartTun(fd int, callback unsafe.Pointer) bool {
+ 		closeIdleOutbounds(tunnel.Proxies(), tunnel.Providers())
+ 		resolver.ResetConnection()
+ 		activateAutoOverlays()
++	} else if rootRedirPort != 0 {
++		// Root REDIRECT never receives a TUN descriptor, but the process
++		// lookup still has to be installed: the redir listener sees the
++		// original client socket, and the Kotlin side resolves its owner
++		// through the root /proc/net map. Keep the JNI callback for that hook.
++		handler := &TunHandler{
++			callback: callback,
++			limit:    semaphore.NewWeighted(4),
++		}
++		tunHandler.Store(handler)
++		initTunHook()
+ 	} else {
+-		// The caller owns the TUN descriptor in root mode; release the JNI
+-		// callback we will never use instead of leaking it per start.
++		// The caller owns the TUN descriptor; release the JNI callback we will
++		// never use instead of leaking it per start.
+ 		releaseObject(callback)
+ 	}
+ 	return true
+@@ -215,6 +230,14 @@ func handleGetRunTime() string {
+ func initTunHook() {
+ 	process.DefaultPackageNameResolver = func(metadata *constant.Metadata) (string, error) {
+ 		src, dst := metadata.RawSrcAddr, metadata.RawDstAddr
++		// Root REDIRECT only fills SrcIP/SrcPort/DstIP/DstPort from the NAT'ed
++		// socket, so rebuild the tuple when the raw address is absent.
++		if src == nil {
++			src = metadataSocketAddr(metadata, metadata.SrcIP, metadata.SrcPort)
++		}
++		if dst == nil {
++			dst = metadataSocketAddr(metadata, metadata.DstIP, metadata.DstPort)
++		}
+ 		if src == nil || dst == nil {
+ 			return "", process.ErrInvalidNetwork
+ 		}
+@@ -226,6 +249,20 @@ func initTunHook() {
+ 	}
+ }
+ 
++// metadataSocketAddr builds a net.Addr from metadata inbounds that do not
++// populate RawSrcAddr/RawDstAddr (REDIRECT, SOCKS). The protocol is taken
++// from metadata.NetWork so handleResolveProcess sees the right network name.
++func metadataSocketAddr(metadata *constant.Metadata, ip netip.Addr, port uint16) net.Addr {
++	ip = ip.Unmap()
++	if !ip.IsValid() || port == 0 {
++		return nil
++	}
++	if metadata.NetWork == constant.UDP {
++		return &net.UDPAddr{IP: ip.AsSlice(), Port: int(port)}
++	}
++	return &net.TCPAddr{IP: ip.AsSlice(), Port: int(port)}
++}
++
+ func removeTunHook() {
+ 	process.DefaultPackageNameResolver = nil
+ }
+-- 
+2.56.1
+

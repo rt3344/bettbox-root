@@ -1,0 +1,1600 @@
+# Bettbox root line — durable copy
+
+This directory is the durable `BettboxRoot` build repo. It was reconstructed on
+2026-12-11 and became the source of truth on 2026-12-12 after the CI runner
+reset wiped `/home/runner/work/targets/BettboxRoot`; builds now run here
+directly.
+
+On 2026-12-13 the repo moved back to
+`/home/runner/work/targets/BettboxRoot` and was put under git; the old path
+`/home/runner/.config/opencode/bettbox-root` is a symlink to it. Every delivery
+gets a commit and an annotated `root.N` tag; see `VERSIONS.md` for the version
+rules and patch index, and `history/` for the 28 pre-import source commits.
+`work/` and `dist/` are rebuildable and stay untracked.
+
+- `patches/0001-root-root-mode-patch-stack.patch` is a single cumulative
+  patch (TUN(ROOT) + TUN2SOCKS + REDIRECT + the uidrange capture fix).
+  `patches/0002-root-fakeip-dns-hijack.patch` is the root.4 fake-IP fix
+  (DNS gating + `:15353`, TUN2SOCKS DNS DNAT, TUN IPv6 DNS, unique TUN
+  names). `patches/0003-root-resolve-process-owner.patch` is the root.5
+  process-lookup fix. All three apply in order with `git am --3way` to
+  appshubcc/Bettbox v1.20.4 (verified on a fresh clone).
+- `helper/root-tun.c` is compiled by `scripts/build.sh` into
+  `libbettbox-root-tunfd.so`.
+- `vendor/arm64-v8a/libhev-socks5-tunnel-cli.so` is the hev helper.
+- Signing: the release APK uses the debug key at
+  `~/.config/.android/debug.keystore` (SHA-256
+  857b5056…1278b9, alias androiddebugkey, password "android").
+  Always inject it explicitly (`ANDROID_KEYSTORE_BASE64`); without it
+  `android/app/build.gradle.kts` falls back to the debug signing config,
+  which may use a different key and break in-place upgrades. Do not switch
+  keys or users must uninstall.
+- Build:
+  ```
+  export PATH=/home/runner/tools/flutter-sdk/bin:$PATH \
+    JAVA_HOME=/usr/lib/jvm/temurin-21-jdk-amd64 \
+    ANDROID_HOME=/usr/local/lib/android/sdk \
+    ANDROID_NDK=/usr/local/lib/android/sdk/ndk/28.2.13676358 \
+    XDG_CONFIG_HOME=/home/runner/.config \
+    ANDROID_KEYSTORE_BASE64="$(base64 -w0 /home/runner/.config/.android/debug.keystore)" \
+    ANDROID_KEYSTORE_PASSWORD=android \
+    ANDROID_KEY_ALIAS=androiddebugkey
+  ROOT_REV=<n> TAG=v1.20.4 CORE_VERSION=1.20.4 \
+    WORK=$PWD/work/redir DIST=$PWD/dist bash scripts/build.sh
+  ```
+  Flutter must be 3.47.9 (Dart 3.13.7).
+  Note: the `ANDROID_KEYSTORE_*` injection block writes `android/local.properties`
+  (fixed 2026-12-11; earlier it wrote the repo-root file, so it was ignored and
+  the build fell back to the debug signing config). With
+  `XDG_CONFIG_HOME=/home/runner/.config` the debug config resolves to the same
+  `~/.config/.android/debug.keystore`, so the resulting signature still matches
+  root.1/root.2 (verified: v2, SHA-256 857b5056…1278b9).
+- Patch stack: `scripts/build.sh` stores the sha256 of `patches/*.patch` in
+  `.git/bettbox-root-applied` and resets the WORK tree to the upstream tag
+  when the hash changes. A reused root.3 checkout can therefore not silently
+  build root.4 while missing `patches/0002-…`.
+- Kotlin note: `RootPlugin.stop()` is a suspend function. Never call it
+  inside `GlobalState.runLock.withLock { ... }`; the Kotlin 2.x compiler
+  rejects the suspend point ("inside a critical section"). From such a
+  non-suspending path use `RootPlugin.stopAsync()`; `RootPlugin.start()`
+  joins the pending job before installing new rules.
+- Telegram size: `scripts/slim-apk.sh <full.apk> [out.apk]` performs the
+  50 MB reduction end to end (strip `lib/armeabi-v7a` + `lib/x86*`, since the
+  Flutter engine is arm64-only; `zipalign -P 16 -f 4`; re-sign with the same
+  debug key; verify signature/alignment/badging/size). Re-running it on the
+  root.22 full APK reproduced the delivered slim byte-for-byte (sha256
+  `1c4bf075…1b726`), so the manual steps above are scripted. It is safe to
+  re-run on every build.
+- Durability: `work/` is a disposable upstream checkout (~1.9 GB after a
+  build). It is removed from the durable copy after delivery and recreated
+  by `scripts/build.sh`; only `dist/` (artifacts) and the source of truth
+  here are kept.
+- Delivered APKs (2026-12-11):
+  - full: `Bettbox-1.20.4-root.3-arm64-v8a.apk`, 54911606 bytes,
+    sha256 42c00e6315ff6d55f20aaf4cb32a278f5b2d61161c11c8cbda04d62a22978084
+  - sent via Telegram (bot 50 MB limit): the same APK with unused
+    `lib/armeabi-v7a` and `lib/x86_64` removed, re-zipaligned with
+    `zipalign -P 16 -f 4`, re-signed with the debug key
+    (`apksigner sign --ks ~/.config/.android/debug.keystore --ks-pass
+    pass:android --ks-key-alias androiddebugkey`), 50509407 bytes,
+    sha256 eb7e53819f170986328b89409b8bd8c12f04441171522c75548872fa7a799e73,
+    v2+v3 signature, cert SHA-256 857b5056…1278b9.
+  - identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.3`,
+    versionCode `2026120904`; `assets/root/tun2socks.sh` and
+    `libbettbox-root-tunfd.so` both contain the split `uidrange` rules.
+
+## root.4 — fake-IP fix (2026-12-11)
+
+Root cause from `20261211-171610-...-Bettbox_2026-12-12.log`:
+
+- The core could not bind its DNS listener: `listen tcp 0.0.0.0:1053:
+  bind: address already in use` (official Bettbox or a stale root core).
+- root.3 still reported `dns.listen` as usable, so REDIRECT/TUN2SOCKS
+  DNATed :53 to :1053. DNS was answered by the *other* process (real IPs),
+  so fake-IP never applied even though TCP capture and process matching
+  worked.
+- The fixed-name TUN interface caused `cannot open /dev/net/tun: Device or
+  resource busy` after restart.
+
+Changes (patch `0002-root-fakeip-dns-hijack.patch`, commit d473ade):
+
+- `core/patch.go`: Android DNS listen defaults to `127.0.0.1:15353` when
+  empty; the stock `0.0.0.0:1053` / `127.0.0.1:1053` moves to `:15353`.
+- `core/Clash.Meta/dns/server.go` + `core/lib_android.go`:
+  `IsServerRunning()`; `getDnsListen()` returns empty unless DNS is enabled
+  and at least one listener actually bound, so helpers skip the :53 DNAT
+  instead of black-holing DNS.
+- `android/.../tun2socks.sh`: `BETTBOX_T2S_DNS` nat OUTPUT chain DNATs
+  UDP/TCP :53 to the core DNS listener, excluding app UID/root/loopback.
+- `core/tun/tun.go` + `core/state/state.go`: TUN (ROOT) also hijacks IPv6
+  :53 to `fdfe:dcba:9876::2`; helper installs the same DNAT for family 6.
+- `RootPlugin.kt`: unique `bbt2s…` / `bbtun…` interface names;
+  `waitForDnsListen()` before installing the hijack; logs the handoff.
+- Tests: `go test ./...` under `core` passes; `go test ./dns` passes when
+  run alone (`TestDoQCancelKeepsConnection` is timing-flaky in the full
+  package run, unrelated).
+
+Delivered APK (2026-12-11):
+
+- full: `Bettbox-1.20.4-root.4-arm64-v8a.apk`, 54912730 bytes,
+  sha256 89009bb3fa3c82e2940ff6c1533e39aaf090734de1d993dfa58841cf5de0c2e6
+- slim (sent): `Bettbox-1.20.4-root.4-arm64-v8a-slim.apk`, 50509407 bytes,
+  sha256 ecad11d73d241d7b2abe39a3aaf5156009018d2b3d1d730f396a5f4c487b81ec,
+  v2+v3 signature, cert SHA-256 857b5056…1278b9, 16 KB aligned,
+  native-code only `arm64-v8a`.
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.4`,
+  versionCode `2026120905`; `libbettbox-root-tunfd.so` contains the `dns6`
+  and `BETTBOX_T2S_DNS` changes, `libmeta.so` contains
+  `127.0.0.1:15353`.
+
+### How to verify root.4 on device
+
+- Core log must show `DNS server(UDP) listening at: …:15353` (or a custom
+  non-stock port). A restart loop with `0.0.0.0:1053: bind: address already
+  in use` means an older core is still running.
+- TUN2SOCKS: `iptables -t nat -L BETTBOX_T2S_DNS -n -v` has
+  `udp/tcp dpt:53 DNAT to 127.0.0.1:15353`.
+- REDIRECT: `iptables -t nat -L BETTBOX_REDIR -n -v` has the same DNAT
+  before the TCP `REDIRECT` line.
+- TUN (ROOT): `iptables -t nat -L BETTBOX_TUN -n -v` has `dpt:53` DNAT to
+  the helper DNS address; IPv6 uses `fdfe:dcba:9876::2`.
+- From another app, `nslookup example.com` must return `198.18.0.0/16`
+  (fake-IP). If it returns a real address, the hijack did not install:
+  check the `Root TUN2SOCKS DNS listener:` log line (it must not be empty)
+  and whether the profile sets a non-default `dns.listen`.
+
+## root.5 — process lookup in root mode (2026-12-11)
+
+Symptom: with `查找进程` enabled (`find-process-mode: always`), connection
+cards in root mode never showed the app icon/name.
+
+Root cause: root capture is not an active VpnService, so Android's
+`ConnectivityManager.getConnectionOwnerUid()` throws `SecurityException`
+and the stock resolver returned `""` for every connection. In addition,
+`handleStartTun()` released the JNI callback when `fd == 0`, so the
+REDIRECT backend never installed Go's package resolver at all, and
+REDIRECT metadata only carries `SrcIP/SrcPort` (no `RawSrcAddr`).
+
+Changes (patch `0003-root-resolve-process-owner.patch`, commit 41e40be):
+
+- `RootUidResolver.kt`: one persistent `su -c` shell answers on-demand
+  `/proc/net/{tcp,tcp6}` (TCP) or `{udp,udp6}` (UDP) dumps; local
+  address:port → uid (little-endian 32-bit words, IPv4-mapped IPv6
+  collapsed to IPv4, zone ids stripped). On-demand is required because the
+  core resolves the process right after `connect()`, so a periodic
+  snapshot would usually predate the socket. One request/reply costs a few
+  ms; a 400 ms timeout restarts a wedged shell.
+- `VpnPlugin.kt`: root TUN/REDIRECT resolve through that map (no
+  `getConnectionOwnerUid` call at all); the shell starts after the root
+  backend is up and stops on stop/smart-stop/failure. TUN2SOCKS is
+  excluded because hev only exposes its own loopback socket.
+- `core/lib_android.go`: root REDIRECT keeps the JNI callback and installs
+  the process hook with `fd == 0`; `initTunHook()` rebuilds source and
+  destination from `SrcIP/SrcPort` when `RawSrcAddr` is absent; the
+  "listener == nil" guard is gone (REDIRECT has no sing-tun listener).
+
+Limits: TUN2SOCKS cannot attribute app connections. A socket that closes
+before the lookup reaches it returns no name (best effort). System/isolated
+UIDs without a package still map to an empty name.
+
+Delivered APK (2026-12-11):
+
+- full: `Bettbox-1.20.4-root.5-arm64-v8a.apk`, 54914638 bytes,
+  sha256 defebf1aafc24e1b34e3628e33471528818b6384d40ca87c9736ee8ffaae3bf9
+- slim (sent): `Bettbox-1.20.4-root.5-arm64-v8a-slim.apk`, 50509407 bytes,
+  sha256 8fc525f519c70ed00aabc4aa78ab04454f6b2adcd1f599b426ec4eb9c2e957bf,
+  v2+v3 signature, cert SHA-256 857b5056…1278b9, 16 KB aligned,
+  native-code only `arm64-v8a`; `classes.dex` contains `RootUidResolver`,
+  `libmeta.so` still contains `127.0.0.1:15353`.
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.5`,
+  versionCode `2026120906`.
+
+### How to verify root.5 on device
+
+- Set 设置 → 通用 → 查找进程 = 总是 (the app default), then open a site in
+  another app. Connection cards should show that app's icon and package.
+- REDIRECT backend: only TCP is proxied; DNS is still DNATed to the core
+  DNS listener. UDP-based apps stay without app attribution by design.
+- If icons stay empty, check `adb logcat -s RootUidResolver` for
+  `cannot start root uid shell` / `root uid query failed`. A successful
+  query logs nothing.
+
+
+## root.6 — backend lifecycle and hev hook fix (2026-12-11)
+
+Symptoms reported after root.4: intermittent connection drops; TUN2SOCKS
+and TUN(ROOT) could log "started" but carry no traffic; file
+upload/download and FCM status failed; only the ordinary VpnService TUN
+worked. Logs showed `Root REDIRECT started` and `Root TUN2SOCKS started`
+8 ms apart, plus a `root.ready` file that did not belong to the running
+backend.
+
+Root causes:
+
+1. hev runs lifecycle scripts as `execl(script, script, tun_name,
+   tun_index)` (`src/misc/hev-exec.c`) — there is no `up`/`down` verb.
+   The script's `case "$1"` only knew `run|up|down`, so the post-up hook
+   fell into the usage branch and exited 2. `do_up` never ran, no policy
+   routing was installed and no ready file was produced.
+2. Every backend shared `root.ready`. A concurrent REDIRECT helper wrote
+   it first, so TUN2SOCKS and TUN(ROOT) reported success without their
+   own rules. This also made status/cleanup act on the wrong backend and
+   left the DNS DNAT missing (the ping screenshot resolved a real,
+   poisoned IP and every TCP attempt was reset).
+3. `RootPlugin.stop()` was launched fire-and-forget from VpnPlugin. A
+   stop that started before a restart could finish its cleanup after the
+   new backend installed rules, deleting the new tunnel.
+4. Helper teardown was global: any helper removed chains/rules of every
+   backend, including a newer helper's rules.
+
+Changes (patch `0004-root-backend-lifecycle.patch`, original commit
+a507430, re-applied as 7904aa0 by build.sh):
+
+- `tun2socks.sh`: keep the exported `BB_*` environment for the hev
+  post-up child; treat any non-verb first argument as the post-up hook
+  (`BB_HOOK=1`) and call `do_up`; remove `pre-down-script` (hev cannot
+  distinguish it from post-up); write `root-t2s.ready`; add
+  `root-t2s.owner` so a superseded run never removes a newer run's
+  rules; explicit `down <uid> <work>` force-cleans.
+- `helper/root-tun.c`: write `root-tun.pid` / `root-redir.pid` before
+  installing rules; `cleanup_all()` only removes rules when the pid file
+  still names this process; cleanup scope is TUN-only, REDIR-only or ALL.
+  Ready files are per backend (`root-tun.ready`, `root-redir.ready`).
+- `RootPlugin.kt`: `lifecycle` Mutex serializes start/stop; `start()`
+  joins every pending `stopAsync()` job before touching the backend;
+  `stopAsync()` chains jobs so the newest waits for all older teardowns;
+  `activate()`/`start*()` use per-backend ready files.
+- `VpnPlugin.kt`: non-suspending teardown paths call `stopAsync()`.
+
+Verification done here:
+
+- `sh -n` on the script, plus a stubbed root shell test: a non-verb hook
+  call installs the policy rules and writes `root-t2s.ready`; a stale
+  hook with a foreign owner is a no-op; `run` cleans on exit only while
+  it owns the owner file; `down <uid> <work>` force-cleans and removes
+  the owner file.
+- `:app:compileReleaseKotlin` passes with JDK 21.
+- `helper/root-tun.c` compiles with NDK 28.2.13676358
+  (`aarch64-linux-android26-clang -O2 -Wall -Wextra`); only the two
+  pre-existing unused-function warnings remain.
+
+On-device checks:
+
+- TUN2SOCKS: `root.log` must contain `ready on bbt2s…`; connection cards
+  and file transfer/FCM should work without a VpnService TUN.
+- TUN(ROOT): after `Root TUN started`, switching profiles must not show
+  TUN2SOCKS/REDIRECT starting at the same time; stop then start must not
+  black-hole traffic.
+- REDIRECT remains TCP-only by design (DNS DNATed, QUIC rejected); UDP
+  apps and FCM need TUN(ROOT) or TUN2SOCKS.
+
+Delivered APK (2026-12-12, slim, sent before the runner snapshot rollback):
+
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.6`,
+  versionCode `2026120907`.
+- Delivery confirmed by the device log: `[app/WebUI] Upgrading
+  v1.20.4-root.4 to v1.20.4-root.6` / `Extracted v1.20.4-root.6`
+  (2026-12-12 09:23 +08).
+- Exact full/slim size and sha256 were not recorded in the rolled-back
+  workspace; rebuild from patch 0004 to reproduce.
+
+## root.7 — TUN2SOCKS explicit `up` + readable diagnostics (2026-12-12)
+
+Symptom from `20261212-014750-...-Bettbox_2026-12-12 (2).log` (root.6,
+09:23–09:27 +08):
+
+- 09:23:34 `Root TUN started` (TUN(ROOT) works on this device).
+- 09:26:27 `Restarting core`; backend was switched to TUN2SOCKS.
+- 09:26:55 `Root helper did not become ready in time` (25 s), then
+  `Start root capture failed`; the app did not fall back to TUN(ROOT).
+- No `Root helper failed: ...` line, although root.6 fails such starts
+  through `root.status`.
+
+Root causes found while reading the code:
+
+1. `tun2socks.sh` ran with `umask 077`, so `root.status`, `hev.log` and
+   `root.log` were root-only inside the app's files dir. The app could
+   stat `root-t2s.ready` (so success worked) but **could not read any
+   error**: every rule/DNS failure looked like a silent 25 s timeout.
+2. The policy rules were installed by hev's `post-up-script`. hev executes
+   that hook as a detached `fork()+execl()` child with no exit-status
+   channel; when the exec or a rule command failed, hev stayed alive, the
+   run script kept waiting, and the app only saw the timeout. root.6 fixed
+   the hook's argument parsing, but the design still cannot report a
+   failure to the app.
+3. `stopTun2Socks`/`stopTunCapture` killed whatever PID was in the pid file.
+   Android reuses PIDs; a stale file could make the app SIGKILL an
+   unrelated process as root.
+4. When TUN2SOCKS failed, the app stopped entirely even though TUN(ROOT)
+   was known to work on the same device.
+
+Changes (patch `0005-root-t2s-explicit-up.patch`):
+
+- `tun2socks.sh`: drop `post-up-script` from the generated `hev.yml`; the
+  app now invokes `up <tun>` explicitly. `do_up` waits for the link to be
+  UP, deletes existing prefs before adding (idempotent retry), and writes
+  `root-t2s.ready` only after the rules are in place. Global `umask 022`
+  keeps the control files readable by the app (the directory is already
+  0700/app-owned). All `iptables` calls use `-w 2` so a held xtables lock
+  cannot hang the hook forever.
+- `RootPlugin.kt`: after starting hev, poll `/sys/class/net/<tun>` and run
+  the script's `up` as root; read its exit status, `root.status` and
+  `hev.log`/`root.log` tails, and put them in the app log. If hev never
+  creates the device within 18 s, fail with the same diagnostics. PID
+  files are only signalled after `/proc/<pid>/cmdline` confirms the
+  expected helper (`hev-socks5-tunnel` / `bettbox-root-tun`).
+- `VpnPlugin.kt`: try every backend once (`preferred → tun2socks → tun →
+  redir`) instead of stopping at the first failure. Root.6's log shows
+  TUN(ROOT) working while TUN2SOCKS timed out; the connection no longer
+  dies in that case.
+
+Verification done here:
+
+- `sh -n tun2socks.sh`; stub test: explicit `up` writes ready only after
+  `ip link` reports UP, a second `up` succeeds (no EEXIST), a missing
+  interface writes `root.status` ("TUN interface ... did not come up") and
+  exits 1, and the owner-scoped `down` still cleans up.
+- Fresh clone of v1.20.4 + `git am` of patches 0001–0005 applies cleanly.
+- Full APK build from patch 0005 (see delivery block below).
+
+Expected on-device checks for root.7:
+
+- TUN2SOCKS: `root.log` ends with `ready on bbt2s…`; if it fails, the app
+  log now contains `Root helper failed…; iface=…; hev=[…]; root=[…]`.
+- Switching TUN(ROOT) → TUN2SOCKS with "Restarting core" must end in
+  `Root TUN2SOCKS started` or an explicit rule error, not a bare timeout.
+- REDIRECT remains TCP-only by design.
+
+### root.7 addendum — REDIRECT hardening (2026-12-12)
+
+User report after root.6: "REDIRECT 还是不能用". The root.6 log shows the
+fallback ending in `Root REDIRECT started`, but the app never verified that
+the nat rules were actually installed; the helper wrote `root-redir.ready`
+even when `iptables` failed. The core's `Failed to start Redir UDP Listener:
+operation not permitted` line is expected (the app process has no
+CAP_NET_ADMIN for `IP_TRANSPARENT`) and does not affect the TCP redir
+listener.
+
+Changes in this build:
+
+- `root-tun.c` now locates `iptables`/`ip6tables` under `/system/bin`,
+  `/vendor/bin` and `/system/xbin`, falls back to `PATH` via `execvp`, and
+  passes `-w 2` to every invocation so a held xtables lock cannot hang the
+  helper.
+- `install_redir_rules` is no longer fire-and-forget: it fails the backend
+  if the OUTPUT hook, the app/root UID exemptions or the TCP REDIRECT rule
+  cannot be installed, and re-checks them with `iptables -C` before writing
+  `root-redir.ready`. A failure now writes `root.status` and is visible in
+  the app log as `Root REDIRECT helper failed: ...`, instead of a fake
+  success.
+- The app logs the tail of `root-tun.log` after a successful start, so the
+  next report contains the helper's own `redir rules installed` line or the
+  exact iptables error.
+- Six seconds after a successful start the app dumps
+  `iptables -t nat -L BETTBOX_REDIR -n -v` into the app log as
+  `Root REDIRECT counters: ...`. Zero packets while browsing means the nat
+  chain is not seeing traffic (rule/namespace problem); non-zero packets
+  move the diagnosis to DNS, the core, or the node.
+
+### root.8 — capture-layer backend hot swap (2026-12-12)
+
+Before this build, changing ROOT backend while the proxy was running only
+wrote the setting: `VpnPlugin.handleStart()` picks the backend from
+`rootModeType` at start, so the settings screen had to show the restart tip
+and the user went through `restartCore()` (stop proxy, close core, init,
+start again).
+
+root.8 adds `switchRootBackend` (service MethodChannel -> `VpnPlugin`):
+
+- Only the capture layer is replaced. The core keeps its config, fake-IP/DNS
+  cache and mixed listeners; traffic stats restart because
+  `handleStopTun()` clears `runTime`.
+- `backendSwitchLock` serializes swaps and the old backend is fully torn
+  down (`Core.stopTun`, `RootUidResolver.stop`, `RootPlugin.stop`) before
+  the new one starts, because a TUN device, hev's TUN and nat rules cannot
+  coexist.
+- The new backend is attached with `Core.startTun(fd)`; TUN(ROOT) also runs
+  `RootPlugin.activate()`. Failure rolls back to the previous backend, and
+  only if both fail does the proxy stop with a "start failed" notification.
+- The settings screen calls the new path when the proxy is running. It
+  persists the new mode only after the swap reports success, so a failed
+  swap that rolled back leaves the old backend selected instead of showing
+  a backend that is not capturing traffic. Choosing a backend while stopped
+  still just saves the setting.
+- Expected gap: 1-3 s of dropped packets and connection reconnects. No
+  zero-gap switch is possible without running two capture paths at once.
+
+Verification done here:
+
+- `git am` of patches 0001–0006 applies cleanly on a fresh v1.20.4
+  checkout; the new API is present after apply.
+- `dart analyze` on `controller.dart`, `views/config/network.dart`,
+  `plugins/service.dart`: no issues.
+- `:app:compileReleaseKotlin` passes. The first attempt caught a stray
+  `TAG` reference in the new `switchRootBackend` logging; the literal
+  `"VpnPlugin"` is used like the rest of the class.
+
+Expected on-device checks for root.8:
+
+- With the proxy running, changing ROOT backend logs
+  `Switching root backend: <old> -> <new>` and ends with
+  `Root backend switched to <new>`; the core is not restarted and the
+  "需要重启" tip does not appear.
+- If the new backend fails, the log shows the failure followed by
+  `Root backend <new> failed, rolling back to <old>`; browsing resumes
+  on the old backend. Only when the rollback also fails does the proxy
+  stop with the start-failed notification.
+- Traffic counters reset after each swap (`handleStopTun` clears
+  `runTime`), so a stats jump is expected, not a bug.
+
+Delivered APK (2026-12-12 03:38 UTC, slim, bridge log
+`tg outbox sent (name=Bettbox-1.20.4-root.8-arm64-v8a-slim.apk,
+bytes=50517599)`):
+
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.8`,
+  versionCode `2026120909` (upstream 2026120901 + 8), minSdk 24,
+  targetSdk 36, native-code `arm64-v8a` only.
+- signature: same debug cert as root.6/root.7, cert SHA-256
+  `857b50567c1c95dfccb7f1c4468c2d930c769accc99eec03de90349f0b1278b9`,
+  so it updates in place.
+- full APK 54,921,802 bytes, sha256
+  `daa7414e8f3585028312a020430d9e9d4ec016e4db3375dfe2b1dc03646c189d`.
+- slim APK 50,517,599 bytes (48.2 MiB, under the 50 MiB Telegram bot
+  limit), sha256
+  `cffffa5e7cf539cf7d021e539a54062eea6e5d87ab67a04c1af32cfa5ca46629`.
+  Slim removes only `lib/armeabi-v7a` and `lib/x86_64`, then zipalign +
+  apksigner with the same debug key.
+- `zipalign -c 4` passes; `apksigner verify` passes (v3 scheme).
+- patch stack verified on a fresh `v1.20.4` clone before the build:
+  patches 0001–0006 apply cleanly and contain the final
+  `return@withLock false` rollback semantics.
+
+## root.9 — TUN2SOCKS interface detection without sysfs (2026-12-12)
+
+Symptom from `Bettbox_2026-12-12 (3).log` (root.7, 11:13 +08):
+
+- 11:13:35 `Proxy started in rule mode`; 11:13:54
+  `hev did not create bbt2s6861b0 in time; iface=absent`; 11:13:56
+  `Root capture unavailable, trying tun fallback`; TUN(ROOT) then worked.
+- The device log's `hev.log` has `[11:13:37] socks5 tunnel offload:
+  +tso -uso +jumbo` as its last line and no `socks5 tunnel open/mtu/
+  ipv4/state` error. In hev's `tunnel_init`, that offload line is printed
+  immediately after `hev_tunnel_open()` returns a valid descriptor, so
+  `TUNSETIFF` succeeded and `bbt2s6861b0` did exist.
+
+Root cause: `RootPlugin.startTun2Socks()` decided the interface was ready
+with `File("/sys/class/net/$tunName").exists()`. Android SELinux labels
+`/sys/class/net` as `sysfs_net`; untrusted apps have no allow rule for it
+and `app_neverallows.te` has
+`neverallow all_untrusted_apps sysfs_net:file no_rw_file_perms`. The stat
+therefore fails with EACCES and `exists()` is always false in a release
+build. The app never ran the supervised `up` step, waited the 18 s grace
+period, killed hev and fell back to TUN(ROOT).
+
+Fix (patch 0007): `interfaceExists()` uses `NetworkInterface.getByName()`
+(getifaddrs, netlink-backed) and falls back to `/proc/net/dev`, both
+readable by untrusted apps. It replaces the sysfs check in the start loop
+and in `t2sDiag()` so the `iface=` field is truthful.
+
+REDIRECT note from the same log:
+
+- 11:17:37 `Failed to start Redir UDP Listener: operation not permitted`
+  comes from `tproxy.NewUDP()` needing `IP_TRANSPARENT`; the app process is
+  not root. TCP redir is up (the 11:17:44 counter shows 14 TCP REDIRECT
+  hits / 840 bytes) and DNS still works through the helper's :53 DNAT.
+- The following `Start Redir server error: operation not permitted` is a
+  mihomo logging artifact: `ReCreateRedir`'s deferred error handler sees
+  the stale `err` left by the failed UDP listener even though the TCP
+  listener was created. It does not mean the whole redir server failed.
+- REDIRECT is therefore TCP-only on this device. UDP entries (QUIC, FCM,
+  app UDP) appear only with TUN(ROOT) or TUN2SOCKS.
+
+Delivered APK (2026-12-12 04:07 UTC, slim, bridge log
+`tg outbox sent (name=Bettbox-1.20.4-root.9-arm64-v8a-slim.apk,
+bytes=50517599)`; the bridge claimed the file a moment before the caption
+sidecar was written, so it arrived without a caption):
+
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.9`,
+  versionCode `2026120910` (upstream 2026120901 + 9), minSdk 24,
+  targetSdk 36, native-code `arm64-v8a` only.
+- signature: same debug cert as root.6/root.7/root.8, cert SHA-256
+  `857b50567c1c95dfccb7f1c4468c2d930c769accc99eec03de90349f0b1278b9`,
+  so it updates in place.
+- full APK 54,922,402 bytes, sha256
+  `91e1021a3f8c29eb740641891224bbe8f74c94b515ddeaa71415da87f8f5d9f2`.
+- slim APK 50,517,599 bytes (48.2 MiB), sha256
+  `8ee111ed00525d349d3ab187373aa472c45893f74c21d4855f8afa8a2d5f307c`.
+  Slim removes only `lib/armeabi-v7a` and `lib/x86_64`, then zipalign +
+  apksigner with the same debug key.
+- `zipalign -c 4` passes; `apksigner verify` passes (v3 scheme).
+- build tree after `scripts/build.sh` is at commit c510643 (patch 0007)
+  and `RootPlugin.kt` contains `interfaceExists()` /
+  `NetworkInterface.getByName()` / `/proc/net/dev`.
+
+## root.10 — connections page opens on "all" (2026-12-12 04:56 UTC)
+
+Follow-up to the user's "连接页条目比实际少，我在浏览器访问的网页都没有".
+root.9 had already fixed the TUN2SOCKS startup, so the remaining gap was
+presentation: the page opened on `active`, and a browser page load finishes
+and moves to the `closed` list immediately; coming back from the browser
+showed an almost empty page.
+
+Patch 0008 (`root: show connection history by default`):
+
+- `_tab` now starts at `_ConnectionsTab.all`, which merges active and the
+  core's closed history (the entries are already dimmed by `markClosed`).
+- `_startTrackRequests()` logs `connections history: N item(s)` whenever a
+  history fetch returns something, so the app log tells whether the core
+  reported entries at all. Uses `commonPrint.log` (`info` does not exist).
+- `dart analyze lib/views/connection/connections.dart` → No issues found.
+- Only `lib/views/connection/connections.dart` is committed; build tree HEAD
+  f3147a7.
+
+Build environment (this CI host, not app code):
+
+- Maven Central returned HTTP 429 for Kotlin artifacts. Added Google's
+  Maven Central mirror to `android/settings.gradle.kts` and
+  `android/build.gradle.kts` in the work tree, and to the Flutter SDK's
+  `packages/flutter_tools/gradle/settings.gradle.kts` (pluginManagement +
+  dependencyResolutionManagement). A global `~/.gradle/init.d/` script
+  rewrites `repo.maven.apache.org` / `plugins.gradle.org` URLs to the
+  mirror instead of adding repositories, because adding one tripped
+  Gradle's repository-mode check.
+- These edits are host-side; on a fresh host with a working Maven Central
+  they are unnecessary. They are deliberately not part of patches/ (the
+  patch stack stays upstream-only).
+
+Delivered APK (2026-12-12 04:56 UTC, slim, bridge log
+`tg outbox sent (name=Bettbox-1.20.4-root.10-arm64-v8a-slim.apk,
+bytes=50517599)`; the `.meta.json` sidecar was written before the
+`.part`→rename, and the bridge consumed it, so the caption was attached):
+
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.10`,
+  versionCode `2026120911` (upstream 2026120901 + 10), minSdk 24,
+  targetSdk 36, native-code `arm64-v8a` only.
+- signature: same debug cert, SHA-256
+  `857b50567c1c95dfccb7f1c4468c2d930c769accc99eec03de90349f0b1278b9`.
+- full APK 54,922,694 bytes, sha256
+  `d41af881d6d871216d9f196538e390c95156262978f1cacdf8a8edb5a61a9ea5`.
+- slim APK 50,517,599 bytes (48.2 MiB), sha256
+  `03ee9cd2a2c3df4be8df07b891e5ee8068c16c9a818f53a9d06f6c3f758e209d`.
+- `zipalign -c -P 16 4` passes; `apksigner verify` passes (v3).
+- the string `connections history` is present in `lib/arm64-v8a/libapp.so`,
+  confirming patch 0008 is in the build.
+
+## root.11 — verify the QUIC reject rule at startup (2026-12-12 05:21 UTC)
+
+Follow-up to the connections-page report. Under REDIRECT the helper installs
+`BETTBOX_QUIC` in filter OUTPUT to REJECT udp/443 so browsers fall back to
+TCP. Installing that chain used to fail silently: TCP kept working, but
+browser QUIC leaked past the proxy and never appeared in the connections
+page, which looks exactly like missing entries.
+
+Helper change (`helper/root-tun.c`, compiled into
+`lib/arm64-v8a/libbettbox-root-tunfd.so`):
+
+- the install now fails loudly when the chain, the OUTPUT hook, or one of the
+  four rules cannot be added;
+- after installing, it re-checks the kernel state with
+  `iptables -t filter -C OUTPUT -j BETTBOX_QUIC` and
+  `iptables -t filter -C BETTBOX_QUIC -p udp --dport 443 -j REJECT` and logs
+  `quic rules installed: udp/443 -> REJECT` or
+  `QUIC reject rule verification failed; UDP 443 may leak`.
+
+Patch 0009 (`root: verify QUIC reject rule at startup`):
+
+- `RootPlugin.kt` dumps `iptables -t filter -L BETTBOX_QUIC -n -v` six
+  seconds after startup as `Root REDIRECT QUIC counters: ...`, next to the
+  existing nat counters, so the app log shows whether the chain exists and
+  whether its rules see traffic.
+- Only `RootPlugin.kt` is committed; build tree HEAD acf20cd. The patch stack
+  0001–0009 applies to a clean v1.20.4 tree with `git am --3way`.
+
+Delivered APK (2026-12-12 05:26 UTC, slim, bridge log
+`[bot8] tg outbox sent (name=Bettbox-1.20.4-root.11-arm64-v8a-slim.apk,
+bytes=50517599)`; the first attempt at 05:24 was claimed by the primary
+instance because its sidecar carried only `sid`, so it was re-sent with an
+explicit `bot=bot8` to land in the bot8 chat):
+
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.11`,
+  versionCode `2026120912` (upstream 2026120901 + 11), minSdk 24,
+  targetSdk 36, native-code `arm64-v8a` only.
+- signature: same debug cert, SHA-256
+  `857b50567c1c95dfccb7f1c4468c2d930c769accc99eec03de90349f0b1278b9`.
+- full APK 54,922,786 bytes, sha256
+  `3851023d2445b2022e30177cdb1bea4b0983868083995cc1cb6d2cdf74ce65f0`.
+- slim APK 50,517,599 bytes (48.2 MiB), sha256
+  `2b4f7000fe279ec6944b0d978eca8b38e9934b2cae4fc519f6b1628f9191a047`.
+- `zipalign -c -P 16 4` passes; `apksigner verify` passes (v3).
+- the strings `quic rules installed: udp/443 -> REJECT` and
+  `QUIC reject rule verification failed; UDP 443 may leak` are present in
+  `lib/arm64-v8a/libbettbox-root-tunfd.so`, and
+  `Root REDIRECT QUIC counters` is in `classes.dex`, confirming both the
+  helper change and patch 0009 are in the build.
+- the helper's QUIC verification was exercised end-to-end in a throwaway
+  Linux netns (x86_64 build of the same `root-tun.c`): with the REJECT rule
+  appended, `redir` logs `quic rules installed: udp/443 -> REJECT` and the
+  chain contains the app/root/loopback RETURNs plus
+  `REJECT udp dpt:443`; with the REJECT append removed, the same run logs
+  `QUIC reject rule verification failed; UDP 443 may leak`. This confirms
+  the check tests kernel state, not just command exit codes.
+
+## root.13 — merge the REDIRECT IPv6 guard with the mksh TUN2SOCKS fix (2026-12-12 07:16 UTC)
+
+Two fixes ship in one APK so the device installs once. root.12 (patch 0010
+only) was built at 07:14 UTC but never delivered; this build supersedes it.
+
+Patch 0010 (`root: block IPv6 bypass in REDIRECT mode`, commit c48423b):
+
+- helper (`helper/root-tun.c`, compiled into
+  `lib/arm64-v8a/libbettbox-root-tunfd.so`) installs `BETTBOX_REDIR6` in
+  filter OUTPUT while REDIRECT is active: app/root/loopback/link-local/ULA/
+  multicast are exempt; other IPv6 TCP, UDP 443 (QUIC) and UDP 53 (DNS) are
+  REJECTed so browsers fall back to IPv4 where the nat chain sees them. Other
+  IPv6 UDP stays allowed for IMS/VoLTE.
+- the install verifies kernel state and logs
+  `ipv6 guard installed: tcp, udp/443, udp/53 -> REJECT` or
+  `IPv6 guard verification failed; IPv6 may bypass the proxy`;
+  `RootPlugin.kt` dumps `BETTBOX_REDIR6` counters and the device's global IPv6
+  addresses six seconds after start (`Root REDIRECT IPv6 counters: ...` /
+  `Root REDIRECT IPv6 addrs: ...`).
+
+Patch 0011 (`root: fix TUN2SOCKS uid range check under mksh`, commit edc0f57):
+
+- Android's `/system/bin/sh` is mksh, whose arithmetic is signed 32-bit even
+  on arm64: `[ "$uid_hi" -le 4294967294 ]` compared against -2 and rejected
+  every app uid, so TUN2SOCKS never started (root.10 logs show
+  `invalid app uid: 10403`). The check now validates `BB_UID` itself against
+  `2..2147483646` before computing `uid±1`; the kernel-side
+  `uidrange "…-4294967294"` string is unchanged and iproute2 parses it as
+  unsigned 32-bit.
+- the helper's app-uid cap is raised from 99999 to `2^31-2`, so work-profile
+  and secondary-user uids are no longer rejected.
+- the exact check block was replayed with mksh: 2, 10403 and 2147483646 pass;
+  0, 1 and 2147483647 fail with `invalid app uid`.
+
+The patch stack 0001–0011 hash is
+`6efe7f5d3b027242fea3a5960a507ce2d1f60deccdc483e384041521a7105cc4`
+(`work/Bettbox-v1.20.4/.git/bettbox-root-applied`); build tree HEAD edc0f57,
+so the rebuild reuses the tree with the local Maven mirror and caches.
+
+Delivered APK (2026-12-12 07:19 UTC, slim, bridge log
+`[bot8] tg outbox sent (name=Bettbox-1.20.4-root.13-arm64-v8a-slim.apk,
+bytes=50521695)`):
+
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.13`,
+  versionCode `2026120914` (upstream 2026120901 + 13), minSdk 24, targetSdk 36,
+  native-code `arm64-v8a` only.
+- signature: same debug cert, SHA-256
+  `857b50567c1c95dfccb7f1c4468c2d930c769accc99eec03de90349f0b1278b9`.
+- full APK 54,924,398 bytes, sha256
+  `9a1e0021169a26fe769e591df3b7036ea1a8ae14d4675bdc516ed336ca978368`.
+- slim APK 50,521,695 bytes (48.2 MiB), sha256
+  `08c6add60228d30c9296d2d6965cc1dbaf5a971e255ce048774c9a8d8082c207`.
+- `zipalign -c -P 16 4` passes; `apksigner verify` passes (v3).
+- `assets/root/tun2socks.sh` in the APK contains the `2147483646` check
+  (patch 0011); `libbettbox-root-tunfd.so` contains `BETTBOX_REDIR6` and
+  `ipv6 guard installed: tcp, udp/443, udp/53 -> REJECT` (patch 0010);
+  `classes.dex` contains `Root REDIRECT IPv6 counters:` and
+  `Root REDIRECT IPv6 addrs:`.
+
+## root.14 — TPROXY + BPF2SOCKS (2026-12-12 08:18 UTC)
+
+The user asked for both new ROOT capture backends in one APK ("两个都做");
+root.14 adds them alongside TUN(ROOT), TUN2SOCKS and REDIRECT. Both are
+selectable in 设置 → 网络 → 根模式: `TPROXY (ROOT)` and `BPF2SOCKS (ROOT)`.
+
+Patch 0012 (`root: add TPROXY and BPF2SOCKS capture backends`, commit
+`a66653d`):
+
+- `lib/enum/enum.dart` gains `RootMode.tproxy` / `RootMode.bpf2socks`;
+  `network.dart` labels them `TPROXY (ROOT)` / `BPF2SOCKS (ROOT)`. The
+  generated JSON map is produced by `build_runner` during the build, so the
+  selected string reaches `AndroidVpnOptions.rootModeType`.
+- `RootPlugin.kt`: new `startTproxy()` / `startBpf2Socks()` supervisors and
+  matching stop paths. Each copies the helper to `/data/local/tmp`, waits for
+  the core's mixed SOCKS port, starts the backend through the root helper,
+  waits for `root-tproxy.ready` / `root-bpf2socks.ready` (45 s), reports the
+  helper/backend log tail on failure, and tears the previous backend down
+  before a switch. TPROXY dumps mangle counters + `ip rule` after 8 s;
+  BPF2SOCKS dumps `--stats` after 10 s.
+- `VpnPlugin.kt`: the root fallback order is still
+  `preferred → tun2socks → tun → redir`; the experimental modes are used
+  only when explicitly selected. The root UID resolver stays enabled for
+  TUN/REDIRECT only: TPROXY and BPF2SOCKS relay through a helper-owned
+  loopback socket, so the core cannot attribute those connections to the
+  originating app.
+- `helper/root-tun.c` (compiled into `libbettbox-root-tunfd.so`):
+  - `tproxy <work> <mixed> <port> <uid> <pid> <dns> <bin>` writes
+    `hev-tproxy.yml`, starts hev-socks5-tproxy on `:::<port>` (TCP+UDP),
+    marks locally generated TCP/UDP with `0x4b42` in mangle chains
+    `BETTBOX_TPROXY` (app uid, root, loopback, multicast, link-local, ULA
+    and UDP/TCP :53 are exempt), adds `ip rule pref 8830/8831 fwmark
+    0x4b42/0xffff table 1088` and `ip route add local default dev lo table
+    1088` for IPv4 and IPv6. IPv4 DNS keeps the existing nat DNAT to the
+    core DNS listener; IPv6 DNS stays direct (there is no IPv6 core DNS
+    listener). Rule installation is verified with `iptables -C` before the
+    ready file is written.
+  - `bpf2socks <work> <mixed> <bridge> <uid> <pid> <bin>` writes
+    `bpf2socks.json` with `policy.mode=2` (global) and
+    `bypassUids=[app uid]`, chooses `/sys/fs/bpf/bettbox-bpf2socks` or
+    mounts a private bpffs under the app work dir, runs `--probe`, retries
+    with `enableIpv6=false` when the IPv6 probe fails, then starts
+    `--start` on bridge `0.0.0.0:<bridge>`. No iptables rules are added.
+  - both children are supervised in their own process group with pid files
+    (`root-tproxy-child.pid`, `root-bpf2socks-child.pid`); cleanup is
+    idempotent, verifies `/proc/<pid>/cmdline` before signalling a reused
+    PID, and runs `bpf2socks --stop` so a SIGKILLed helper cannot leave the
+    cgroup hooks/pins behind. The helper watches the app PID and tears the
+    backend down when the app dies.
+
+Vendored executables (see `vendor/NOTICE.md`):
+
+- `libhev-socks5-tproxy-cli.so`: hev-socks5-tproxy
+  `6533b3dc…` (core `d9c39011…`), NDK r29 API 26, MIT.
+- `libbpf2socks.so`: bpf2socks `2515e9af…`, NDK r29 API 26, GPL-3.0,
+  stripped with `llvm-strip`.
+- `scripts/build.sh` now copies all three helper executables into
+  `jniLibs` and fails if one is missing.
+
+Expected logs:
+
+- TPROXY: helper log `ready (tproxy)`; `Root TPROXY started`; after 8 s
+  `Root TPROXY counters:` shows packets in `BETTBOX_TPROXY` and
+  `Root TPROXY policy:` lists prefs 8830/8831.
+- BPF2SOCKS: helper log `ready (bpf2socks)`; `Root BPF2SOCKS started`;
+  after 10 s `Root BPF2SOCKS stats:` prints bridge counters.
+- A failed start writes `root.status` and the app shows the helper log tail
+  (for example a cgroup/BPF capability error or a missing bpffs).
+
+Known limitations:
+
+- No per-app attribution in TPROXY/BPF2SOCKS (connection list shows the
+  helper's loopback socket); TUN(ROOT)/REDIRECT keep names.
+- BPF2SOCKS DNS is relayed as ordinary UDP through SOCKS, so there is no
+  fake-IP mapping and domain-based rules use the real destination IP.
+  TPROXY gets fake-IP for IPv4 DNS through the core listener.
+- TPROXY requires the core's SOCKS5 UDP ASSOCIATE support; BPF2SOCKS
+  requires a kernel with usable cgroup/socket BPF and a mounted bpffs.
+- Private/LAN destinations are proxied in both new modes, matching
+  REDIRECT; use TUN(ROOT) if LAN bypass is needed.
+
+Delivered APK (2026-12-12 08:18 UTC, slim, bridge log
+`[bot8] tg outbox sent (name=Bettbox-1.20.4-root.14-arm64-v8a-slim.apk,
+bytes=50722561)`):
+
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.14`,
+  versionCode `2026120915` (upstream 2026120901 + 14), minSdk 24,
+  targetSdk 36, native-code `arm64-v8a` only.
+- signature: same debug cert, SHA-256
+  `857b50567c1c95dfccb7f1c4468c2d930c769accc99eec03de90349f0b1278b9`.
+- full APK 55,127,252 bytes, sha256 `3441c43b4deca19c64be457fe6148403409aab2529535e436480e98326c79cda`.
+- slim APK 50,722,561 bytes, sha256 `9d0d9bf22ab4f52ceeec57d74d0e5ba21779a80062d38060692cfa4eb4f089af`.
+- `zipalign -c -P 16 4` and `apksigner verify` pass.
+- APK contains `libbettbox-root-tunfd.so` with `BETTBOX_TPROXY`,
+  `tproxy rules installed`, `bpf2socks --stop`; `classes.dex` contains
+  `Root TPROXY counters:` and `Root BPF2SOCKS stats:`.
+
+## root.15 — hot-switch restart-tip + FCM port detect (2026-12-12 08:34 UTC)
+
+root.14 already swapped the ROOT capture backend natively while the core kept
+running, but the generic VPN props listener still showed the "重启 VPN 后生效"
+notifier after a successful switch, so from the UI it looked like a restart was
+still required.
+
+Patch 0013 (`root: suppress restart tip after live backend swap`, commit
+`150a277`):
+
+- `lib/manager/vpn_manager.dart`: add `onlyRootModeTypeChanged` to the
+  no-tip guard. When the backend setting changes on its own, `VpnPlugin` has
+  already stopped the old capture and started the new one, so returning
+  before `showTip()` is correct. Changing ROOT mode itself or any other VPN
+  setting still shows the restart tip.
+- No native change: `switchRootBackend` already replaces only the capture
+  layer (TUN fd, hev process, nat rules, TPROXY marks/routes, cgroup BPF) and
+  leaves the core, fake-IP/DNS cache and mixed listener running.
+
+Patch 0014 (`root: detect FCM by Google MCS ports without fake-IP`, commit
+`c9dc103`):
+
+- `core/connections.go`: ports 5228-5230 now identify Google MCS/FCM on
+  their own. Backends without fake-IP (BPF2SOCKS, or TPROXY before the
+  fake-IP map is warm) hand the core only the real destination IP, so
+  `metadata.Host` was empty and the FCM card showed no status even while the
+  connection was alive. The `mtalk.google.com` host check for port 443 is
+  unchanged.
+- The card shows minutes from the oldest tracked FCM connection. If no FCM
+  connection is passing through the core at all (for example it was
+  established before the proxy started and never reconnected), the card
+  still has nothing to show; toggling airplane mode forces a fresh one.
+
+Expected behavior while running: 设置 → 网络 → 根模式 → ROOT 后端, pick any
+backend and it applies immediately; the log shows
+`Switching root backend: <old> -> <new>` and `Root backend switched to <new>`,
+and no restart notifier appears. FCM should show minutes in every backend
+once Play Services reconnects.
+
+Delivered APK (2026-12-12 08:34 UTC, slim):
+
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.15`,
+  versionCode `2026120916` (upstream 2026120901 + 15), minSdk 24,
+  targetSdk 36, native-code `arm64-v8a` only.
+- signature: same debug cert, SHA-256
+  `857b50567c1c95dfccb7f1c4468c2d930c769accc99eec03de90349f0b1278b9`.
+- full APK 55,127,408 bytes, sha256 `deb97ab3f970d2ce3338834030867435fdab7eadd78c298a63baf652cd60dd2c`.
+- slim APK 50,722,561 bytes, sha256 `6853fb76d8924ad14150ef7e8ad3365f36f2ba19d393c654b3cd3b997e87a32d`.
+- `zipalign -c -P 16 4` and `apksigner verify` pass.
+- `libapp.so` differs from root.14 (patch 0013 compiled in); the core embeds
+  `vcs.revision=c9dc103489a8eca95944d73c3738003de3d34d6b` (patch 0014); APK
+  still contains the TPROXY/BPF2SOCKS helper strings from root.14.
+
+## root.16 — FCM 443 fallback via sniffed SNI (2026-12-12 08:45 UTC)
+
+root.15 taught the core to recognize FCM by the Google MCS ports
+5228-5230, which fixed hostless connections from backends without fake-IP.
+FCM also falls back to TCP 443 when those ports are blocked. On 443 the
+connection has no `Host` in BPF2SOCKS/TPROXY either, so the card could still
+show no status even though the core was carrying the connection.
+
+Patch 0016 (`root: detect FCM over 443 by sniffed SNI`, commit `be2e007`):
+
+- `core/connections.go`: split the host test into `isFcmHost()` and check
+  both `metadata.Host` and `metadata.SniffHost`. The TLS sniffer already
+  extracts `mtalk.google.com` / `altN-mtalk.google.com` from the ClientHello
+  into `SniffHost`, so fake-IP is no longer required for the 443 fallback.
+- Hostnames are lowercased after trimming a trailing dot, so
+  `mtalk.google.com.` matches too. The wildcard suffix check still rejects
+  lookalikes such as `example-mtalk.google.com.evil.com`.
+- The 5228-5230 port fallback from root.15 is unchanged.
+
+Patch 0015 (`root: cover hostless FCM detection in tests`, commit `79c44b8`,
+test-only):
+
+- `core/connections_test.go`: covers hostless 5228-5230, empty-host 443,
+  sniffed SNI on 443, trailing-dot hosts, and the summary's oldest-FCM
+  calculation. `go test -run 'TestSummarizeConnections|TestIsFcmConnection'`
+  passes. The root.15 APK binary is unchanged because this patch only edits
+  tests.
+
+Expected behavior: the FCM card shows minutes in every root backend,
+including BPF2SOCKS/TPROXY when Play Services uses 443. If it still shows
+no status, no FCM connection is passing through the core at all; toggle
+airplane mode once to force Play Services to reconnect.
+
+Delivered APK (2026-12-12 08:45 UTC, slim):
+
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.16`,
+  versionCode `2026120917` (upstream 2026120901 + 16), minSdk 24,
+  targetSdk 36, native-code `arm64-v8a` only.
+- signature: same debug cert, SHA-256
+  `857b50567c1c95dfccb7f1c4468c2d930c769accc99eec03de90349f0b1278b9`.
+- full APK 55,127,936 bytes, sha256 `676b0b42ec4e09d946a2deb07b433f70381ab7a6ce2e714ba5c4619b0403230f`.
+- slim APK 50,722,561 bytes, sha256 `ee2c374e6093b3d85433abb0af3f62a52f62b4faea481729115f533bbab56773`.
+- `zipalign -c -P 16 4` and `apksigner verify` pass.
+- core embeds `vcs.revision=be2e007...` (patch 0016); APK still contains the
+  TPROXY/BPF2SOCKS helper strings from root.14.
+
+On-device validation from the root.15 log (`Bettbox_2026-12-12 (7).log`,
+16:39-16:41 +08):
+
+- BPF2SOCKS -> TPROXY -> redir -> TUN -> TUN2SOCKS -> TUN -> redir -> TUN
+  all reported `Root backend switched to ...`; no restart tip and no
+  `Restarting core` followed the switches.
+- After the final TUN start, every outbound dial returned
+  `network is unreachable`. The app log does not contain a connectivity
+  callback, so this may be a Wi-Fi/cellular handover rather than a TUN
+  regression. It needs a dedicated repro (fresh start directly into TUN,
+  plus `root-tun.log` and `ip rule` / `ip route show table 100`) before
+  changing the helper.
+
+## root.17 (2026-12-12 09:15 UTC)
+
+Patch 0017 (`root: stop reporting expected redir UDP EPERM as a failure`):
+
+- `ReCreateRedir` kept the UDP transparent-listener error in the shared
+  `err`, so the deferred logger printed `Start Redir server error:
+  operation not permitted` even though the TCP listener on 127.0.0.1:7894
+  was already up. The UDP listener needs CAP_NET_ADMIN/CAP_NET_RAW, which
+  the core never has in root mode (only the helper is root); TCP REDIRECT
+  does not. The UDP failure is now a one-line warning and no longer
+  poisons the redir status. The comment records why.
+
+Patch 0018 (`root: dump TUN routing and default network changes`):
+
+- After `Root TUN started`, the app log carries a compact snapshot:
+  `Root TUN routing: ip rule ... table 100 ... route get 1.1.1.1 uid
+  <app uid> ...`. The helper writes the same dump to `root-tun.log`
+  (`routing state (app uid ...)`). This separates "Android lost its
+  default network" from "our capture rule caught the core's own dial".
+- Every default-network change now logs transport, interface, link
+  addresses and DNS (`Default network changed: wifi if=wlan0 addrs=...
+  dns=...`); losing the default network logs the same description
+  (`Default network lost: ...`). While TUN is active, each default-network
+  change also re-runs the routing snapshot, so a handover is followed by
+  the exact `route get` result. Root backend activation logs the current
+  default network (`Root tun network: ...`).
+- No routing behavior changed: the app-uid exclusion and table 100 rules
+  are untouched. This build is diagnosis plus the redir log fix.
+
+On-device analysis (root.15 log, 16:39-16:41 +08):
+
+- The last successful proxy dial before the failures was an established
+  TCP connection from 192.168.5.2:49486 to 43.169.18.179:443; it aborted
+  with `software caused connection abort` at 16:41:15.713. Every connect
+  after that returned ENETUNREACH for 10+ seconds, and the log ends with
+  a timeout. That is the signature of the default network disappearing
+  (Wi-Fi drop / handover), not of the app-uid capture rule: if the core's
+  own dial had been captured, the SYN would enter the TUN and loop rather
+  than fail at connect. root.15 had no default-network logging, so the
+  handover is invisible in that log.
+- Root.17 adds exactly those two lines. A TUN-only repro (stay on TUN,
+  do not toggle Wi-Fi) will let us confirm or rule out the routing path.
+
+Delivered APK (2026-12-12 09:15 UTC, slim):
+
+- package `com.appshub.bettbox.root`, versionName `1.20.4-root.17`,
+  versionCode `2026120918`, minSdk 24, targetSdk 36, native-code
+  `arm64-v8a` only.
+- signature: same debug cert, SHA-256
+  `857b50567c1c95dfccb7f1c4468c2d930c769accc99eec03de90349f0b1278b9`.
+- full APK 55,129,760 bytes, sha256 `91b076b50728858de5790da8e7f7647661ad609183dcf8cfbafa507990c833be`.
+- slim APK 50,726,657 bytes, sha256 `acfb7a8d1bad3e047584ede57cdbb6b88cc3e75c3d855d872265a350fa8d147d`.
+- `zipalign -c -P 16 4` and `apksigner verify` pass.
+- core embeds `vcs.revision=6359880...` (patch 0018); helper contains
+  `routing state (app uid`; dex contains `Root TUN routing:` and
+  `Default network changed:`; libmeta contains the new redir warning.
+
+## root.18 — REDIRECT+TPROXY hybrid backend (2026-12-12 09:35 UTC)
+
+Patch 0019 (`root: add REDIRECT+TPROXY hybrid capture backend`):
+
+- New `hybrid` root mode (`rootModeType=hybrid`, UI label
+  `REDIRECT+TPROXY (ROOT)`). IPv4 TCP stays on the core's redir listener
+  (127.0.0.1:7894) so the original client tuple survives and
+  `RootUidResolver` can still attribute connections. UDP (including QUIC
+  on 443) and all IPv6 are marked in mangle (`0x4b42/0xffff`) and routed
+  through table 1088 to hev-socks5-tproxy (127.0.0.1:7895).
+- The hybrid helper omits REDIRECT's QUIC REJECT chain and IPv6 guard;
+  either would drop the UDP/IPv6 path before TPROXY sees it. DNS is still
+  DNAT'd by the REDIRECT chain; the TPROXY DNS chain is skipped so the
+  nat hook is not duplicated.
+- Hybrid owns `root-hybrid.pid`, `root-hybrid-child.pid` and
+  `root-hybrid.ready`; stopping it cannot hit the pure TPROXY files.
+- Startup diagnostics: `Root HYBRID REDIRECT counters`, `Root HYBRID
+  TPROXY counters`, `Root HYBRID policy` after 8 s.
+
+Patch 0020 (`root: attribute hybrid TCP connections to the originating app`):
+
+- `VpnPlugin.resolverProcess()` only treated `tun` and `redir` as
+  tuple-preserving. Hybrid TCP uses the same redir listener, so without
+  this check its connections fell back to `getConnectionOwnerUid()` and
+  lost the app mapping. Added `hybrid` to `rootCapture`.
+
+Known limits (by design):
+
+- IPv6 DNS is left direct (same as TPROXY); only IPv4 DNS is hijacked.
+- TPROXY's mark/table can collide with netd or other modules; a failed
+  start falls back to TUN2SOCKS via the existing startup fallback list.
+- UDP and IPv6 connections are relayed by hev, so they have no per-app
+  attribution; hybrid restores attribution only for IPv4 TCP.
+
+Delivered APK (2026-12-12 09:42 UTC, slim):
+
+- package `com.appshub.bettbox.root`, versionName `1.20.4-root.18`,
+  versionCode `2026120919`, minSdk 24, targetSdk 36, native-code
+  `arm64-v8a` only.
+- signature: same debug cert, SHA-256
+  `857b50567c1c95dfccb7f1c4468c2d930c769accc99eec03de90349f0b1278b9`.
+- full APK 55,132,052 bytes, sha256
+  `1b5d9aed842b2d1c1bc167779fac68c5fc304cabbcda2cd43c9391628223a372`.
+- slim APK 50,726,657 bytes, sha256
+  `78229c4893346b2b7a7f3dee0ddd3809d5137c7f17e6a66c88bb12c156beea1c`.
+- `zipalign -c -P 16 4` and `apksigner verify` pass; bridge confirmed
+  `tg outbox sent ... bytes=50726657`.
+- core embeds `vcs.revision=1283535...` (patch 0020); dex contains
+  `Root REDIRECT+TPROXY started`; libapp contains
+  `REDIRECT+TPROXY (ROOT)`; helper contains `ready (hybrid: tcp->redir`.
+
+## root.19 — BPF2SOCKS per-app TCP attribution (2026-12-12 10:18 UTC)
+
+Patch 0021 (`root: attribute BPF2SOCKS TCP connections to the originating app`):
+
+- bpf2socks relays every flow through the core's SOCKS5 port, so the core
+  only saw a loopback connection owned by the root helper and UID /
+  PROCESS-NAME rules matched the helper instead of the app.
+- The vendored bpf2socks binary carries a local GPL-3.0 patch
+  (`vendor/patches/bpf2socks-uid-auth.patch`) that adds an optional
+  `socksUidAuth` config key. When enabled, TCP and UDP-ASSOCIATE SOCKS5
+  handshakes authenticate with the username `uid:<numeric-uid>`; the hello
+  offers only username/password so the flow is deterministic.
+- `helper/root-tun.c` writes `"socksUidAuth": true` into `bpf2socks.json`.
+- Core: `inbound.WithInUser` turns a loopback `uid:<n>` username into
+  `metadata.Uid` (LAN clients cannot spoof it), so UID rules and
+  `SourceDetail` show the real app.
+- Core: `TunHandler.handleResolveProcessWithUid` forwards that UID as a hint;
+  `VpnPlugin.resolverProcess` uses the hint before falling back to
+  `getConnectionOwnerUid`, so PROCESS-NAME rules resolve the real package.
+- SOCKS5 auth: on loopback the listener also accepts `uid:<n>` even when the
+  user configured `authentication`, because the bridge cannot know those
+  credentials. Ordinary user/password auth still verifies first; LAN peers
+  never get this path.
+
+Known limits:
+
+- UDP datagrams still reach the core through the relay socket without a
+  per-datagram username, so BPF2SOCKS UDP attribution remains absent.
+- The `uid:` username is an attribution hint, not a security boundary for
+  local apps; only loopback and the root helper use it.
+
+Delivered APK (2026-12-12 10:18 UTC, slim):
+
+- full: `Bettbox-1.20.4-root.19-arm64-v8a.apk`, 55,135,832 bytes, sha256
+  `b04cad155a9042f73b1db5ea8e04b7c5cf78b9a6380c91385fedeb72967dab2d`.
+- slim (sent): `Bettbox-1.20.4-root.19-arm64-v8a-slim.apk`, 50,730,753 bytes,
+  sha256 `362403496c323319bdd9ed3b191b53004149794ef5f1287d6acdb7162150123a`;
+  v2+v3 signature, cert SHA-256 `857b5056…1278b9`,
+  `zipalign -c -P 16 4` passes, native-code only `arm64-v8a`.
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.19`,
+  versionCode `2026120920`.
+- `libbpf2socks.so` contains `socksUidAuth` and `uid:%u`; the helper binary
+  contains `"socksUidAuth": true`; core embeds `vcs.revision=22d269b...`
+  (patch 0021). Bot8 confirmed `tg outbox sent ... bytes=50730753`.
+
+## root.20 — BPF2SOCKS per-app UDP attribution (2026-12-12 10:38 UTC)
+
+Patch 0022 (`root: attribute BPF2SOCKS UDP datagrams to the originating app`):
+
+- root.19 authenticated the ASSOCIATE TCP connection as `uid:<n>`, but each
+  datagram arrived on the shared UDP relay listener without a username, so
+  UDP rules and the connections page still showed the root helper.
+- bpf2socks (`vendor/patches/bpf2socks-uid-auth.patch`) now binds the
+  per-session relay socket before sending ASSOCIATE and writes that
+  loopback port into the request instead of `0.0.0.0:0`. Retried
+  associations keep the socket, so the announced port stays valid.
+- Core: `listener/socks` registers the ASSOCIATE username for the announced
+  client address. The UDP listener looks up the datagram source and appends
+  `inbound.WithInUserFromSource`, so `metadata.Uid` (and PROCESS-NAME
+  resolution) works for relayed UDP too.
+- The shared UDP listener reports its wildcard bind address in `InIP`, so
+  UID trust is anchored to the datagram source (`SrcIP`) being loopback
+  instead. A non-loopback datagram keeps `InUser` but can never set `Uid`.
+- Wildcard addresses are only accepted from loopback, where the port alone
+  identifies the local bridge socket; exact addresses work for any SOCKS
+  client. Registrations are refcounted and tied to the control connection.
+- Tests: `go test ./listener/socks ./adapter/inbound` covers wildcard
+  loopback matching, non-loopback rejection, exact-address matching,
+  unregister cleanup, source-gated `uid:` parsing, and invalid usernames.
+
+Known limits:
+
+- The DNS hijack channels in bpf2socks use plain SOCKS5 (no `uid:` auth), so
+  their transactions remain unattributed; application UDP is covered.
+- Attribution is metadata, not access control; local apps could still spoof
+  a `uid:` username on loopback.
+
+Delivered APK (2026-12-12 10:38 UTC, slim):
+
+- full: `Bettbox-1.20.4-root.20-arm64-v8a.apk`, 55,138,028 bytes, sha256
+  `4d2d39f0f40e3f1a278296c11430ff218ec460c7d3e111b00fd0bc49a9898882`.
+- slim (sent): `Bettbox-1.20.4-root.20-arm64-v8a-slim.apk`, 50,734,849 bytes,
+  sha256 `7048226325ed6b04b2ecbb3447f700e3285f557669335d5cf0ae74b585fc05cf`; v2+v3 signature, cert SHA-256 `857b5056…1278b9`,
+  `zipalign -c -P 16 4` passes, native-code only `arm64-v8a`.
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.20`,
+  versionCode `2026120921`.
+- `libbpf2socks.so` sha256 `bde714eb84423078d1260ed8d7c74dd3f592f03e6e7e5f127072b2bc1cad6cba` contains `socksUidAuth` and `uid:%u`;
+  the helper binary contains `"socksUidAuth": true`; core embeds
+  `vcs.revision=0c7fe5c74d469497dcda49dafc8f2f2166a4d5fb` (patch 0022). Bot8 confirmed
+  `tg outbox sent ... bytes=50734849`.
+
+## root.21 — authenticated BPF2SOCKS UID claims (2026-12-12 11:05 UTC)
+
+Patch 0023 (`root: authenticate BPF2SOCKS UID claims with a per-run token`):
+
+- root.19/root.20 restored per-app attribution by trusting a `uid:<n>`
+  SOCKS5 username from any loopback client. That is metadata, but it was
+  spoofable by another local app; the same loopback exception also let a
+  `uid:` username bypass configured SOCKS authentication.
+- The root helper now generates a 128-bit random token at every bpf2socks
+  start, writes it to `<files>/root/socks-uid-token` (0644, app-private
+  directory) before starting the bridge, and passes it as `socksUidToken`
+  in `bpf2socks.json`.
+- bpf2socks validates the token (32 lowercase hex), sends
+  `uid:<n>:<token>` in SOCKS5 auth, and keeps the UDP relay-port
+  announcement from root.20. The UDP associate write buffer grew from 64
+  to 128 bytes so HELLO + AUTH + ASSOCIATE always fits.
+- Core reads the token file lazily (cache keyed by path/mtime/size),
+  compares in constant time, and rewrites the username to `uid:<n>` before
+  `WithInUser`/`WithInUserFromSource`, so the token never appears in the
+  connections UI or metadata. A malformed token file fails closed; a
+  missing file keeps the legacy `uid:<n>` form for older helper/core pairs.
+- `localUidAuthenticator` now accepts a loopback `uid:` username only with
+  the matching token when one is published, closing the password bypass.
+- Tests: `go test ./component/auth ./listener/socks ./adapter/inbound`
+  covers token parsing, valid/wrong/stale token rotation, malformed-file
+  fail-closed behaviour, the loopback authenticator, and the existing
+  wildcard UDP-associate cases.
+
+Known limits:
+
+- The DNS hijack channels in bpf2socks still use plain SOCKS5 (no `uid:`
+  auth), so those transactions remain unattributed.
+- If the token file is deleted while bpf2socks is running, the core falls
+  back to the legacy form; the helper recreates it on the next start.
+- Attribution is metadata, not access control; a process that can read
+  the app-private token (the app itself or root) can still assert a UID.
+
+Delivered APK (2026-12-12 11:09 UTC, slim):
+
+- full: `Bettbox-1.20.4-root.21-arm64-v8a.apk`, 55,140,468 bytes, sha256
+  `3d6368c196f0a4dbd754ea3a27465281e96be2cbe79c01f34660e1e56873e8e2`.
+- slim (sent): `Bettbox-1.20.4-root.21-arm64-v8a-slim.apk`, 50,734,849 bytes,
+  sha256 `8b0413761c41aaf17ce70fad9d94cd199c3c12cf96b7345f4144b84665e8ab01`; v2+v3 signature, cert SHA-256 `857b5056…1278b9`,
+  `zipalign -c -P 16 4` passes, native-code only `arm64-v8a`.
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.21`,
+  versionCode `2026120922`.
+- `libbpf2socks.so` sha256 `06473025ceb2044fab8062b369dde565e7e4776260e8486af6f579a3bb3b6e79`
+  contains `socksUidToken`, `uid:%u:%s`; the helper
+  (`libbettbox-root-tunfd.so` sha256
+  `65f9c7f3225a3a02185586438b5cfbd181ff34fc6cae99db9767d1c786f11e3a`)
+  contains `%s/socks-uid-token` and `"socksUidToken": "%s"`; core embeds
+  `vcs.revision=cc24462429968ed4c46402bc3c8f68cde4be9797` (patch 0023).
+- `go test ./component/auth ./listener/socks ./adapter/inbound` passes in the
+  built tree. Bot8 confirmed
+  `tg outbox sent ... bytes=50734849` at 11:09:47 UTC.
+
+## root.22 — TPROXY/hybrid per-app UID attribution (2026-12-12)
+
+Patches (both vendored, MIT; reverse-apply checked against the rebuilt
+tree):
+
+- `vendor/patches/hev-tproxy-uid-auth.patch` (426 lines) — parent tree:
+  adds `src/hev-uid.c`/`hev-uid.h`, the `uid-token-file` config option,
+  per-session `uid:<n>:<token>` SOCKS5 auth in the TCP and UDP sessions.
+  The token is loaded from the helper-published file at config parse time;
+  malformed/missing token disables attribution without blocking the proxy.
+- `vendor/patches/hev-tproxy-uid-auth-core.patch` (116 lines) — `src/core`
+  submodule (`d9c3901151692cd890f4a441f84d7c9cdb84540a`): bind the UDP relay
+  socket before sending ASSOCIATE and expose its loopback address as the
+  client upstream address, so datagrams can be attributed to the app.
+
+Behaviour:
+
+- hev resolves the original socket owner with `NETLINK_SOCK_DIAG`
+  (`SOCK_DIAG_BY_FAMILY`, TCP/UDP, IPv4/IPv6, IPv4-mapped IPv6). The lookup
+  is best-effort: an unresolved UID leaves that session unattributed.
+- TCP sessions use the accepted socket peer address; UDP sessions use the
+  first datagram's source address as the association key.
+- The helper generates a fresh 128-bit token at every TPROXY/hybrid start,
+  writes `<files>/root/socks-uid-token`, and passes `uid-token-file` in
+  `hev-tproxy.yml`. This reuses the root.21 core token validation
+  (`uid:<n>:<token>`), so another local app cannot spoof a UID without
+  reading the app-private file.
+- The core strips the token and records only `uid:<n>` in connection
+  metadata, so the token never appears in the UI.
+
+Known limits:
+
+- Attribution is metadata, not access control: the app itself or root can
+  read the token and assert a UID.
+- UID lookup failure or a missing/unreadable token leaves the connection
+  usable but unattributed.
+- TUN2SOCKS remains unattributed (the core only sees hev's loopback socket).
+
+Rebuild note: the original root.22 workspace and `dist/` lived under
+`/home/runner/work/targets/BettboxRoot`, which was wiped when the CI runner
+reset between turns. The hev tree and durable repo were reconstructed by
+replaying the session's write/edit operations at commit
+`6533b3dc216c0e751e7bad336834bb93de04a182`; the generated patch line counts
+(426/116) match the original build exactly, and the host UID/token tests
+pass. The vendored hev binary was rebuilt with NDK r29
+(`29.0.14206865`); its hash differs from the pre-reset build
+(`b12ee09d…`), so the shipped hash below is authoritative.
+
+Reproducible rebuild: `scripts/build-hev-tproxy.sh` clones heiher's repo at
+`6533b3dc…` (core `d9c39011…`), applies both patches, and builds
+`arm64-v8a`/`android-26` with NDK r29 (`29.0.14206865`). A fresh clone is
+byte-identical to the vendored binary except for the 20-byte GNU build-id
+note; the normalized sha256
+`805152324b05b4809cdb5f45c48ed3d0bbb61ad4f9ede69462dbcd0b5832f3e6`
+is checked by default, and `--install` replaces the vendored file.
+
+Host tests: `scripts/test-hev-tproxy.sh` prepares the patched tree with
+`scripts/build-hev-tproxy.sh --prepare` (no NDK needed) and runs
+`vendor/tests/hev-uid-test.c`, which covers token trimming/rejection and
+TCP/UDP IPv4/IPv6 UID lookups against sockets owned by the current user.
+It runs in a few seconds, works with gcc or clang (`CC=clang`), and
+recreates `work/hev-tproxy` if absent; all cases pass on the CI runner.
+
+Delivered APK (2026-12-12, slim):
+
+- full: `Bettbox-1.20.4-root.22-arm64-v8a.apk`, 55,145,080 bytes, sha256
+  `97042d7f501f8721f53425c73de2793804658454fd06b2eca01fd4ab0ab12c69`.
+- slim (sent): `Bettbox-1.20.4-root.22-arm64-v8a-slim.apk`, 50,743,041 bytes,
+  sha256 `1c4bf07576f6f939673de48ddc55c75fab02195ccc5e160269a0d3fbed61b726`;
+  v2+v3 signature, cert SHA-256 `857b5056…1278b9`,
+  `zipalign -c -P 16 4` passes, native-code only `arm64-v8a`.
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.22`,
+  versionCode `2026120923`.
+- `libhev-socks5-tproxy-cli.so` sha256
+  `09643163c0acd478ee80983070e98aff218fe462f039c4e0d982e58fddcca91b`
+  (208,408 bytes, NDK r29) contains `uid-token-file` and `uid:%d:%s`; the
+  helper (`libbettbox-root-tunfd.so` sha256
+  `8d6bae4ad85e981031e027c147f0134a6bd1cffb32fb5ddc17732a40f473e35b`)
+  contains `%s/socks-uid-token` and `uid-token-file: '%s/socks-uid-token'`;
+  core embeds `vcs.revision=94d09224780e2ee2c2f4780887453a2b111f26da`.
+- Host UID/token tests pass; hev patches reverse-apply cleanly against the
+  rebuilt tree. Bot8 confirmed
+  `tg outbox sent ... bytes=50743041` at 12:30:06 UTC.
+
+## root.23 — UDP wildcard / IPv4-mapped UID attribution fix (2026-12-12)
+
+Problem: root.22's `hev_uid_lookup` compared the netlink socket address
+exactly against the datagram source, which missed two common cases:
+
+- An app that binds UDP to the wildcard address (`0.0.0.0`/`::`) keeps the
+  wildcard in netlink while the outgoing datagram carries the concrete local
+  address. Every such UDP/QUIC association stayed unattributed.
+- A dual-stack `AF_INET6` socket talking to an IPv4 destination appears as
+  `::ffff:a.b.c.d`. The old lookup only queried one family, so the owner was
+  missed when the socket lived in the other one.
+
+Changes:
+
+- `vendor/patches/hev-tproxy-uid-auth.patch` (455 lines, parent tree):
+  `hev_uid_lookup_netlink()` remembers the first unconnected UDP wildcard
+  socket on the same port (`idiag_dport == 0`, all-zero source) and only
+  falls back to it when no exact address match exists; TCP is unchanged.
+  `hev_uid_lookup()` resolves an IPv4-mapped source as IPv4 first and then
+  retries as `AF_INET6`, covering single-stack IPv4 and dual-stack owners.
+- `vendor/tests/hev-uid-test.c` adds wildcard-bound UDP IPv4/IPv6 and
+  IPv4-mapped wildcard cases. `scripts/test-hev-tproxy.sh` runs them from
+  the repo (also under clang/ASan/UBSan, clean).
+- The vendored `libhev-socks5-tproxy-cli.so` was rebuilt with NDK r29
+  (`29.0.14206865`); its normalized sha256 is
+  `d92fe0e2a09fcb1a4d48d2563c0b368b0d93ded23194fea269d94d545eea4ddb`
+  (208,712 bytes, checked by `scripts/build-hev-tproxy.sh` by default).
+
+Delivered APK (2026-12-12, slim):
+
+- full: `Bettbox-1.20.4-root.23-arm64-v8a.apk`, 55,145,324 bytes, sha256
+  `b3a46d05bfeefd7896f74ac0206eb509bf40c3329798947bba5e112229dc23d2`.
+- slim (sent): `Bettbox-1.20.4-root.23-arm64-v8a-slim.apk`, 50,743,041 bytes,
+  sha256 `9b0e5ab027196a4451edbb2677417e13cac124e6a24108a6d3087bc62fe0a78c`;
+  v2+v3 signature, cert SHA-256 `857b5056…1278b9`,
+  `zipalign -c -P 16 4` passes, native-code only `arm64-v8a`.
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.23`,
+  versionCode `2026120924`.
+- `libhev-socks5-tproxy-cli.so` sha256
+  `7b4348dcffe465b6040b945263c238a5d3f5b83b36deebcdd8385f0930104256`
+  (208,712 bytes, NDK r29) contains `uid-token-file` and `uid:%d:%s`; the
+  helper (`libbettbox-root-tunfd.so` sha256
+  `8d6bae4ad85e981031e027c147f0134a6bd1cffb32fb5ddc17732a40f473e35b`)
+  is unchanged; `libmeta.so` embeds `vcs.revision=97b99be3…` from the
+  locally re-applied patch stack (`git am`'s committer time makes this hash
+  vary between rebuilds, so it is not a reproducible-build anchor).
+- Host UID/token tests pass with gcc and with clang under ASan/UBSan; both
+  hev patches reverse-apply cleanly against the rebuilt tree.
+  `.github/workflows/build.yml` now runs `scripts/test-hev-tproxy.sh`
+  before every APK build. Bot8's archived log confirms
+  `tg outbox sent (name=Bettbox-1.20.4-root.23-arm64-v8a-slim.apk,
+  bytes=50743041)` at 13:07:04 UTC.
+
+## root.24 — TUN2SOCKS 按应用归属（2026-12-13）
+
+问题：TUN2SOCKS 把所有流量都经核心的 mixed SOCKS5 监听转发，核心看到的是
+root helper 的本地 socket，UID / PROCESS-NAME 规则匹配到 helper，连接列表
+也没有归属。root.24 之前它是唯一还没有按应用归属的后端。
+
+改动：
+
+- `vendor/arm64-v8a/libhev-socks5-tunnel-cli.so` 改为从上游
+  hev-socks5-tunnel 2.21.0（`74a76b9e…`，MIT）用 NDK r30 源码重建，替换
+  原先从 AsteriskMETA APK 提取的 GPL 二进制；新增
+  `vendor/patches/hev-socks5-tunnel-uid-auth.patch`（758 行）：
+  - 解析 `socks5.uid-token-file`，只接受 32 位小写十六进制令牌；文件缺失、
+    格式错误或不可读时关闭归属而不是中止代理。
+  - TCP/UDP 会话构造时用 `NETLINK_SOCK_DIAG` 按原 App 的源地址/端口查询
+    UID；IPv4 源再按 `::ffff:` 双栈形式重试，通配地址绑定的 UDP 作为兜底。
+  - `hev_uid_auth_format()` 生成 `uid:<n>:<token>` 用户名和令牌密码，经
+    session `get_auth` 钩子覆盖配置的 SOCKS 认证。
+  - `scripts/build-hev-tunnel.sh` 固定上游/子模块提交并校验归一化哈希；
+    `scripts/test-hev-tunnel.sh` 运行 UID/令牌主机回归。
+- `patches/0024-root-t2s-uid-attribution.patch`（123 行，4 个文件）：
+  `tun2socks.sh` 每次启动生成 128 位随机令牌，写入 App 私有
+  `$BB_WORK/socks-uid-token`，并把 `socks5.uid-token-file` 指向它；
+  `RootPlugin.kt` / `RootUidResolver.kt` / `VpnPlugin.kt` 的注释同步更新。
+  核心侧 root.21-root.23 已经校验 loopback 上带令牌的 `uid:` 声明，
+  root.24 不需要再改 Go。
+- 令牌文件与 hev 配置键已对照 2.21.0 的 `hev-config.c` 逐项核对
+  （`tunnel.icmp`、`socks5.udp`、`uid-token-file`、`misc.log-*`）。
+
+验证：
+
+- `scripts/test-hev-tunnel.sh`：30 项全过（令牌解析、TCP/UDP 与
+  IPv4/IPv6/IPv4-mapped/通配 UDP 的 UID 查询、`uid:<n>:<token>` 用户名与
+  密码生成/拒绝）。
+- 核心 `go test ./component/auth ./listener/socks` 通过。
+- vendored 二进制 259,016 字节，sha256
+  `09376ab2e308f38c09947c42e056340f627a109c9b2cc72fbf6a8a0f0de457d9`；
+  去掉 GNU build-id 后
+  `caec8c60143bd9947549a26c14a4fb472aa34c4f571b2757c44b8f46d6a5df7f`，
+  与 `scripts/build-hev-tunnel.sh` 的期望值一致。
+- 构建环境与 root.23 相同：Flutter 3.47.9 / Dart 3.13.7、JDK 21、
+  Android SDK 36、NDK 28.2.13676358、debug keystore。`code_forge` 的
+  Rust 构建在首次运行出现过一次无错误正文的退出，重跑后正常；最终
+  Gradle `assembleRelease` 用时 623 s。
+
+交付 APK（2026-12-13，slim）：
+
+- full: `Bettbox-1.20.4-root.24-arm64-v8a.apk`, 55,144,676 字节, sha256
+  `0a8d72204b146538087c02ccaeaddb3a316117b7215074582ad73fcc98dfc71a`。
+- slim（已发送）: `Bettbox-1.20.4-root.24-arm64-v8a-slim.apk`,
+  50,738,945 字节, sha256
+  `7990f035c59d13e80dd6de9390527094008c523ef14a5d55142626ff0b8246dd`;
+  v2+v3 签名, cert SHA-256 `857b5056…1278b9`,
+  `zipalign -c -P 16 4` 通过, native-code 仅 `arm64-v8a`。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.24`,
+  versionCode `2026120925`。
+- APK 内 `lib/arm64-v8a/libhev-socks5-tunnel-cli.so` sha256
+  `09376ab2…57d9`（259,016 字节）；`libbettbox-root-tunfd.so` 与
+  root.22/root.23 相同（55,424 字节，sha256
+  `8d6bae4ad85e981031e027c147f0134a6bd1cffb32fb5ddc17732a40f473e35b`；
+  本次用 NDK 28.2 重新编译的 helper 经 Gradle strip 后仍得到相同字节）；
+  `assets/root/tun2socks.sh` 含 `socks-uid-token` 与 `uid-token-file` 两处。
+- bot5 日志确认
+  `tg outbox sent (name=Bettbox-1.20.4-root.24-arm64-v8a-slim.apk,
+  bytes=50738945)` 于 2026-12-13 03:14:21 UTC。
+
+## root.25 — TUN2SOCKS IPv6 DNS 劫持（2026-12-13）
+
+问题：TUN2SOCKS 只在 nat OUTPUT 劫持 IPv4 :53。IPv6-only 网络下发 IPv6
+DNS 服务器时，查询按普通 UDP 走 hev，不经过核心 DNS，fake-IP 失效；
+TUN (ROOT) 已经同时劫持 IPv4/IPv6。
+
+改动：
+
+- 核心新增 `dns/relay_v6.go`：仅在 Android 上，当主 DNS 监听是 IPv4 回环
+  或通配地址时，在 `[::1]:<同一端口>` 启动 UDP+TCP 中继，转发到主监听的
+  `127.0.0.1:<端口>`。主监听继续绑定 IPv4 回环，不为了 IPv6 暴露到
+  `0.0.0.0`；目标不是回环/通配地址时拒绝启动中继。
+- `dns/server.go` 在每次 `ReCreateServer` 前停掉旧中继，主监听重建后重新
+  启动；`core/lib_android.go` 的 `handleGetDnsListen()` 把中继地址作为
+  第二个逗号分隔项返回（`127.0.0.1:15353,[::1]:15353`）。
+- `patches/0025-root-t2s-ipv6-dns.patch`（703 行，6 个文件，+455/-44）：
+  - `tun2socks.sh` 拆出 IPv4/IPv6 两套 nat 链（`BETTBOX_T2S_DNS6`），
+    IPv6 链按 owner（自身/root）、`::1`、目的 :53 UDP/TCP DNAT 到
+    `[::1]:<端口>`；`down` 同时清理两条链。新增第 11 个参数
+    `dns6Listen`。
+  - `RootPlugin.kt` 的 `waitForDnsListen()` 解析逗号分隔的 v4/v6 地址，
+    TUN2SOCKS 启动时传第 11 个参数；REDIRECT/TPROXY 等只取 `.v4`。
+  - 新增 `scripts/test-tun2socks-dns.sh`：用桩 `iptables`/`ip6tables` 直接
+    执行脚本函数，覆盖 v4+v6、仅 v4、非回环 v6、v4 监听本身是 v6、down
+    清理两条链五个场景；CI 在 Build 之后运行。
+
+验证：
+
+- `go test ./dns -run 'TestLoopbackRelay'`：地址推导
+  （`TestLoopbackRelayTargets`）与 UDP/TCP 实际转发
+  （`TestLoopbackRelayUDPAndTCP`）通过；`go test ./component/auth
+  ./listener/socks` 通过。
+- `scripts/test-tun2socks-dns.sh` 五个场景全过；`sh -n tun2socks.sh` 通过。
+- APK 内 `assets/root/tun2socks.sh` 含 `DNS_CHAIN6`/`BB_DNS6`；
+  `libmeta.so` 含 `DNS server(IPv6 loopback relay)` 与
+  `github.com/metacubex/mihomo/dns.RelayListen`。
+- 构建环境同 root.24；本次 Gradle `assembleRelease` 152.8 s（复用缓存）。
+
+交付 APK（2026-12-13，slim）：
+
+- full: `Bettbox-1.20.4-root.25-arm64-v8a.apk`, 55,153,552 字节, sha256
+  `e38186509874e9206fc7223fd728854ef76351d3d08b24ae49c81e5a982e82d9`。
+- slim（已发送）: `Bettbox-1.20.4-root.25-arm64-v8a-slim.apk`,
+  50,751,233 字节, sha256
+  `aa5e51855c729537cbb68ac6781664a85ff25befa20a71ba3fd99defbd48956e`;
+  v2+v3 签名, cert SHA-256 `857b5056…1278b9`,
+  `zipalign -c -P 16 4` 通过, native-code 仅 `arm64-v8a`。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.25`,
+  versionCode `2026120926`。
+- APK 内 `lib/arm64-v8a/libmeta.so` 47,027,144 字节, sha256
+  `f199e197e2091aea8edec28a7587a0f4afe6ee4d76886be52157af070442a19f`；
+  `libbettbox-root-tunfd.so`、`libhev-socks5-tunnel-cli.so`、
+  `libhev-socks5-tproxy-cli.so`、`libbpf2socks.so` 与 root.24 相同
+  （tunnel `09376ab2…57d9`，helper `8d6bae4a…e35b`）。
+- bot5 日志确认
+  `tg outbox sent (name=Bettbox-1.20.4-root.25-arm64-v8a-slim.apk,
+  bytes=50751233)` 于 2026-12-13 03:47:42 UTC。
+
+## root.26 — TPROXY/hybrid IPv6 DNS 劫持（2026-12-13）
+
+问题：TPROXY 和 hybrid 的 IPv6 mangle 链把 :53 RETURN 掉，DNS 不进透明
+代理，但也没有 DNAT，IPv6-only 网络下仍直连真实 DNS，fake-IP 失效。纯
+REDIRECT 的 IPv6 由 REJECT 保护、强制回落 IPv4，不受影响。
+
+改动：
+
+- `helper/root-tun.c`：
+  - `tproxy` / `hybrid` 命令新增可选 `[dns6]` 参数（helper 由本仓库源码
+    编译，不进补丁栈）。
+  - 新增 `install_backend_dns()`：TPROXY 安装 IPv4 nat 链，hybrid 的 IPv4
+    仍由 REDIRECT 链负责；两者都安装 IPv6 nat 链，把 :53 DNAT 到核心的
+    `[::1]:<端口>` 中继。
+  - `install_dns_chain(6,...)` 在 DNAT 前加 `-d ::1/128 -j RETURN`，避免
+    把已发往中继本身的查询再 DNAT 一次；IPv4 链不变。
+  - 清理路径补 `ip6tables nat BETTBOX_TUN` 和 TUN2SOCKS 遗留的
+    `BETTBOX_T2S_DNS6`，helper 被杀后不会留下残留链。
+- `patches/0026-root-tproxy-ipv6-dns.patch`（74 行，1 个文件，+18/-2）：
+  `RootPlugin.kt` 的 TPROXY/hybrid 启动改用 `waitForDnsListen()` 的 v4/v6
+  两项，把 `[::1]:<端口>` 作为 helper 最后一个参数传入，并在日志里分别
+  打印 IPv4 监听与 IPv6 中继。
+- 新增 `helper/tests/dns6-rules-test.c` + `scripts/test-root-dns6.sh`：
+  host 端包含 helper 源码，用桩 iptables/ip6tables 执行真实的
+  `install_backend_dns()`，覆盖 TPROXY（v4+v6）、hybrid（仅 v6）和
+  无中继地址（不装 v6 链）三组场景；CI 在构建前运行。
+
+验证：
+
+- `scripts/test-root-dns6.sh` 全部通过（含 ::1 guard 顺序、owner 豁免、
+  udp/tcp DNAT 目标）。
+- `scripts/test-tun2socks-dns.sh` 五个场景仍全过（root.25 回归）。
+- helper 用 NDK 28.2 交叉编译通过；host cc 编译通过。
+- APK 内 helper 55,824 字节，sha256
+  `199d2f95c9929c08c22db7befade44f7df5696ea347a76046b8224140b251733`
+  （源码编译后 55,832 字节，Gradle strip 后 55,824）；含 `::1/128` 与
+  `BETTBOX_T2S_DNS6`。`libmeta.so` 47,027,144 字节，sha256
+  `59b4785196450711e340accdb3d85b2ac16b3f8cc80a357b96aec040593d0c2a`
+  （Go 嵌入 VCS revision，和 root.25 不同属正常）。
+
+交付 APK（2026-12-13，slim）：
+
+- full: `Bettbox-1.20.4-root.26-arm64-v8a.apk`, 55,154,040 字节, sha256
+  `ea8b3830cd91df1f244c69b6354bafe018f79977a39b7d4056b07956b9196559`。
+- slim（已发送）: `Bettbox-1.20.4-root.26-arm64-v8a-slim.apk`,
+  50,751,233 字节, sha256
+  `74ea01df39400eb9f10ee5004f2e2ad49a14f66ebe976b054e45c873fc7fe5fe`;
+  v2+v3 签名, cert SHA-256 `857b5056…1278b9`,
+  `zipalign -c -P 16 4` 通过, native-code 仅 `arm64-v8a`。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.26`,
+  versionCode `2026120927`。
+- bot5 日志确认
+  `tg outbox sent (name=Bettbox-1.20.4-root.26-arm64-v8a-slim.apk,
+  bytes=50751233)` 于 2026-12-13 03:59:03 UTC。
+
+## root.27 — 进程查找补漏（2026-12-13）
+
+现象：部分连接有流量，但连接列表的进程名/图标为空，TUN(ROOT) 下尤其
+明显（REDIRECT、hybrid 的 IPv4 TCP 共用同一条查找路径）。
+
+根因：
+
+- `/proc/net` 的 TIME_WAIT 等死行 `inode=0`、`uid=0`，且 local IP:port
+  与活跃 socket 相同。旧实现只按 local IP:port 建 map，死行可覆盖活
+  socket，把 UID 变成 0，最终包名为空。
+- 未 connect 的 UDP socket（QUIC 常见）在 `/proc/net/udp` 中 local 地址
+  是 `0.0.0.0`/`::`，旧代码用数据包源地址精确匹配，永远 miss。
+- `su` shell 启动与第一批连接存在竞态：read loop 未就绪时 400 ms 超时，
+  该连接会永久无归属；失败的包名查询还会被缓存。
+- 只按源地址匹配时，端口复用/目标不同会取错或取不到。
+
+改动：
+
+- 新增 `RootUidProc.kt`（无 Android 依赖的纯解析器）：解析
+  local/remote/inode/uid；跳过 `inode 0`；同 key 优先非 0 UID；完整
+  四元组优先、源二元组兜底；UDP 且 local 为通配地址时按本地端口兜底。
+- `RootUidResolver`：查找传入 target；shell 增加 `@@r` readiness 握手；
+  只有成功的包名才进缓存；miss 最多打印 20 条含 source/target 的
+  warning，便于后续定位。
+- `VpnPlugin`：`resolverProcess()` 把 target 一起传入；UID 0 显示为
+  `root`，失败结果不再污染 UID→包名缓存。
+- 新增 `scripts/test-root-uid.sh` + `scripts/tests/RootUidProcTest.kt`：
+  用 kotlinc 编译真实解析器做主机回归，覆盖四元组、源兜底、TIME_WAIT、
+  UDP v4/v6 通配、IPv4-mapped、UDP-only 兜底和重复 UID；CI 在 Build
+  之后运行。
+
+验证：
+
+- parser 回归 14 项全部通过；root.26 的 `test-root-dns6.sh`、
+  `test-tun2socks-dns.sh`、hev TPROXY/TUNNEL UID 测试仍全过。
+- APK 内 dex 含 `no uid for` 与新解析类；helper 与 root.26 相同（本版只
+  改 Kotlin 查找层）。
+
+交付 APK（2026-12-13，slim）：
+
+- full: `Bettbox-1.20.4-root.27-arm64-v8a.apk`, 55,155,144 字节, sha256
+  `919832f29d5b3e69f1f0d1882958e819c505acb86e0e276ff423fb3bda028646`。
+- slim（已发送）: `Bettbox-1.20.4-root.27-arm64-v8a-slim.apk`,
+  50,751,233 字节, sha256
+  `4e805e0cc27f836e2f857630de73c914206632d4ab0b4306a4e35bec94d2a6be`；
+  v2+v3 签名, cert SHA-256 `857b5056…1278b9`，
+  `zipalign -c -P 16 4` 通过，native-code 仅 `arm64-v8a`。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.27`,
+  versionCode `2026120928`。
+- `patches/0027-root-uid-lookup-gaps.patch`（525 行，3 个文件，+257/-78）：
+  新增 `RootUidProc.kt`，修改 `RootUidResolver.kt` 与 `VpnPlugin.kt`。
+  构建后工作树的补丁内容与本文件一致（`From` 哈希因 `git am` 重新提交
+  而不同）。
+- APK 内 helper 仍为 55,824 字节，sha256
+  `199d2f95c9929c08c22db7befade44f7df5696ea347a76046b8224140b251733`
+  （与 root.26 相同；本版只改 Kotlin 查找层）。`classes.dex` 含
+  `no uid for`，确认新解析器已进包。
+- bot5 日志确认
+  `tg outbox sent (name=Bettbox-1.20.4-root.27-arm64-v8a-slim.apk,
+  bytes=50751233)` 于 2026-12-13 04:16:47 UTC。
+
+## root.28 — ROOT 按应用分流（2026-12-13）
+
+问题：ROOT 模式完全忽略设置页的「访问控制」，六个后端一律捕获全部本机
+流量（只绕过自身/root/私网/组播）。选白名单或黑名单都不生效。
+
+实现：
+
+- 新增 `RootAccessRanges.kt`：纯 UID 区间算法（排序、合并、补集、
+  all/allow/deny），无 Android 依赖，可在主机用 kotlinc 回归。
+- 新增 `RootAccess.kt`：读取 `AccessControl`，把包名解析成 UID，过滤
+  App 自身 UID，写 `filesDir/root/access-mode`、`access-uids`、
+  `access-ranges`。先写列表与区间、最后写 mode：进程半途被杀时缺 mode
+  会回落到历史的「除自身全捕获」，而不是把缺失区间当成空白名单。
+- `RootPlugin.startLocked` 在 `stopInternal` 之后写访问控制文件，再分发给
+  各后端，因此热切后端也会带上当前选择。
+- `tun2socks.sh`：新增 `prepare_access_ranges`（只有文件真的缺失才回退
+  默认两段；空文件表示「不捕获任何 UID」）、pref 8900 起每条区间一条
+  `ip rule ... uidrange ... lookup`、DNS nat 链按 `-m owner --uid-owner`
+  区间 DNAT；清理按 `access-prefs` 计数逐条删 pref，并清掉默认区间文件。
+- `helper/root-tun.c`：启动时加载 access 配置；TUN 在
+  `cleanup_rules(CLEAN_ALL)` 之后加载并安装 per-range 规则，
+  REDIRECT/TPROXY/BPF 在各自 install 内加载；`load_access_config` 先
+  `cleanup_access_prefs()`，避免切换后端后残留上一后端的 TUN 规则。
+  - TUN：IPv4/IPv6 每个区间一条 `ip rule uidrange`，DNS nat 链也只对
+    区间内 UID 做 DNAT；
+  - REDIRECT/hybrid：TCP REDIRECT、DNS DNAT、QUIC REJECT、IPv6 guard
+    全部带 owner 区间；
+  - TPROXY/hybrid：mangle 链每个区间单独 MARK，未选中 App 不进 TPROXY
+    路由；
+  - BPF2SOCKS：写原生 `policy.mode`（0 黑名单 / 1 白名单 / 2 全局）、
+    `policy.uids` 与 `policy.bypassUids`（始终含 App 自身 UID，列表最多
+    8191 个 UID，另留一个绕过名额）。
+- 语义：`all` = 除自身外全部；`allow` = 仅列表；`deny` = 列表之外；
+  空白名单 = 不捕获任何 App。修改列表后在下次连接（或切换一次后端）时
+  生效，不做运行中热更新。
+
+测试：
+
+- 新增 `helper/tests/access-rules-test.c` + `scripts/test-root-access.sh`：
+  Kotlin 区间算法 + C 侧真实 loader/规则生成，覆盖 allow（多段、跳过
+  自身 UID）、deny（补集）、空 allow（零规则）、BPF JSON mode/uids/
+  bypassUids，以及清理计数。
+- `helper/tests/dns6-rules-test.c` 与 `scripts/test-root-dns6.sh` 改为写入
+  access ranges 并断言 per-range DNS 规则；`scripts/test-tun2socks-dns.sh`
+  重写为 per-range/空白名单场景（默认区间、白名单、空白名单、仅 v4、
+  v6 非回环、v4 监听为 v6、down 清理）。
+- 测试中发现并修复 T2S 真实 bug：`prepare_access_ranges` 把空的
+  `ACCESS_RANGES` 变量当成文件缺失，永远回退默认两段，白/黑名单被忽略；
+  现在只在文件确实不存在时回退。
+- 主机回归全部通过：`test-root-access`、`test-tun2socks-dns`、
+  `test-root-dns6`、`test-root-uid`（14 项）、`sh -n tun2socks.sh`、
+  host `cc -Wall -Wextra` 编译 helper（仅既有 format-truncation 警告）。
+- CI：`build.yml` 在 TUN2SOCKS 回归后新增
+  `Root access-control regression`。
+
+交付 APK（2026-12-13，slim）：
+
+- full: `Bettbox-1.20.4-root.28-arm64-v8a.apk`, 55,161,176 字节, sha256
+  `5f35aa638a19ed4fb5d56ca5586e6b467ed5fdc844419c70ab48bcaa75afd8a4`。
+- slim（已发送）: `Bettbox-1.20.4-root.28-arm64-v8a-slim.apk`,
+  50,755,329 字节, sha256
+  `3add307874941806876b47672beb1c477a6f35df954971aacd77254bdb7acb1d`；
+  v2+v3 签名, cert SHA-256 `857b5056…1278b9`，
+  `zipalign -c -P 16 4` 通过，native-code 仅 `arm64-v8a`。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.28`,
+  versionCode `2026120929`。
+- `patches/0028-root-access-control.patch`（502 行，4 个文件，+359/-29）：
+  新增 `RootAccess.kt`、`RootAccessRanges.kt`，修改 `RootPlugin.kt` 与
+  `tun2socks.sh`。构建后工作树内容与本文件一致。
+- APK 内 helper 为 60,576 字节，sha256
+  `3518e37dff9decce46fa5e86d2f3a68eba6552dce73eb7da6a54bac8be810269`，
+  `strings` 含 `access-mode/access-uids/access-ranges/access-prefs`；
+  `classes.dex` 含 `root access control` 与 `access-ranges`，确认新代码
+  已进包。
+- bot5 日志确认
+  `tg outbox sent (name=Bettbox-1.20.4-root.28-arm64-v8a-slim.apk,
+  bytes=50755329)` 于 2026-12-13 04:48:15 UTC。
+
+

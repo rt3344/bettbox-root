@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Build the Bettbox ROOT (TUN(ROOT) + TUN2SOCKS + REDIRECT + TPROXY +
+# REDIRECT+TPROXY hybrid + BPF2SOCKS) arm64 APK from an upstream release tag.
+#
+# This repository never forks Bettbox. It checks out the requested upstream
+# tag into WORK/, applies patches/, builds the root TUN fd helper with the
+# NDK, drops in the vendored hev helper and builds. Nothing is written back
+# to the upstream checkout.
+#
+# Environment:
+#   TAG                  upstream tag, e.g. v1.20.4 (default: latest release)
+#   WORK                 scratch directory (default: <repo>/work)
+#   DIST                 output directory (default: <repo>/dist)
+#   FLUTTER              flutter executable (default: flutter on PATH)
+#   DART                 dart executable (default: dart on PATH)
+#   JAVA_HOME            required
+#   ANDROID_NDK          required, e.g. .../ndk/28.2.13676358
+#   CORE_VERSION         version stamped into libmeta (default: TAG minus v)
+#   ROOT_REV             root line revision (default: 1); the APK is named
+#                        <upstream>-root.<ROOT_REV> and versionCode is
+#                        upstream versionCode + ROOT_REV
+#   ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD /
+#   ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD
+#                        optional release signing; falls back to debug key
+#
+# Examples:
+#   TAG=v1.20.4 scripts/build.sh
+#   scripts/build.sh                 # latest upstream release
+set -euo pipefail
+
+REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+WORK=${WORK:-$REPO_DIR/work}
+DIST=${DIST:-$REPO_DIR/dist}
+FLUTTER=${FLUTTER:-flutter}
+DART=${DART:-dart}
+UPSTREAM_URL=${UPSTREAM_URL:-https://github.com/appshubcc/Bettbox.git}
+: "${JAVA_HOME:?JAVA_HOME is required}"
+: "${ANDROID_NDK:?ANDROID_NDK is required}"
+export JAVA_HOME ANDROID_NDK
+
+resolve_tag() {
+  if [ -n "${TAG:-}" ] && [ "$TAG" != "latest" ]; then
+    printf '%s' "$TAG"
+    return
+  fi
+  local tag
+  tag=$(gh api repos/appshubcc/Bettbox/releases/latest --jq .tag_name 2>/dev/null || true)
+  if [ -z "$tag" ]; then
+    tag=$(curl -fsSL --max-time 20 https://api.github.com/repos/appshubcc/Bettbox/releases/latest \
+      | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
+  fi
+  [ -n "$tag" ] || { echo "cannot resolve latest upstream tag" >&2; exit 1; }
+  printf '%s' "$tag"
+}
+
+TAG=$(resolve_tag)
+SRC=$WORK/Bettbox-$TAG
+mkdir -p "$WORK" "$DIST"
+
+if [ ! -d "$SRC/.git" ]; then
+  rm -rf "$SRC"
+  git clone --branch "$TAG" --depth 50 "$UPSTREAM_URL" "$SRC"
+fi
+
+cd "$SRC"
+# The marker records the hash of the patch stack that is applied. A reused
+# WORK tree can be on an older root revision; applying only "when the marker
+# is missing" silently builds the old code under a new ROOT_REV. Compare the
+# hash and reset to the upstream tag whenever patches/ changed.
+PATCH_HASH=$(cat "$REPO_DIR"/patches/*.patch | sha256sum | cut -d' ' -f1)
+PATCH_MARKER=.git/bettbox-root-applied
+if [ -f "$PATCH_MARKER" ] && [ "$(cat "$PATCH_MARKER")" = "$PATCH_HASH" ]; then
+  echo "patches already applied in $SRC"
+else
+  if [ -d .git/rebase-apply ]; then
+    git am --abort || true
+  fi
+  git reset --hard "$TAG"
+  git am --3way "$REPO_DIR"/patches/*.patch || {
+    echo "patch application failed; resolve in $SRC then re-run" >&2
+    exit 1
+  }
+  printf '%s\n' "$PATCH_HASH" > "$PATCH_MARKER"
+fi
+
+VENDOR_DIR=$REPO_DIR/vendor/arm64-v8a
+VENDOR_LIBS=(
+  libhev-socks5-tunnel-cli.so
+  libhev-socks5-tproxy-cli.so
+  libbpf2socks.so
+)
+mkdir -p android/app/src/main/jniLibs/arm64-v8a
+for lib in "${VENDOR_LIBS[@]}"; do
+  [ -f "$VENDOR_DIR/$lib" ] || { echo "missing $VENDOR_DIR/$lib" >&2; exit 1; }
+  cp "$VENDOR_DIR/$lib" android/app/src/main/jniLibs/arm64-v8a/
+done
+
+# Build the root TUN fd helper from source with the same NDK as the core.
+HELPER_SRC=$REPO_DIR/helper/root-tun.c
+[ -f "$HELPER_SRC" ] || { echo "missing $HELPER_SRC" >&2; exit 1; }
+HELPER_CC=$(find "$ANDROID_NDK/toolchains/llvm/prebuilt" -maxdepth 3 \
+  -name 'aarch64-linux-android26-clang' | head -1)
+[ -n "$HELPER_CC" ] || { echo "cannot find NDK clang in $ANDROID_NDK" >&2; exit 1; }
+"$HELPER_CC" -O2 -s -fPIE -pie \
+  -o android/app/src/main/jniLibs/arm64-v8a/libbettbox-root-tunfd.so \
+  "$HELPER_SRC"
+
+if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
+  printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/keystore.jks
+  cat >> android/local.properties <<EOF
+storePassword=$ANDROID_KEYSTORE_PASSWORD
+keyAlias=${ANDROID_KEY_ALIAS:-bettbox}
+keyPassword=${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}
+EOF
+fi
+
+"$FLUTTER" pub get
+"$DART" run build_runner build --delete-conflicting-outputs
+"$DART" run intl_utils:generate
+
+CORE_VERSION=${CORE_VERSION:-${TAG#v}}
+export CORE_VERSION
+ROOT_REV=${ROOT_REV:-1}
+case "$ROOT_REV" in
+  ''|*[!0-9]*|0) echo "invalid ROOT_REV: $ROOT_REV" >&2; exit 2 ;;
+esac
+export BETTBOX_ROOT_REV="$ROOT_REV"
+"$DART" run setup.dart android --arch arm64 --out core
+
+"$FLUTTER" build apk --release --target-platform android-arm64 --no-pub
+
+VERSION=$(awk '/^version:/{print $2}' pubspec.yaml | cut -d+ -f1)
+[ -n "$VERSION" ] || VERSION=${TAG#v}
+APK_NAME=Bettbox-${VERSION}-root.${ROOT_REV}-arm64-v8a.apk
+cp build/app/outputs/flutter-apk/app-release.apk "$DIST/$APK_NAME"
+(cd "$DIST" && sha256sum "$APK_NAME" > "$APK_NAME.sha256")
+echo "APK: $DIST/$APK_NAME"

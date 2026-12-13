@@ -1,0 +1,366 @@
+From 96705299712dfe768da36164479ec4575e6eb047 Mon Sep 17 00:00:00 2001
+From: bettbox <bettbox@local>
+Date: Sat, 12 Dec 2026 09:32:36 +0000
+Subject: [PATCH] root: add REDIRECT+TPROXY hybrid capture backend
+
+---
+ .../com/appshub/bettbox/plugins/RootPlugin.kt | 215 +++++++++++++++++-
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  |  11 +-
+ lib/enum/enum.dart                            |   2 +-
+ lib/views/config/network.dart                 |   1 +
+ 4 files changed, 221 insertions(+), 8 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index ce6df1b..785ca3f 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit
+ /**
+  * Android root capture supervisor.
+  *
+- * Five backends are supported:
++ * Six backends are supported:
+  *
+  * - TUN(ROOT): the root helper opens /dev/net/tun, configures the link and
+  *   sends the descriptor to this process through SCM_RIGHTS. The Go core's
+@@ -42,6 +42,10 @@ import java.util.concurrent.TimeUnit
+  *   forwards to the core's SOCKS5 port; the helper marks local sockets and
+  *   installs the policy route. IPv6 is captured with real rules.
+  *
++ * - REDIRECT+TPROXY(ROOT): IPv4 TCP stays on the core's redir listener so
++ *   per-app attribution keeps working; UDP and IPv6 go through the TPROXY
++ *   helper. This is the REDIRECT backend with its UDP gap filled.
++ *
+  * - BPF2SOCKS(ROOT): bpf2socks attaches cgroup BPF hooks and relays TCP/UDP
+  *   through the core's SOCKS5 port without iptables.
+  *
+@@ -77,11 +81,14 @@ object RootPlugin {
+     private const val REDIR_PID_FILE = "root-redir.pid"
+     private const val TPROXY_PID_FILE = "root-tproxy.pid"
+     private const val TPROXY_CHILD_PID_FILE = "root-tproxy-child.pid"
++    private const val HYBRID_PID_FILE = "root-hybrid.pid"
++    private const val HYBRID_CHILD_PID_FILE = "root-hybrid-child.pid"
+     private const val BPF2SOCKS_PID_FILE = "root-bpf2socks.pid"
+     private const val BPF2SOCKS_CHILD_PID_FILE = "root-bpf2socks-child.pid"
+     private const val READY_FILE_TUN = "root-tun.ready"
+     private const val READY_FILE_REDIR = "root-redir.ready"
+     private const val READY_FILE_TPROXY = "root-tproxy.ready"
++    private const val READY_FILE_HYBRID = "root-hybrid.ready"
+     private const val READY_FILE_BPF2SOCKS = "root-bpf2socks.ready"
+     private const val READY_FILE_T2S = "root-t2s.ready"
+     private const val STATUS_FILE = "root.status"
+@@ -136,6 +143,15 @@ object RootPlugin {
+     @Volatile
+     private var tproxyOutput = StringBuilder()
+ 
++    @Volatile
++    private var hybridMode = false
++
++    @Volatile
++    private var hybridHelper: java.lang.Process? = null
++
++    @Volatile
++    private var hybridOutput = StringBuilder()
++
+     @Volatile
+     private var bpf2socksMode = false
+ 
+@@ -149,10 +165,12 @@ object RootPlugin {
+ 
+     fun isTunMode(): Boolean = tunMode
+ 
+-    fun isRedirMode(): Boolean = redirMode
++    fun isRedirMode(): Boolean = redirMode || hybridMode
+ 
+     fun isTproxyMode(): Boolean = tproxyMode
+ 
++    fun isHybridMode(): Boolean = hybridMode
++
+     fun isBpf2SocksMode(): Boolean = bpf2socksMode
+ 
+     /** Descriptor handed to [Core.startTun]; 0 means "no root TUN". */
+@@ -164,6 +182,7 @@ object RootPlugin {
+             options.rootModeType == "tun" ||
+             options.rootModeType == "redir" ||
+             options.rootModeType == "tproxy" ||
++            options.rootModeType == "hybrid" ||
+             options.rootModeType == "bpf2socks")
+ 
+     suspend fun start(options: VpnOptions): Boolean = withContext(Dispatchers.IO) {
+@@ -194,6 +213,7 @@ object RootPlugin {
+             "tun" -> startTun(options)
+             "redir" -> startRedir(options)
+             "tproxy" -> startTproxy(options)
++            "hybrid" -> startHybrid(options)
+             "bpf2socks" -> startBpf2Socks(options)
+             "tun2socks" -> startTun2Socks(options)
+             else -> {
+@@ -796,6 +816,130 @@ object RootPlugin {
+         return false
+     }
+ 
++    /**
++     * Hybrid backend: IPv4 TCP stays on the core's REDIRECT listener, so the
++     * original client tuple survives and per-app attribution keeps working;
++     * every UDP flow (QUIC included) and all IPv6 traffic go through
++     * hev-socks5-tproxy. It is the REDIRECT answer to "UDP is missing"
++     * without giving up UID attribution for TCP.
++     */
++    private suspend fun startHybrid(options: VpnOptions): Boolean {
++        val context = BettboxApplication.getAppContext()
++        val workDir = File(context.filesDir, "root").apply { mkdirs() }
++        val binary = File(context.applicationInfo.nativeLibraryDir, TUN_BINARY)
++        val tproxy = File(context.applicationInfo.nativeLibraryDir, TPROXY_BINARY)
++        val readyFile = File(workDir, READY_FILE_HYBRID)
++        val statusFile = File(workDir, STATUS_FILE)
++        val pidFile = File(workDir, HYBRID_PID_FILE)
++        val childPidFile = File(workDir, HYBRID_CHILD_PID_FILE)
++
++        readyFile.delete()
++        statusFile.delete()
++        killStale(pidFile, "bettbox-root-tun")
++        val staleChild = runCatching { childPidFile.readText().trim().toInt() }.getOrNull()
++        killVerifiedPid(staleChild, "hev-socks5-tproxy")
++        childPidFile.delete()
++
++        if (!binary.exists()) {
++            ServicePlugin.appError(TAG, "Missing root helper: ${binary.absolutePath}")
++            return false
++        }
++        if (!tproxy.exists()) {
++            ServicePlugin.appError(TAG, "Missing TPROXY helper: ${tproxy.absolutePath}")
++            return false
++        }
++        if (!installBinary(binary, TUN_TMP_BINARY)) return false
++        if (!installFile(tproxy, TPROXY_TMP_BINARY, "hev-socks5-tproxy")) return false
++
++        // Remove rules/routes left behind if a previous helper was killed.
++        runRootCleanup(workDir, 35)
++
++        val mixedPort = options.port.takeIf { it in 1..65535 } ?: DEFAULT_MIXED_PORT
++        if (!waitForLocalPort(mixedPort)) {
++            ServicePlugin.appError(
++                TAG,
++                "Core is not listening on 127.0.0.1:$mixedPort; cannot start HYBRID"
++            )
++            return false
++        }
++        if (!Core.startRedirListener(DEFAULT_REDIR_PORT)) {
++            ServicePlugin.appError(
++                TAG,
++                "Core redir listener failed on 127.0.0.1:$DEFAULT_REDIR_PORT"
++            )
++            return false
++        }
++        val dns = waitForDnsListen()
++        val uid = Process.myUid().toString()
++        val pid = Process.myPid().toString()
++
++        val command = buildString {
++            append(shellQuote(TUN_TMP_BINARY))
++            append(" hybrid ")
++            append(shellQuote(workDir.absolutePath))
++            append(' ').append(shellQuote(DEFAULT_REDIR_PORT.toString()))
++            append(' ').append(shellQuote(mixedPort.toString()))
++            append(' ').append(shellQuote(DEFAULT_TPROXY_PORT.toString()))
++            append(' ').append(shellQuote(uid))
++            append(' ').append(shellQuote(pid))
++            append(' ').append(shellQuote(dns))
++            append(' ').append(shellQuote(TPROXY_TMP_BINARY))
++        }
++
++        Log.i(TAG, "Starting root HYBRID: $command")
++        val child = try {
++            ProcessBuilder("su", "-c", command)
++                .redirectErrorStream(true)
++                .start()
++        } catch (e: Exception) {
++            ServicePlugin.appError(TAG, "Unable to run su: ${e.message}")
++            Core.stopRedirListener()
++            return false
++        }
++        hybridHelper = child
++        hybridOutput = StringBuilder()
++        captureOutput(child, hybridOutput)
++
++        val deadline = System.currentTimeMillis() + PROXY_READY_TIMEOUT_MS
++        while (System.currentTimeMillis() < deadline) {
++            if (readyFile.exists()) {
++                hybridMode = true
++                running = true
++                val helperLog = tunLogTail(workDir)
++                if (helperLog.isNotBlank()) {
++                    ServicePlugin.appWarn(TAG, "Root HYBRID helper: $helperLog")
++                }
++                ServicePlugin.appWarn(TAG, "Root REDIRECT+TPROXY started")
++                scheduleHybridCounters()
++                return true
++            }
++            readError(statusFile)?.let {
++                ServicePlugin.appError(TAG, "Root HYBRID helper failed: $it")
++                stopInternal(blocking = true)
++                return false
++            }
++            if (!child.isAlive) {
++                val detail = tunLogTail(workDir).ifBlank {
++                    tproxyLogTail(workDir).ifBlank {
++                        synchronized(hybridOutput) { hybridOutput.toString().trim() }
++                    }
++                }
++                ServicePlugin.appError(
++                    TAG,
++                    "Root HYBRID helper exited before ready" +
++                        (if (detail.isBlank()) "" else ": $detail")
++                )
++                stopInternal(blocking = true)
++                return false
++            }
++            delay(100)
++        }
++
++        ServicePlugin.appError(TAG, "Root HYBRID did not become ready in time")
++        stopInternal(blocking = true)
++        return false
++    }
++
+     /**
+      * BPF2SOCKS backend: a root-owned bpf2socks process attaches cgroup BPF
+      * hooks that rewrite TCP/UDP destinations to a SOCKS5 bridge. It keeps
+@@ -939,6 +1083,44 @@ object RootPlugin {
+         }.apply { isDaemon = true }.start()
+     }
+ 
++    /**
++     * Hybrid diagnostics: the nat chain shows TCP attribution traffic while
++     * the mangle chain and table 1088 show the UDP side. Dump both after
++     * start so a report can tell which half is not capturing.
++     */
++    private fun scheduleHybridCounters() {
++        Thread {
++            try {
++                Thread.sleep(8_000)
++            } catch (_: InterruptedException) {
++                return@Thread
++            }
++            if (!hybridMode) return@Thread
++            val nat = runSuCapture(
++                "iptables -t nat -L BETTBOX_REDIR -n -v 2>&1 | head -14",
++                6
++            ).replace('\n', ' ').take(1000)
++            if (nat.isNotBlank()) {
++                ServicePlugin.appWarn(TAG, "Root HYBRID REDIRECT counters: $nat")
++            }
++            val mangle = runSuCapture(
++                "iptables -t mangle -L BETTBOX_TPROXY -n -v 2>&1 | head -16",
++                6
++            ).replace('\n', ' ').take(1000)
++            if (mangle.isNotBlank()) {
++                ServicePlugin.appWarn(TAG, "Root HYBRID TPROXY counters: $mangle")
++            }
++            val rules = runSuCapture(
++                "ip rule show 2>&1 | grep -E '8830|8831' | head -4; " +
++                    "ip -6 rule show 2>&1 | grep -E '8830|8831' | head -4",
++                6
++            ).replace('\n', ' ').take(400)
++            if (rules.isNotBlank()) {
++                ServicePlugin.appWarn(TAG, "Root HYBRID policy: $rules")
++            }
++        }.apply { isDaemon = true }.start()
++    }
++
+     /** bpf2socks exposes bridge counters through its own stats file. */
+     private fun scheduleBpfStats() {
+         Thread {
+@@ -1104,6 +1286,34 @@ object RootPlugin {
+         tproxyMode = false
+     }
+ 
++    private fun stopHybridCapture(workDir: File, blocking: Boolean) {
++        val pidFile = File(workDir, HYBRID_PID_FILE)
++        val childPidFile = File(workDir, HYBRID_CHILD_PID_FILE)
++        val hadHybrid = hybridMode || hybridHelper != null ||
++            pidFile.exists() || childPidFile.exists()
++
++        val childPid = runCatching { childPidFile.readText().trim().toInt() }.getOrNull()
++        killVerifiedPid(childPid, "hev-socks5-tproxy")
++        val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
++        killVerifiedPid(pid, "bettbox-root-tun")
++        val child = hybridHelper
++        hybridHelper = null
++        if (child != null) {
++            runCatching {
++                if (blocking) child.waitFor(4, TimeUnit.SECONDS)
++                if (child.isAlive) child.destroy()
++            }
++        }
++        if (hadHybrid) {
++            runRootCleanup(workDir, 35)
++            Core.stopRedirListener()
++        }
++        pidFile.delete()
++        childPidFile.delete()
++        File(workDir, READY_FILE_HYBRID).delete()
++        hybridMode = false
++    }
++
+     private fun stopBpf2SocksCapture(workDir: File, blocking: Boolean) {
+         val pidFile = File(workDir, BPF2SOCKS_PID_FILE)
+         val childPidFile = File(workDir, BPF2SOCKS_CHILD_PID_FILE)
+@@ -1215,6 +1425,7 @@ object RootPlugin {
+         stopTun2Socks(workDir, blocking)
+         stopRedirCapture(workDir, blocking)
+         stopTproxyCapture(workDir, blocking)
++        stopHybridCapture(workDir, blocking)
+         stopBpf2SocksCapture(workDir, blocking)
+         running = false
+     }
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index 9eeb79a..e6c3cc2 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -892,11 +892,12 @@ data object VpnPlugin {
+      * while the proxy is running.
+      *
+      * The core keeps its config, fake-IP/DNS cache and mixed listener; only
+-     * the kernel capture is replaced. The five backends are mutually
+-     * exclusive (a TUN device, hev's TUN, nat rules + redir listener, TPROXY
+-     * marks/routes, or cgroup BPF hooks cannot coexist), so the old one is
+-     * torn down first. Packets in flight are dropped and reconnect; a failed
+-     * swap rolls back to the old backend before giving up.
++     * the kernel capture is replaced. The backends are mutually exclusive
++     * (a TUN device, hev's TUN, nat rules + redir listener, TPROXY
++     * marks/routes, hybrid REDIRECT+TPROXY, or cgroup BPF hooks cannot
++     * coexist), so the old one is torn down first. Packets in flight are
++     * dropped and reconnect; a failed swap rolls back to the old backend
++     * before giving up.
+      */
+     suspend fun switchRootBackend(newType: String): Boolean = backendSwitchLock.withLock {
+         val current = options ?: return@withLock false
+diff --git a/lib/enum/enum.dart b/lib/enum/enum.dart
+index f35980f..7a81f75 100644
+--- a/lib/enum/enum.dart
++++ b/lib/enum/enum.dart
+@@ -113,7 +113,7 @@ enum TunDnsMode { disabled, native, hijack }
+ 
+ /// Android root capture backends. Kept separate from [TunStack] because these
+ /// describe how traffic reaches the core, not how the core parses packets.
+-enum RootMode { tun2socks, tun, redir, tproxy, bpf2socks }
++enum RootMode { tun2socks, tun, redir, tproxy, bpf2socks, hybrid }
+ 
+ enum ProfileSwitchMode { hotReload, fullRestart }
+ 
+diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
+index 18382b9..62d30de 100644
+--- a/lib/views/config/network.dart
++++ b/lib/views/config/network.dart
+@@ -98,6 +98,7 @@ class RootModeTypeItem extends ConsumerWidget {
+     RootMode.redir => 'REDIRECT (ROOT)',
+     RootMode.tproxy => 'TPROXY (ROOT)',
+     RootMode.bpf2socks => 'BPF2SOCKS (ROOT)',
++    RootMode.hybrid => 'REDIRECT+TPROXY (ROOT)',
+   };
+ 
+   @override
+-- 
+2.56.1
+

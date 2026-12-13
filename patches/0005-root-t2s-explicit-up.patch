@@ -1,0 +1,534 @@
+From 46ec8af1a97bbd480407d9d78abdeedd36d16ae7 Mon Sep 17 00:00:00 2001
+From: BettboxRoot <bettbox-root@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 02:39:20 +0000
+Subject: [PATCH] root: make TUN2SOCKS rule setup observable and resilient
+
+---
+ android/app/src/main/assets/root/tun2socks.sh |  60 +++--
+ .../com/appshub/bettbox/plugins/RootPlugin.kt | 208 ++++++++++++++++--
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  |  40 ++--
+ 3 files changed, 254 insertions(+), 54 deletions(-)
+
+diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
+index a439095..4026b01 100644
+--- a/android/app/src/main/assets/root/tun2socks.sh
++++ b/android/app/src/main/assets/root/tun2socks.sh
+@@ -14,6 +14,10 @@
+ #       Remove every route/rule installed by this script. Idempotent.
+ 
+ set -u
++# The control files live in the app's private files directory (0700, owned
++# by the app). Keep them readable by the app so it can surface root.status
++# and hev.log in its own log; other apps still cannot traverse that dir.
++umask 022
+ 
+ # Keep policy routing in a private table; preference values stay below the
+ # Android netd range (10000+) so the tunnel wins for proxied UIDs.
+@@ -71,9 +75,9 @@ delete_rules() {
+ }
+ 
+ remove_dns_rules() {
+-  iptables -t nat -D OUTPUT -j "$DNS_CHAIN" 2>/dev/null
+-  iptables -t nat -F "$DNS_CHAIN" 2>/dev/null
+-  iptables -t nat -X "$DNS_CHAIN" 2>/dev/null
++  iptables -w 2 -t nat -D OUTPUT -j "$DNS_CHAIN" 2>/dev/null
++  iptables -w 2 -t nat -F "$DNS_CHAIN" 2>/dev/null
++  iptables -w 2 -t nat -X "$DNS_CHAIN" 2>/dev/null
+ }
+ 
+ install_dns_rules() {
+@@ -97,17 +101,17 @@ install_dns_rules() {
+   fi
+ 
+   remove_dns_rules
+-  iptables -t nat -N "$DNS_CHAIN" 2>/dev/null ||
++  iptables -w 2 -t nat -N "$DNS_CHAIN" 2>/dev/null ||
+     log "cannot create DNS chain; fake-IP is not available in TUN2SOCKS"
+-  iptables -t nat -C OUTPUT -j "$DNS_CHAIN" 2>/dev/null ||
+-    iptables -t nat -A OUTPUT -j "$DNS_CHAIN" 2>/dev/null
+-  iptables -t nat -A "$DNS_CHAIN" -m owner --uid-owner "$BB_UID" \
++  iptables -w 2 -t nat -C OUTPUT -j "$DNS_CHAIN" 2>/dev/null ||
++    iptables -w 2 -t nat -A OUTPUT -j "$DNS_CHAIN" 2>/dev/null
++  iptables -w 2 -t nat -A "$DNS_CHAIN" -m owner --uid-owner "$BB_UID" \
+     -j RETURN 2>/dev/null
+-  iptables -t nat -A "$DNS_CHAIN" -m owner --uid-owner 0 -j RETURN 2>/dev/null
+-  iptables -t nat -A "$DNS_CHAIN" -d 127.0.0.0/8 -j RETURN 2>/dev/null
+-  if iptables -t nat -A "$DNS_CHAIN" -p udp --dport 53 \
++  iptables -w 2 -t nat -A "$DNS_CHAIN" -m owner --uid-owner 0 -j RETURN 2>/dev/null
++  iptables -w 2 -t nat -A "$DNS_CHAIN" -d 127.0.0.0/8 -j RETURN 2>/dev/null
++  if iptables -w 2 -t nat -A "$DNS_CHAIN" -p udp --dport 53 \
+       -j DNAT --to-destination "$host:$port" 2>/dev/null &&
+-    iptables -t nat -A "$DNS_CHAIN" -p tcp --dport 53 \
++    iptables -w 2 -t nat -A "$DNS_CHAIN" -p tcp --dport 53 \
+       -j DNAT --to-destination "$host:$port" 2>/dev/null; then
+     log "DNS :53 redirected to $host:$port (fake-IP enabled)"
+   else
+@@ -137,9 +141,9 @@ _cleanup_rules() {
+   ip route flush table "$TABLE" 2>/dev/null
+   ip -6 route flush table "$TABLE" 2>/dev/null
+   # Best effort removal of the old-kernel fallback mark.
+-  iptables -t mangle -D OUTPUT -m owner --uid-owner "$BB_UID" \
++  iptables -w 2 -t mangle -D OUTPUT -m owner --uid-owner "$BB_UID" \
+     -j MARK --set-mark "$FWMARK" 2>/dev/null
+-  ip6tables -t mangle -D OUTPUT -m owner --uid-owner "$BB_UID" \
++  ip6tables -w 2 -t mangle -D OUTPUT -m owner --uid-owner "$BB_UID" \
+     -j MARK --set-mark "$FWMARK" 2>/dev/null
+   log "routes removed"
+ }
+@@ -161,9 +165,23 @@ do_down_force() {
+   _cleanup_rules
+ }
+ 
++# hev creates the device and sets its address/state right before calling a
++# hook. The app now invokes `up` as soon as the device node appears, so wait
++# for the link to be UP before installing routes on it.
++wait_for_link() {
++  i=0
++  while [ "$i" -lt 40 ]; do
++    ip link show dev "$1" 2>/dev/null | grep -q 'UP' && return 0
++    sleep 0.2 2>/dev/null || sleep 1
++    i=$((i + 1))
++  done
++  return 1
++}
++
+ do_up() {
+   [ -n "$BB_UID" ] || fail "missing app uid"
+   BB_TUN="$1"
++  wait_for_link "$BB_TUN" || fail "TUN interface $BB_TUN did not come up"
+ 
+   # The proxy core's own sockets (app UID) and root must never enter the
+   # tunnel. Android's main routing table is normally empty, so the old
+@@ -192,6 +210,10 @@ do_up() {
+   # Only locally generated traffic belongs in the tunnel. Forwarded traffic
+   # (USB/wifi tethering) must keep its normal path. Split the UID range so
+   # the app UID and root skip the tunnel rule entirely.
++  # `up` can be retried (slow link, app-side fallback); never stack duplicate
++  # preferences or the second add fails with EEXIST.
++  delete_rules "$PREF_TUN4" 4
++  delete_rules "$PREF_TUN4_HI" 4
+   ip rule add pref "$PREF_TUN4" iif lo uidrange "1-$uid_lo" \
+     lookup "$TABLE" 2>/dev/null ||
+     fail "cannot install IPv4 policy rules (uidrange)"
+@@ -199,6 +221,8 @@ do_up() {
+     lookup "$TABLE" 2>/dev/null ||
+     fail "cannot install IPv4 policy rules (uidrange)"
+ 
++  delete_rules "$PREF_TUN6" 6
++  delete_rules "$PREF_TUN6_HI" 6
+   if [ -n "$BB_V6" ]; then
+     ip -6 route replace default dev "$BB_TUN" table "$TABLE" 2>/dev/null &&
+       ip -6 rule add pref "$PREF_TUN6" iif lo uidrange "1-$uid_lo" \
+@@ -242,7 +266,7 @@ do_run() {
+ 
+   mkdir -p "$BB_WORK" || fail "cannot create $BB_WORK"
+   rm -f "$BB_WORK/root-t2s.ready" "$BB_WORK/root.status" "$BB_WORK/root.pid"
+-  umask 077
++  umask 022
+ 
+   {
+     printf 'tunnel:\n'
+@@ -254,7 +278,6 @@ do_run() {
+       printf '  ipv6: %s\n' "$BB_V6"
+     fi
+     printf '  icmp: off\n'
+-    printf '  post-up-script: %s\n' "$0"
+     printf 'socks5:\n'
+     printf '  address: 127.0.0.1\n'
+     printf '  port: %s\n' "$port"
+@@ -315,9 +338,10 @@ down)
+   exit 2
+   ;;
+ *)
+-  # hev executes lifecycle scripts as `execl(script, script, tun_name,
+-  # tun_index)` (src/misc/hev-exec.c): there is no up/down verb. Only the
+-  # post-up hook is configured, so a non-verb first argument is that hook.
++  # Older configs used this script as hev's post-up-script; hev executes
++  # lifecycle scripts as `execl(script, script, tun_name, tun_index)` with no
++  # verb. Current hev.yml has no post-up-script: the app runs `up` explicitly
++  # so it can read the exit status and root.status.
+   BB_HOOK=1
+   export BB_HOOK
+   if owns_run; then
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index 6b10e46..0fe634f 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -50,6 +50,7 @@ object RootPlugin {
+     private const val DEFAULT_DNS = "198.51.100.2"
+     private const val DEFAULT_DNS6 = "fdfe:dcba:9876::2"
+     private const val READY_TIMEOUT_MS = 25_000L
++    private const val T2S_IFACE_GRACE_MS = 18_000L
+     private const val TUN_READY_TIMEOUT_MS = 25_000L
+     private const val TUN_ACTIVATE_TIMEOUT_MS = 10_000L
+     private const val TUN_GO_FILE = "root-tun.go"
+@@ -242,7 +243,7 @@ object RootPlugin {
+         // in the app data directory are not executable on Android 10+.
+         if (!installScript()) return false
+ 
+-        killStale(pidFile)
++        killStale(pidFile, "hev-socks5-tunnel")
+         runHelper(
+             "down ${shellQuote(Process.myUid().toString())} " +
+                 shellQuote(workDir.absolutePath),
+@@ -297,6 +298,14 @@ object RootPlugin {
+         val output = StringBuilder()
+         captureOutput(child, output)
+ 
++        // hev's post-up hook is a detached child of hev: if its exec or one
++        // of the rule commands fails, nothing reports it and the app can only
++        // wait for the ready file (which never appears). Install the rules
++        // from here instead, as a supervised `up` run whose exit status and
++        // output we can read and put in the app log.
++        val startedAt = System.currentTimeMillis()
++        var upIssued = false
++        var upOutput = ""
+         val deadline = System.currentTimeMillis() + READY_TIMEOUT_MS
+         while (System.currentTimeMillis() < deadline) {
+             if (readyFile.exists()) {
+@@ -305,7 +314,10 @@ object RootPlugin {
+                 return true
+             }
+             readError(statusFile)?.let {
+-                ServicePlugin.appError(TAG, "Root helper failed: $it")
++                ServicePlugin.appError(
++                    TAG,
++                    "Root helper failed: $it; ${t2sDiag(workDir, tunName)}"
++                )
+                 stopInternal(blocking = true)
+                 return false
+             }
+@@ -315,7 +327,41 @@ object RootPlugin {
+                 }
+                 ServicePlugin.appError(
+                     TAG,
+-                    "Root helper exited before ready${if (detail.isBlank()) "" else ": $detail"}"
++                    "Root helper exited before ready" +
++                        (if (detail.isBlank()) "" else ": $detail") +
++                        "; ${t2sDiag(workDir, tunName)}"
++                )
++                stopInternal(blocking = true)
++                return false
++            }
++            if (!upIssued && File("/sys/class/net/$tunName").exists()) {
++                upIssued = true
++                val (code, text) = runT2sUp(workDir, tunName, ipv6, dns)
++                upOutput = text
++                Log.i(TAG, "Root TUN2SOCKS up exit=$code output=${text.take(400)}")
++                if (readyFile.exists()) {
++                    running = true
++                    ServicePlugin.appWarn(TAG, "Root TUN2SOCKS started")
++                    return true
++                }
++                if (code != 0) {
++                    val detail = readError(statusFile) ?: text
++                    ServicePlugin.appError(
++                        TAG,
++                        "Root helper failed to install TUN2SOCKS rules" +
++                            (if (detail.isBlank()) "" else ": $detail") +
++                            "; ${t2sDiag(workDir, tunName)}"
++                    )
++                    stopInternal(blocking = true)
++                    return false
++                }
++            }
++            if (!upIssued &&
++                System.currentTimeMillis() - startedAt > T2S_IFACE_GRACE_MS
++            ) {
++                ServicePlugin.appError(
++                    TAG,
++                    "hev did not create $tunName in time; ${t2sDiag(workDir, tunName)}"
+                 )
+                 stopInternal(blocking = true)
+                 return false
+@@ -323,7 +369,12 @@ object RootPlugin {
+             delay(100)
+         }
+ 
+-        ServicePlugin.appError(TAG, "Root helper did not become ready in time")
++        ServicePlugin.appError(
++            TAG,
++            "Root helper did not become ready in time" +
++                (if (upOutput.isBlank()) "" else " (up: ${upOutput.take(200)})") +
++                "; ${t2sDiag(workDir, tunName)}"
++        )
+         stopInternal(blocking = true)
+         return false
+     }
+@@ -340,7 +391,7 @@ object RootPlugin {
+         readyFile.delete()
+         statusFile.delete()
+         goFile.delete()
+-        killStale(pidFile)
++        killStale(pidFile, "bettbox-root-tun")
+ 
+         if (!binary.exists()) {
+             ServicePlugin.appError(TAG, "Missing root TUN helper: ${binary.absolutePath}")
+@@ -457,7 +508,7 @@ object RootPlugin {
+ 
+         readyFile.delete()
+         statusFile.delete()
+-        killStale(pidFile)
++        killStale(pidFile, "bettbox-root-tun")
+ 
+         if (!binary.exists()) {
+             ServicePlugin.appError(TAG, "Missing root REDIRECT helper: ${binary.absolutePath}")
+@@ -515,7 +566,12 @@ object RootPlugin {
+             if (readyFile.exists()) {
+                 redirMode = true
+                 running = true
++                val helperLog = tunLogTail(workDir)
++                if (helperLog.isNotBlank()) {
++                    ServicePlugin.appWarn(TAG, "Root REDIRECT helper: $helperLog")
++                }
+                 ServicePlugin.appWarn(TAG, "Root REDIRECT started")
++                scheduleRedirCounters()
+                 return true
+             }
+             readError(statusFile)?.let {
+@@ -537,19 +593,66 @@ object RootPlugin {
+             delay(100)
+         }
+ 
+-        ServicePlugin.appError(TAG, "Root REDIRECT helper did not become ready in time")
++        val detail = tunLogTail(workDir)
++        ServicePlugin.appError(
++            TAG,
++            "Root REDIRECT helper did not become ready in time" +
++                if (detail.isBlank()) "" else ": $detail"
++        )
+         stopInternal(blocking = true)
+         return false
+     }
+ 
++    /**
++     * The user's report only showed "Root REDIRECT started", which does not
++     * prove that packets hit the nat chain. Dump the rule counters a few
++     * seconds after start: zero counters while the user is browsing points at
++     * a rule/namespace problem, non-zero counters move the investigation to
++     * DNS/core/node.
++     */
++    private fun scheduleRedirCounters() {
++        Thread {
++            try {
++                Thread.sleep(6_000)
++            } catch (_: InterruptedException) {
++                return@Thread
++            }
++            if (!redirMode) return@Thread
++            val counters = runSuCapture(
++                "iptables -t nat -L BETTBOX_REDIR -n -v 2>&1 | head -12",
++                6
++            ).replace('\n', ' ').take(900)
++            if (counters.isNotBlank()) {
++                ServicePlugin.appWarn(TAG, "Root REDIRECT counters: $counters")
++            }
++        }.apply { isDaemon = true }.start()
++    }
++
++    private fun runSuCapture(command: String, timeoutSeconds: Long): String {
++        return runCatching {
++            val context = BettboxApplication.getAppContext()
++            val outFile = File(context.cacheDir, "root-sudiag-${System.nanoTime()}.txt")
++            try {
++                val helper = ProcessBuilder("su", "-c", command)
++                    .redirectErrorStream(true)
++                    .redirectOutput(outFile)
++                    .start()
++                if (!helper.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
++                    helper.destroy()
++                }
++                outFile.readText().trim()
++            } finally {
++                outFile.delete()
++            }
++        }.getOrDefault("")
++    }
++
+     private fun stopRedirCapture(workDir: File, blocking: Boolean) {
+         val pidFile = File(workDir, REDIR_PID_FILE)
+         val hadRedir = redirMode || redirHelper != null || pidFile.exists()
+ 
+         val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
+-        if (pid != null && pid > 1) {
+-            runSu("kill -TERM $pid 2>/dev/null", 5)
+-        }
++        killVerifiedPid(pid, "bettbox-root-tun")
+         val child = redirHelper
+         redirHelper = null
+         if (child != null) {
+@@ -620,12 +723,27 @@ object RootPlugin {
+         }
+     }
+ 
+-    private fun killStale(pidFile: File) {
++    /**
++     * Android reuses PIDs aggressively. Never signal a stale pid file that
++     * now points at an unrelated process: confirm /proc/<pid>/cmdline still
++     * names the helper. The check runs as root, so hidden /proc entries are
++     * not an issue.
++     */
++    private fun killVerifiedPid(pid: Int?, marker: String) {
++        if (pid == null || pid <= 1) return
++        runSu(
++            "if grep -qa ${shellQuote(marker)} /proc/$pid/cmdline 2>/dev/null; then " +
++                "kill -TERM $pid 2>/dev/null; sleep 1; kill -KILL $pid 2>/dev/null; fi",
++            5
++        )
++    }
++
++    private fun killStale(pidFile: File, marker: String) {
+         val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
+         if (pid != null && pid > 1) {
+             Log.w(TAG, "Killing stale root helper $pid")
+-            runSu("kill -TERM $pid 2>/dev/null; sleep 1; kill -KILL $pid 2>/dev/null", 5)
+         }
++        killVerifiedPid(pid, marker)
+         pidFile.delete()
+     }
+ 
+@@ -646,9 +764,7 @@ object RootPlugin {
+         File(workDir, READY_FILE_TUN).delete()
+ 
+         val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
+-        if (pid != null && pid > 1) {
+-            runSu("kill -TERM $pid 2>/dev/null", 5)
+-        }
++        killVerifiedPid(pid, "bettbox-root-tun")
+         val child = tunHelper
+         tunHelper = null
+         if (child != null) {
+@@ -676,9 +792,7 @@ object RootPlugin {
+     private fun stopTun2Socks(workDir: File, blocking: Boolean) {
+         val pidFile = File(workDir, "root.pid")
+         val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
+-        if (pid != null && pid > 1) {
+-            runSu("kill -TERM $pid 2>/dev/null", 5)
+-        }
++        killVerifiedPid(pid, "hev-socks5-tunnel")
+         val child = process
+         process = null
+         if (child != null) {
+@@ -735,6 +849,64 @@ object RootPlugin {
+         File(workDir, "hev.log").readLines().takeLast(4).joinToString(" | ")
+     }.getOrDefault("")
+ 
++    /**
++     * Installs the TUN2SOCKS policy rules through the script's explicit `up`
++     * mode. hev no longer carries a post-up hook: a detached hook cannot
++     * report exec/rule failures to the app, so the app runs `up` itself and
++     * reads both its exit status and `root.status`.
++     */
++    private fun runT2sUp(
++        workDir: File,
++        tunName: String,
++        ipv6: String,
++        dns: String
++    ): Pair<Int, String> {
++        val ownerFile = File(workDir, "root-t2s.owner")
++        val owner = runCatching { ownerFile.readText().trim() }.getOrDefault("")
++        val command = buildString {
++            append("BB_WORK=").append(shellQuote(workDir.absolutePath))
++            append(" BB_UID=").append(shellQuote(Process.myUid().toString()))
++            append(" BB_V6=").append(shellQuote(ipv6))
++            append(" BB_DNS=").append(shellQuote(dns))
++            append(" OWNER_FILE=").append(shellQuote(ownerFile.absolutePath))
++            append(" BB_OWNER=").append(shellQuote(owner))
++            append(' ').append(shellQuote(TMP_SCRIPT))
++            append(" up ").append(shellQuote(tunName)).append(" 0")
++        }
++        Log.i(TAG, "Installing root TUN2SOCKS rules: $command")
++        return try {
++            val child = ProcessBuilder("su", "-c", command)
++                .redirectErrorStream(true)
++                .start()
++            val output = StringBuilder()
++            captureOutput(child, output)
++            if (!child.waitFor(12, TimeUnit.SECONDS)) {
++                child.destroy()
++                -1 to (synchronized(output) { output.toString().trim() } + " (up timed out)")
++            } else {
++                child.exitValue() to synchronized(output) { output.toString().trim() }
++            }
++        } catch (e: Exception) {
++            -1 to (e.message ?: "")
++        }
++    }
++
++    /** One-line state for the app log when a TUN2SOCKS start fails. */
++    private fun t2sDiag(workDir: File, tunName: String): String {
++        val iface = if (File("/sys/class/net/$tunName").exists()) "present" else "absent"
++        val hev = runCatching {
++            File(workDir, "hev.log").readLines().takeLast(4).joinToString(" | ")
++        }.getOrDefault("")
++        val root = runCatching {
++            File(workDir, "root.log").readLines().takeLast(6).joinToString(" | ")
++        }.getOrDefault("")
++        return buildString {
++            append("iface=").append(iface)
++            if (hev.isNotBlank()) append("; hev=[").append(hev).append(']')
++            if (root.isNotBlank()) append("; root=[").append(root).append(']')
++        }
++    }
++
+     private fun tunLogTail(workDir: File): String = runCatching {
+         File(workDir, "root-tun.log").readLines().takeLast(6).joinToString(" | ")
+     }.getOrDefault("")
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index f8cb640..59e7a11 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -648,28 +648,32 @@ data object VpnPlugin {
+         }
+ 
+         if (currentOptions.rootMode) {
+-            var rootStarted = try {
+-                RootPlugin.start(currentOptions)
+-            } catch (e: Exception) {
+-                android.util.Log.e("VpnPlugin", "Root capture start error: ${e.message}")
+-                false
+-            }
+-            // The fd handoff can be blocked by SELinux even when su works.
+-            // TUN2SOCKS only needs a root shell, so retry it before giving up.
+-            if (!rootStarted &&
+-                (currentOptions.rootModeType == "tun" || currentOptions.rootModeType == "redir")
+-            ) {
+-                ServicePlugin.appWarn(
+-                    "VpnPlugin",
+-                    "Root capture unavailable, trying TUN2SOCKS fallback"
+-                )
+-                RootPlugin.stop()
++            // Try each backend once. A backend that cannot start must not
++            // take the whole connection down when another one works: the fd
++            // handoff can be blocked by SELinux while TUN2SOCKS/REDIRECT
++            // still work, and TUN2SOCKS can fail on devices where the core
++            // TUN is fine.
++            val preferred = currentOptions.rootModeType ?: "tun2socks"
++            val order = listOf(preferred, "tun2socks", "tun", "redir").distinct()
++            var rootStarted = false
++            for ((index, backend) in order.withIndex()) {
++                if (index > 0) {
++                    ServicePlugin.appWarn(
++                        "VpnPlugin",
++                        "Root capture unavailable, trying $backend fallback"
++                    )
++                    RootPlugin.stop()
++                }
+                 rootStarted = try {
+-                    RootPlugin.start(currentOptions.copy(rootModeType = "tun2socks"))
++                    RootPlugin.start(currentOptions.copy(rootModeType = backend))
+                 } catch (e: Exception) {
+-                    android.util.Log.e("VpnPlugin", "TUN2SOCKS fallback error: ${e.message}")
++                    android.util.Log.e(
++                        "VpnPlugin",
++                        "Root capture start error ($backend): ${e.message}"
++                    )
+                     false
+                 }
++                if (rootStarted) break
+             }
+             if (!rootStarted) {
+                 ServicePlugin.appError("VpnPlugin", "Start root capture failed")
+-- 
+2.56.1
+

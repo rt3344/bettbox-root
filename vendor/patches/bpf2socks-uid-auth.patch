@@ -1,0 +1,448 @@
+diff --git a/bpf2socks.h b/bpf2socks.h
+index 56c178c..2980fa6 100644
+--- a/bpf2socks.h
++++ b/bpf2socks.h
+@@ -185,6 +185,12 @@ struct bpf2socks_runtime_config {
+     bool enable_ipv6;
+     bool enable_dns_hijack;
+     bool debug_stats;
++    /* Authenticate to the SOCKS5 upstream with the flow owner's Android UID
++     * so a metadata-aware core can attribute relayed connections. The token
++     * is a per-run secret from the root helper; the core only honours a UID
++     * claim whose username carries it. */
++    bool socks_uid_auth;
++    char socks_uid_token[33];
+     uint8_t token_ipv4_prefix[4];
+     uint32_t token_ipv4_prefix_bits;
+     uint8_t token_ipv6_prefix[16];
+diff --git a/bridge/socks5.c b/bridge/socks5.c
+index 8adc354..5051b45 100644
+--- a/bridge/socks5.c
++++ b/bridge/socks5.c
+@@ -107,6 +107,40 @@ size_t bpf2socks_socks5_build_hello(uint8_t *out, size_t out_cap) {
+     return 3U;
+ }
+ 
++size_t bpf2socks_socks5_build_uid_hello(uint8_t *out, size_t out_cap) {
++    if (out == NULL || out_cap < 3U) return 0U;
++    out[0] = 0x05;
++    out[1] = 0x01;
++    out[2] = 0x02;
++    return 3U;
++}
++
++size_t bpf2socks_socks5_build_uid_auth(uint8_t *out, size_t out_cap, uint32_t uid,
++                                       const char *token) {
++    char user[80];
++    int user_len = token != NULL && token[0] != '\0'
++                       ? snprintf(user, sizeof(user), "uid:%u:%s", uid, token)
++                       : snprintf(user, sizeof(user), "uid:%u", uid);
++    if (user_len <= 0 || user_len >= (int)sizeof(user) || user_len > 255) {
++        errno = EINVAL;
++        return 0U;
++    }
++    /* VER, ULEN, USER, PLEN, PASS. The core reads the UID and the optional
++     * per-run token from the username; the password only satisfies RFC 1929
++     * framing for loopback UID auth. */
++    size_t needed = 4U + (size_t)user_len;
++    if (out == NULL || out_cap < needed) {
++        errno = EINVAL;
++        return 0U;
++    }
++    out[0] = 0x01;
++    out[1] = (uint8_t)user_len;
++    memcpy(out + 2U, user, (size_t)user_len);
++    out[2U + (size_t)user_len] = 1U;
++    out[3U + (size_t)user_len] = 'x';
++    return needed;
++}
++
+ int bpf2socks_socks5_parse_hello_reply(const uint8_t *reply, size_t len) {
+     if (reply == NULL || len < 2U) {
+         errno = EAGAIN;
+@@ -116,12 +150,24 @@ int bpf2socks_socks5_parse_hello_reply(const uint8_t *reply, size_t len) {
+     return 0;
+ }
+ 
+-size_t bpf2socks_socks5_build_udp_associate_request(uint8_t *out, size_t out_cap) {
++int bpf2socks_socks5_parse_auth_reply(const uint8_t *reply, size_t len) {
++    if (reply == NULL || len < 2U) {
++        errno = EAGAIN;
++        return 1;
++    }
++    if (reply[0] != 0x01 || reply[1] != 0x00) return -1;
++    return 0;
++}
++
++size_t bpf2socks_socks5_build_udp_associate_request(uint8_t *out, size_t out_cap,
++                                                    uint16_t client_port) {
+     if (out == NULL || out_cap < (4U + 16U + 2U)) return 0U;
+     struct bpf2socks_sockaddr any_addr;
+     memset(&any_addr, 0, sizeof(any_addr));
+     any_addr.family = AF_INET;
+-    any_addr.port = 0;
++    /* The address stays wildcard, but the port names the UDP socket that will
++     * send the datagrams so a UID-aware core can keep the association. */
++    any_addr.port = client_port;
+     size_t len = 0;
+     out[len++] = 0x05;
+     out[len++] = 0x03;
+diff --git a/bridge/socks5.h b/bridge/socks5.h
+index a277f3e..0334a2a 100644
+--- a/bridge/socks5.h
++++ b/bridge/socks5.h
+@@ -32,10 +32,19 @@ size_t bpf2socks_socks5_build_connect_request(
+     const struct bpf2socks_sockaddr *dst);
+ // Build SOCKS5 hello/greeting (3 bytes). Returns length written.
+ size_t bpf2socks_socks5_build_hello(uint8_t *out, size_t out_cap);
++// Build a hello that only offers username/password auth (3 bytes).
++size_t bpf2socks_socks5_build_uid_hello(uint8_t *out, size_t out_cap);
++// Build a username/password sub-negotiation carrying "uid:<uid>" or
++// "uid:<uid>:<token>" when a per-run token is configured. 0 on error.
++size_t bpf2socks_socks5_build_uid_auth(uint8_t *out, size_t out_cap, uint32_t uid,
++                                        const char *token);
+ // Validate 2-byte hello reply. 0=ok, -1=fail.
+ int bpf2socks_socks5_parse_hello_reply(const uint8_t *reply, size_t len);
++// Validate the two-byte username/password reply. 0=ok, -1=fail.
++int bpf2socks_socks5_parse_auth_reply(const uint8_t *reply, size_t len);
+ // Build SOCKS5 UDP ASSOCIATE request. Returns total length written.
+-size_t bpf2socks_socks5_build_udp_associate_request(uint8_t *out, size_t out_cap);
++size_t bpf2socks_socks5_build_udp_associate_request(uint8_t *out, size_t out_cap,
++                                                    uint16_t client_port);
+ // Parse SOCKS5 bound address reply (4+addr+port). 0=ok, -1=fail, 1=need more data.
+ int bpf2socks_socks5_parse_bound_addr(
+     const uint8_t *buf, size_t len, size_t *consumed,
+diff --git a/bridge/tcp.c b/bridge/tcp.c
+index aecbc59..fbdd655 100644
+--- a/bridge/tcp.c
++++ b/bridge/tcp.c
+@@ -32,10 +32,10 @@
+ #include <unistd.h>
+ 
+ #define BPF2SOCKS_TCP_EVENTS 256
+-#define BPF2SOCKS_TCP_HANDSHAKE_CAP 92U
++#define BPF2SOCKS_TCP_HANDSHAKE_CAP 320U
+ #include "core/flow_metadata.h"
+-/* Method reply (2) plus the largest CONNECT reply (4 + 1 + 255 + 2). */
+-#define BPF2SOCKS_TCP_RESPONSE_CAP 264U
++/* Method reply, optional UID auth reply, plus the largest CONNECT reply. */
++#define BPF2SOCKS_TCP_RESPONSE_CAP 272U
+ #define BPF2SOCKS_TCP_SPLICE_CHUNK 65536U
+ /* Requested relay pipe capacity; the kernel keeps the default when refused. */
+ #define BPF2SOCKS_TCP_PIPE_SIZE 262144
+@@ -728,12 +728,29 @@ static int start_handshake(struct tcp_connection *connection) {
+         connection->stage = TCP_STAGE_REQUEST_WRITE;
+         return 0;
+     }
+-    size_t length = bpf2socks_socks5_build_hello(connection->handshake, sizeof(connection->handshake));
++    size_t length;
++    if (connection->worker->config->socks_uid_auth) {
++        /* Offer only username/password so the core treats the local bridge as
++         * the trusted UID carrier; then pipeline HELLO, AUTH and CONNECT. */
++        length = bpf2socks_socks5_build_uid_hello(
++            connection->handshake, sizeof(connection->handshake));
++        size_t auth_length = length == 0U ? 0U : bpf2socks_socks5_build_uid_auth(
++            connection->handshake + length,
++            sizeof(connection->handshake) - length,
++            connection->owner_uid,
++            connection->worker->config->socks_uid_token);
++        if (length == 0U || auth_length == 0U) return -1;
++        length += auth_length;
++    } else {
++        length = bpf2socks_socks5_build_hello(
++            connection->handshake, sizeof(connection->handshake));
++        if (length == 0U) return -1;
++    }
+     size_t request_length = bpf2socks_socks5_build_connect_request(
+         connection->handshake + length,
+         sizeof(connection->handshake) - length,
+         &connection->target);
+-    if (length == 0U || request_length == 0U) return -1;
++    if (request_length == 0U) return -1;
+     length += request_length;
+     connection->handshake_length = length;
+     connection->handshake_offset = 0U;
+@@ -789,13 +806,23 @@ static int read_pipelined_replies(struct tcp_connection *connection) {
+ 
+         const uint8_t *response = connection->response;
+         size_t length = connection->response_length;
+-        if (length >= 2U && (response[0] != 0x05 || response[1] != 0x00)) {
++        bool uid_auth = connection->worker->config->socks_uid_auth;
++        size_t prefix = uid_auth ? 4U : 2U;
++        if (length >= 2U && (response[0] != 0x05 ||
++                response[1] != (uid_auth ? 0x02 : 0x00))) {
++            errno = EPROTO;
++            return -1;
++        }
++        if (uid_auth && length >= 4U &&
++            (response[2] != 0x01 || response[3] != 0x00)) {
+             errno = EPROTO;
+             return -1;
+         }
+-        /* The CONNECT reply follows the 2-byte method reply. */
+-        size_t needed = length > 2U ? bpf2socks_socks5_reply_length(response + 2U, length - 2U) : 0U;
+-        if (needed != 0U && needed != SIZE_MAX) needed += 2U;
++        /* The CONNECT reply follows the method reply and optional auth reply. */
++        size_t needed = length > prefix
++                            ? bpf2socks_socks5_reply_length(response + prefix, length - prefix)
++                            : 0U;
++        if (needed != 0U && needed != SIZE_MAX) needed += prefix;
+         if (needed == SIZE_MAX) {
+             errno = EPROTO;
+             return -1;
+diff --git a/bridge/udp_associate.c b/bridge/udp_associate.c
+index e4b9199..06ca0dc 100644
+--- a/bridge/udp_associate.c
++++ b/bridge/udp_associate.c
+@@ -33,21 +33,90 @@
+ 
+ /* SOCKS5 UDP ASSOCIATE for client sessions and uplink sends to the relay. */
+ 
++/*
++ * The UDP relay socket is normally created after the ASSOCIATE reply. When
++ * UID auth is on, create and bind it first so the request can name its port:
++ * the core can then map datagrams from that loopback port back to the app.
++ */
++int bpf2socks_udp_associate_prepare_socket(
++    struct bpf2socks_bridge_worker *worker,
++    struct bpf2socks_udp_client_session *session) {
++    int family = worker->socks_addr.ss_family;
++    int fd = socket(family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++    if (fd < 0) return -1;
++    bpf2socks_socket_tune_buffers(
++        fd,
++        worker->config->udp_socket_buffer_size,
++        worker->config->udp_socket_buffer_size);
++    struct sockaddr_storage bind_addr;
++    socklen_t bind_len;
++    memset(&bind_addr, 0, sizeof(bind_addr));
++    if (family == AF_INET6) {
++        struct sockaddr_in6 *addr = (struct sockaddr_in6 *)&bind_addr;
++        addr->sin6_family = AF_INET6;
++        bind_len = sizeof(*addr);
++    } else {
++        struct sockaddr_in *addr = (struct sockaddr_in *)&bind_addr;
++        addr->sin_family = AF_INET;
++        bind_len = sizeof(*addr);
++    }
++    if (bind(fd, (struct sockaddr *)&bind_addr, bind_len) != 0) {
++        int saved = errno;
++        close(fd);
++        errno = saved;
++        return -1;
++    }
++    struct sockaddr_storage local_addr;
++    socklen_t local_len = sizeof(local_addr);
++    if (getsockname(fd, (struct sockaddr *)&local_addr, &local_len) != 0) {
++        int saved = errno;
++        close(fd);
++        errno = saved;
++        return -1;
++    }
++    uint16_t port = local_addr.ss_family == AF_INET6
++                        ? ntohs(((struct sockaddr_in6 *)&local_addr)->sin6_port)
++                        : ntohs(((struct sockaddr_in *)&local_addr)->sin_port);
++    if (port == 0U) {
++        close(fd);
++        errno = EADDRNOTAVAIL;
++        return -1;
++    }
++    session->udp_fd = fd;
++    session->associate_port = port;
++    return 0;
++}
++
+ int bpf2socks_udp_associate_build_request(struct bpf2socks_udp_client_session *session) {
+     if (session == NULL) {
+         errno = EINVAL;
+         return -1;
+     }
+-    /* The method hello and the ASSOCIATE request go out together. */
++    /* The method hello, optional UID auth and the ASSOCIATE request go out
++     * together. The UID belongs to the whole per-UID UDP session. */
+     uint8_t *buf = session->associate_write_buf;
+     size_t cap = sizeof(session->associate_write_buf);
+-    size_t hello_len = bpf2socks_socks5_build_hello(buf, cap);
+-    size_t request_len = bpf2socks_socks5_build_udp_associate_request(buf + hello_len, cap - hello_len);
++    size_t hello_len = session->uid_auth
++                           ? bpf2socks_socks5_build_uid_hello(buf, cap)
++                           : bpf2socks_socks5_build_hello(buf, cap);
++    size_t offset = hello_len;
++    if (session->uid_auth) {
++        size_t auth_len = hello_len == 0U ? 0U : bpf2socks_socks5_build_uid_auth(
++            buf + hello_len, cap - hello_len, session->owner_uid,
++            session->uid_token);
++        if (hello_len == 0U || auth_len == 0U) {
++            errno = EINVAL;
++            return -1;
++        }
++        offset += auth_len;
++    }
++    size_t request_len = bpf2socks_socks5_build_udp_associate_request(
++        buf + offset, cap - offset, session->associate_port);
+     if (hello_len == 0U || request_len == 0U) {
+         errno = EINVAL;
+         return -1;
+     }
+-    session->associate_write_len = hello_len + request_len;
++    session->associate_write_len = offset + request_len;
+     session->associate_write_offset = 0U;
+     return 0;
+ }
+@@ -103,7 +172,7 @@ static int flush_udp_associate_write(struct bpf2socks_udp_client_session *sessio
+     }
+     session->stage = BPF2SOCKS_UDP_SESSION_ASSOC_READ_HELLO;
+     session->associate_read_len = 0U;
+-    session->associate_read_expected = 2U;
++    session->associate_read_expected = session->uid_auth ? 4U : 2U;
+     return 1;
+ }
+ 
+@@ -137,7 +206,11 @@ static int read_udp_associate_bytes(struct bpf2socks_udp_client_session *session
+ static int read_udp_associate_hello(struct bpf2socks_udp_client_session *session) {
+     int result = read_udp_associate_bytes(session);
+     if (result <= 0) return result;
+-    if (session->associate_read_buf[0] != 0x05 || session->associate_read_buf[1] != 0x00) {
++    if (session->associate_read_buf[0] != 0x05 ||
++        session->associate_read_buf[1] != (session->uid_auth ? 0x02 : 0x00) ||
++        (session->uid_auth &&
++            (session->associate_read_buf[2] != 0x01 ||
++                session->associate_read_buf[3] != 0x00))) {
+         errno = EPROTO;
+         return -1;
+     }
+@@ -185,13 +258,23 @@ static int create_udp_associate_relay_socket(
+             &relay_addr_len) < 0) {
+         return -1;
+     }
+-    int udp_fd = socket(relay_addr.ss_family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+-    if (udp_fd < 0) return -1;
+-    bpf2socks_socket_tune_buffers(
+-        udp_fd,
+-        worker->config->udp_socket_buffer_size,
+-        worker->config->udp_socket_buffer_size);
+-    session->udp_fd = udp_fd;
++    int udp_fd = session->udp_fd;
++    if (udp_fd >= 0 && relay_addr.ss_family != worker->socks_addr.ss_family) {
++        /* The announced port belongs to the other family; start over and let
++         * this association lose its UDP attribution rather than its traffic. */
++        close(udp_fd);
++        session->udp_fd = -1;
++        udp_fd = -1;
++    }
++    if (udp_fd < 0) {
++        udp_fd = socket(relay_addr.ss_family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++        if (udp_fd < 0) return -1;
++        bpf2socks_socket_tune_buffers(
++            udp_fd,
++            worker->config->udp_socket_buffer_size,
++            worker->config->udp_socket_buffer_size);
++        session->udp_fd = udp_fd;
++    }
+     session->relay_addr = relay_addr;
+     session->relay_addr_len = relay_addr_len;
+     session->relay_connected = bpf2socks_udp_relay_connect(udp_fd, &relay_addr, relay_addr_len);
+@@ -306,9 +389,11 @@ static int restart_udp_associate(
+     struct bpf2socks_udp_client_session *session) {
+     bpf2socks_udp_epoll_remove(state, session->tcp_fd);
+     if (session->tcp_fd >= 0) close(session->tcp_fd);
+-    if (session->udp_fd >= 0) close(session->udp_fd);
++    /* Keep the pre-bound UID socket: its port stays in the ASSOCIATE request
++     * and the next relay is reachable through the same source port. */
++    if (!session->uid_auth && session->udp_fd >= 0) close(session->udp_fd);
+     session->tcp_fd = -1;
+-    session->udp_fd = -1;
++    if (!session->uid_auth) session->udp_fd = -1;
+     memset(&session->relay_addr, 0, sizeof(session->relay_addr));
+     session->relay_addr_len = 0U;
+     session->relay_connected = false;
+diff --git a/bridge/udp_dns.c b/bridge/udp_dns.c
+index 4f7fb24..d348ade 100644
+--- a/bridge/udp_dns.c
++++ b/bridge/udp_dns.c
+@@ -312,7 +312,7 @@ static int advance_dns_channel(
+                 if (bpf2socks_socks5_parse_hello_reply(channel->read_buf, channel->read_len) < 0) return -1;
+             }
+             channel->write_len = bpf2socks_socks5_build_udp_associate_request(
+-                channel->write_buf, sizeof(channel->write_buf));
++                channel->write_buf, sizeof(channel->write_buf), 0U);
+             if (channel->write_len == 0U) return -1;
+             channel->write_offset = 0U;
+             channel->read_len = 0U;
+diff --git a/bridge/udp_internal.h b/bridge/udp_internal.h
+index 0e32e3e..6e2a669 100644
+--- a/bridge/udp_internal.h
++++ b/bridge/udp_internal.h
+@@ -63,6 +63,12 @@ struct bpf2socks_udp_client_session {
+     struct sockaddr_storage client_addr;
+     socklen_t client_addr_len;
+     uint32_t owner_uid;
++    /* Carry the owner UID in SOCKS5 username/password auth; see socksUidAuth. */
++    bool uid_auth;
++    /* Per-run token that proves the UID claim to the core. */
++    char uid_token[33];
++    /* Local UDP socket port named in the ASSOCIATE request, 0 when absent. */
++    uint16_t associate_port;
+     int tcp_fd;
+     int udp_fd;
+     struct sockaddr_storage relay_addr;
+@@ -76,7 +82,8 @@ struct bpf2socks_udp_client_session {
+     uint8_t associate_retries;
+     /* When to re-check a closed client still receiving replies; 0 means not pending. */
+     uint64_t release_retry_ms;
+-    uint8_t associate_write_buf[32];
++    /* HELLO + AUTH (up to 3 + 2 + 2 + 47) + largest ASSOCIATE request. */
++    uint8_t associate_write_buf[128];
+     size_t associate_write_len;
+     size_t associate_write_offset;
+     uint8_t associate_read_buf[4 + 255 + 2];
+@@ -461,6 +468,11 @@ void bpf2socks_udp_binding_expire_idle(struct bpf2socks_udp_state *state, struct
+ int bpf2socks_udp_flow_open(struct bpf2socks_udp_state *state,
+     struct bpf2socks_bridge_worker *worker, struct bpf2socks_udp_client_session *session);
+ int bpf2socks_udp_associate_build_request(struct bpf2socks_udp_client_session *session);
++
++/* Bind the relay UDP socket before ASSOCIATE so its port can be announced. */
++int bpf2socks_udp_associate_prepare_socket(
++    struct bpf2socks_bridge_worker *worker,
++    struct bpf2socks_udp_client_session *session);
+ int bpf2socks_udp_associate_open(
+     const struct sockaddr *socks_addr,
+     socklen_t socks_addr_len,
+diff --git a/bridge/udp_session.c b/bridge/udp_session.c
+index 42817ec..57bf403 100644
+--- a/bridge/udp_session.c
++++ b/bridge/udp_session.c
+@@ -720,9 +720,14 @@ struct bpf2socks_udp_client_session *bpf2socks_udp_session_get(
+     session->client_addr = packet->client_addr;
+     session->client_addr_len = packet->client_addr_len;
+     session->owner_uid = packet->owner_uid;
++    session->uid_auth = worker->config->socks_uid_auth;
++    snprintf(session->uid_token, sizeof(session->uid_token), "%s",
++             worker->config->socks_uid_token);
+     session->token_lookup_mode = packet->token_lookup_mode;
+     session->last_seen_ms = bpf2socks_now_ms();
+     bool flow = worker->config->flow_metadata_token[0] != 0;
++    if (!flow && session->uid_auth)
++        (void)bpf2socks_udp_associate_prepare_socket(worker, session);
+     if (!flow && bpf2socks_udp_associate_build_request(session) < 0) {
+         bpf2socks_udp_session_close(state, session);
+         session->free_next = state->free_sessions;
+diff --git a/core/config.c b/core/config.c
+index 86fc320..b3360df 100644
+--- a/core/config.c
++++ b/core/config.c
+@@ -186,6 +186,14 @@ int bpf2socks_config_load(
+     }
+     config->enable_ipv6 = bpf2socks_json_bool(json, "enableIpv6", false);
+     config->enable_dns_hijack = bpf2socks_json_bool(json, "enableDnsHijack", false);
++    config->socks_uid_auth = bpf2socks_json_bool(json, "socksUidAuth", false);
++    ok = read_string_field(json, "socksUidToken", false, config->socks_uid_token,
++             sizeof(config->socks_uid_token)) &&
++        ok;
++    if (config->socks_uid_token[0] &&
++        (strlen(config->socks_uid_token) != 32 ||
++            strspn(config->socks_uid_token, "0123456789abcdef") != 32))
++        ok = false;
+     config->debug_stats =
+         bpf2socks_json_bool(json, "debugStats", false) || env_bool_enabled("BPF2SOCKS_DEBUG_STATS");
+     char token_ipv4_prefix[INET_ADDRSTRLEN + 4U] = "";

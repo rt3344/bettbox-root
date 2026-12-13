@@ -1,0 +1,74 @@
+From c26c5d08e29299548a1bf42f98b96e6972bf4a01 Mon Sep 17 00:00:00 2001
+From: Bettbox ROOT <root@bettbox.local>
+Date: Sat, 12 Dec 2026 03:59:25 +0000
+Subject: [PATCH] root: detect TUN2SOCKS interface without sysfs
+
+SELinux labels /sys/class/net as sysfs_net and neverallow forbids
+untrusted apps from reading it, so File("/sys/class/net/<name>").exists()
+is always false in a release build. The app therefore never ran the
+supervised 'up' step after hev created the device: it waited 18 s, killed
+hev and fell back to TUN(ROOT). hev.log proves the device existed
+('socks5 tunnel offload: +tso -uso +jumbo' is printed right after
+TUNSETIFF succeeds).
+
+Use NetworkInterface.getByName() (getifaddrs) and /proc/net/dev instead,
+both readable by untrusted apps, for interface detection and for the
+iface= field in the TUN2SOCKS diagnostic.
+---
+ .../com/appshub/bettbox/plugins/RootPlugin.kt | 25 +++++++++++++++++--
+ 1 file changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index 0fe634f..a35fa4e 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.Mutex
+ import kotlinx.coroutines.sync.withLock
+ import kotlinx.coroutines.withContext
+ import java.io.File
++import java.net.NetworkInterface
+ import java.util.concurrent.TimeUnit
+ 
+ /**
+@@ -334,7 +335,7 @@ object RootPlugin {
+                 stopInternal(blocking = true)
+                 return false
+             }
+-            if (!upIssued && File("/sys/class/net/$tunName").exists()) {
++            if (!upIssued && interfaceExists(tunName)) {
+                 upIssued = true
+                 val (code, text) = runT2sUp(workDir, tunName, ipv6, dns)
+                 upOutput = text
+@@ -892,8 +893,28 @@ object RootPlugin {
+     }
+ 
+     /** One-line state for the app log when a TUN2SOCKS start fails. */
++    /**
++     * SELinux labels /sys/class/net as sysfs_net and neverallow forbids
++     * untrusted apps from reading it, so File.exists() there is always false
++     * on a release build. getifaddrs (NetworkInterface) and /proc/net/dev are
++     * allowed, and hev assigns the IPv4 address right after TUNSETIFF.
++     */
++    private fun interfaceExists(name: String): Boolean {
++        if (runCatching {
++                NetworkInterface.getByName(name) != null
++            }.getOrDefault(false)
++        ) {
++            return true
++        }
++        return runCatching {
++            File("/proc/net/dev").useLines { lines ->
++                lines.any { line -> line.substringBefore(':').trim() == name }
++            }
++        }.getOrDefault(false)
++    }
++
+     private fun t2sDiag(workDir: File, tunName: String): String {
+-        val iface = if (File("/sys/class/net/$tunName").exists()) "present" else "absent"
++        val iface = if (interfaceExists(tunName)) "present" else "absent"
+         val hev = runCatching {
+             File(workDir, "hev.log").readLines().takeLast(4).joinToString(" | ")
+         }.getOrDefault("")
+-- 
+2.56.1
+

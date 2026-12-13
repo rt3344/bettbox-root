@@ -1,0 +1,51 @@
+From 79c44b87a5d52669d8398e7451794756b68c5aa6 Mon Sep 17 00:00:00 2001
+From: Bettbox Root <root@localhost>
+Date: Sat, 12 Dec 2026 08:38:41 +0000
+Subject: [PATCH] root: cover hostless FCM detection in tests
+
+---
+ core/connections_test.go | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/core/connections_test.go b/core/connections_test.go
+index f649547..fd4065c 100644
+--- a/core/connections_test.go
++++ b/core/connections_test.go
+@@ -87,13 +87,16 @@ func TestSummarizeConnections(t *testing.T) {
+ 	joinFakeTracker(t, &constant.Metadata{NetWork: constant.TCP, Host: "mtalk.Google.com", DstPort: 5228}, start.Add(time.Minute))
+ 	joinFakeTracker(t, &constant.Metadata{NetWork: constant.TCP, Host: "alt1-mtalk.google.com", DstPort: 5230}, start)
+ 	joinFakeTracker(t, &constant.Metadata{NetWork: constant.TCP, Host: "www.google.com", DstPort: 443}, start.Add(-time.Hour))
+-	joinFakeTracker(t, &constant.Metadata{NetWork: constant.UDP, Host: "example.com", DstPort: 5228}, start.Add(-time.Hour))
++	joinFakeTracker(t, &constant.Metadata{NetWork: constant.UDP, Host: "example.com", DstPort: 443}, start.Add(-time.Hour))
+ 	joinFakeTracker(t, &constant.Metadata{NetWork: constant.TCP, Host: "mtalk.google.com", DstPort: 443}, start.Add(-30*time.Minute))
++	// A backend without fake-IP (BPF2SOCKS) reports no host, only the
++	// Google MCS port. This must still be recognized as FCM.
++	joinFakeTracker(t, &constant.Metadata{NetWork: constant.TCP, DstPort: 5228}, start.Add(-45*time.Minute))
+ 	summary := summarizeConnections()
+-	if summary.Total != 5 || summary.TCP != 4 || summary.UDP != 1 {
++	if summary.Total != 6 || summary.TCP != 5 || summary.UDP != 1 {
+ 		t.Fatalf("summary = %+v", summary)
+ 	}
+-	want := start.Add(-30 * time.Minute).UnixMilli()
++	want := start.Add(-45 * time.Minute).UnixMilli()
+ 	if summary.FcmStart != want {
+ 		t.Fatalf("fcm start = %d, want %d", summary.FcmStart, want)
+ 	}
+@@ -111,7 +114,13 @@ func TestIsFcmConnection(t *testing.T) {
+ 		{"alt1-mtalk.google.com", 443, true},
+ 		{"www.google.com", 443, false},
+ 		{"example-mtalk.google.com.evil.com", 443, false},
+-		{"example.com", 5228, false},
++		// Any destination on the Google MCS ports is FCM, even without a
++		// host: backends without fake-IP only expose the real IP.
++		{"example.com", 5228, true},
++		{"", 5228, true},
++		{"", 5229, true},
++		{"", 5230, true},
++		{"", 443, false},
+ 		{"mtalk.google.com", 80, false},
+ 	} {
+ 		got := isFcmConnection(&constant.Metadata{Host: c.host, DstPort: c.port})
+-- 
+2.56.1
+

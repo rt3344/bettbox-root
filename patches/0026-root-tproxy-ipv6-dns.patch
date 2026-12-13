@@ -1,0 +1,74 @@
+From 5715275d0f284a8d041aa0b9312891e778ad8562 Mon Sep 17 00:00:00 2001
+From: Bettbox Root <root@bettbox.local>
+Date: Sun, 13 Dec 2026 03:53:50 +0000
+Subject: [PATCH] root: hijack IPv6 DNS in TPROXY and hybrid
+
+TPROXY and hybrid return IPv6 :53 in the mangle chain, so DNS stays out
+of the transparent proxy but still reaches the real resolver. Pass the
+core's [::1] relay address to the root helper and install an ip6tables
+nat chain that DNATs IPv6 :53 to it, matching TUN2SOCKS. The helper keeps
+IPv4 DNS on the TPROXY chain and leaves hybrid IPv4 DNS on the REDIRECT
+chain; the IPv6 chain excludes the app/root UIDs and ::1 itself.
+---
+ .../com/appshub/bettbox/plugins/RootPlugin.kt | 20 +++++++++++++++++--
+ 1 file changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index fcb0f17..ee974d2 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -757,7 +757,9 @@ object RootPlugin {
+             )
+             return false
+         }
+-        val dns = waitForDnsListen().v4
++        val dnsListen = waitForDnsListen()
++        val dns = dnsListen.v4
++        val dns6 = dnsListen.v6
+         val uid = Process.myUid().toString()
+         val pid = Process.myPid().toString()
+ 
+@@ -771,8 +773,14 @@ object RootPlugin {
+             append(' ').append(shellQuote(pid))
+             append(' ').append(shellQuote(dns))
+             append(' ').append(shellQuote(TPROXY_TMP_BINARY))
++            append(' ').append(shellQuote(dns6))
+         }
+ 
++        Log.i(
++            TAG,
++            "Root TPROXY DNS listener: ${dns.ifBlank { "(none)" }}" +
++                " / IPv6 relay: ${dns6.ifBlank { "(none)" }}"
++        )
+         Log.i(TAG, "Starting root TPROXY: $command")
+         val child = try {
+             ProcessBuilder("su", "-c", command)
+@@ -879,7 +887,9 @@ object RootPlugin {
+             )
+             return false
+         }
+-        val dns = waitForDnsListen().v4
++        val dnsListen = waitForDnsListen()
++        val dns = dnsListen.v4
++        val dns6 = dnsListen.v6
+         val uid = Process.myUid().toString()
+         val pid = Process.myPid().toString()
+ 
+@@ -894,8 +904,14 @@ object RootPlugin {
+             append(' ').append(shellQuote(pid))
+             append(' ').append(shellQuote(dns))
+             append(' ').append(shellQuote(TPROXY_TMP_BINARY))
++            append(' ').append(shellQuote(dns6))
+         }
+ 
++        Log.i(
++            TAG,
++            "Root HYBRID DNS listener: ${dns.ifBlank { "(none)" }}" +
++                " / IPv6 relay: ${dns6.ifBlank { "(none)" }}"
++        )
+         Log.i(TAG, "Starting root HYBRID: $command")
+         val child = try {
+             ProcessBuilder("su", "-c", command)
+-- 
+2.56.1
+

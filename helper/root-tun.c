@@ -1,0 +1,2746 @@
+/*
+ * Bettbox root TUN helper.
+ *
+ * Runs as root. Opens /dev/net/tun, configures the interface and hands the
+ * descriptor to the app process over the abstract unix socket created by
+ * RootPlugin.kt. Policy routing is installed only after the app has started
+ * its in-process TUN stack (the app writes <work>/root-tun.go), so traffic is
+ * never redirected into a tunnel that has no reader.
+ *
+ * The helper stays alive as a watchdog: when the app process disappears it
+ * removes every rule/route it installed and closes the descriptor.
+ *
+ * Modes:
+ *   run <socket> <tun> <ipv4-cidr> <mtu> <uid> <pid> <work> <dns> [ipv6-cidr]
+ *   redir <work> <port> <uid> <pid> <dns>
+ *   tproxy <work> <mixed> <port> <uid> <pid> <dns>
+ *          <hev-tproxy-binary> [dns6]
+ *   hybrid <work> <redir-port> <mixed> <tproxy-port> <uid> <pid> <dns>
+ *          <hev-tproxy-binary> [dns6]
+ *   bpf2socks <work> <mixed> <bridge> <uid> <pid> <bpf2socks-binary>
+ *   cleanup <work>
+ *
+ * ipv6-cidr may be "-" when IPv6 capture is disabled. In that case IPv6 is
+ * black-holed while the tunnel is active instead of leaking around it.
+ */
+
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/if.h>
+#include <linux/if_tun.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+
+/* Tests point this at a stub; the device always uses the platform binary. */
+#ifndef IP_PATH
+#define IP_PATH "/system/bin/ip"
+#endif
+
+#define TABLE "100"
+#define PREF_BYPASS_APP "8800"
+#define PREF_BYPASS_ROOT "8801"
+#define PREF_BYPASS_MARK "8802"
+#define PREF_TUN4 "8810"
+#define PREF_TUN4_HI "8811"
+#define PREF_TUN6 "8812"
+#define PREF_TUN6_HI "8813"
+#define FWMARK "0x2020"
+#define CHAIN_NAME "BETTBOX_TUN"
+#define REDIR_CHAIN "BETTBOX_REDIR"
+#define QUIC_CHAIN "BETTBOX_QUIC"
+#define REDIR6_CHAIN "BETTBOX_REDIR6"
+#define TPROXY_CHAIN "BETTBOX_TPROXY"
+#define TPROXY_TABLE "1088"
+#define TPROXY_MARK "0x4b42"
+#define TPROXY_MARK_MASK "0xffff"
+#define PREF_TPROXY4 "8830"
+#define PREF_TPROXY6 "8831"
+
+/*
+ * Access-control capture rules. IPv4 and IPv6 use the same preference
+ * numbers (the two rule tables are independent). 8900..9923 stays below the
+ * Android netd range (10000+) and above the legacy TUN/TPROXY preferences.
+ */
+#define PREF_ACCESS_BASE 8900
+#define MAX_ACCESS_RANGES 1024
+#define MAX_ACCESS_UIDS 8192
+
+enum cleanup_scope {
+    CLEAN_ALL,
+    CLEAN_TUN,
+    CLEAN_REDIR,
+    CLEAN_TPROXY,
+    CLEAN_HYBRID,
+    CLEAN_BPF,
+};
+
+static FILE *g_log;
+static char g_work[PATH_MAX];
+static char g_pid_path[PATH_MAX];
+static bool g_pid_written;
+static enum cleanup_scope g_scope = CLEAN_ALL;
+static int g_tun_fd = -1;
+static volatile sig_atomic_t g_stop;
+static volatile sig_atomic_t g_child_pid;
+static bool g_child_graceful;
+
+struct uid_range {
+    unsigned long long start;
+    unsigned long long end;
+};
+
+static struct uid_range g_access_ranges[MAX_ACCESS_RANGES];
+static size_t g_access_range_count;
+static unsigned long long g_access_uids[MAX_ACCESS_UIDS];
+static size_t g_access_uid_count;
+static int g_access_mode = 2; /* 2 global, 1 allow, 0 deny (bpf2socks) */
+static bool g_access_loaded;
+
+static void cleanup_all(void);
+static void cleanup_rules(enum cleanup_scope scope);
+
+static void log_msg(const char *fmt, ...) {
+    char line[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+
+    if (g_log) {
+        time_t now = time(NULL);
+        struct tm tm;
+        localtime_r(&now, &tm);
+        fprintf(g_log, "%02d:%02d:%02d %s\n", tm.tm_hour, tm.tm_min,
+                tm.tm_sec, line);
+        fflush(g_log);
+    }
+    fprintf(stderr, "%s\n", line);
+}
+
+static void write_error(const char *fmt, ...) {
+    char msg[768];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+
+    log_msg("ERROR: %s", msg);
+    if (g_work[0] != '\0') {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/root.status", g_work);
+        FILE *file = fopen(path, "w");
+        if (file) {
+            fprintf(file, "ERROR: %s\n", msg);
+            fclose(file);
+        }
+    }
+}
+
+static void access_path(const char *name, char *out, size_t size) {
+    snprintf(out, size, "%s/%s", g_work, name);
+}
+
+static void cleanup_access_prefs(void);
+
+static void add_access_range(unsigned long long start,
+                             unsigned long long end) {
+    if (start < 1ULL) {
+        start = 1ULL;
+    }
+    if (end > 4294967294ULL) {
+        end = 4294967294ULL;
+    }
+    if (start > end) {
+        return;
+    }
+    if (g_access_range_count >= MAX_ACCESS_RANGES) {
+        static bool warned;
+        if (!warned) {
+            log_msg("access control: more than %d ranges, extra ranges ignored",
+                    MAX_ACCESS_RANGES);
+            warned = true;
+        }
+        return;
+    }
+    g_access_ranges[g_access_range_count].start = start;
+    g_access_ranges[g_access_range_count].end = end;
+    g_access_range_count++;
+}
+
+static bool first_access_range(char *out, size_t size) {
+    if (g_access_range_count == 0) {
+        return false;
+    }
+    snprintf(out, size, "%llu-%llu", g_access_ranges[0].start,
+             g_access_ranges[0].end);
+    return true;
+}
+
+static void default_access_ranges(unsigned long long app_uid) {
+    g_access_range_count = 0;
+    if (app_uid > 1ULL) {
+        add_access_range(1ULL, app_uid - 1ULL);
+    }
+    if (app_uid < 4294967294ULL) {
+        add_access_range(app_uid + 1ULL, 4294967294ULL);
+    }
+}
+
+static bool parse_access_range(const char *line, struct uid_range *out) {
+    char *end = NULL;
+    errno = 0;
+    unsigned long long low = strtoull(line, &end, 10);
+    if (errno != 0 || end == line || *end != '-') {
+        return false;
+    }
+    const char *high_start = end + 1;
+    unsigned long long high = strtoull(high_start, &end, 10);
+    if (errno != 0 || end == high_start || high > 4294967294ULL) {
+        return false;
+    }
+    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') {
+        end++;
+    }
+    if (*end != '\0') {
+        return false;
+    }
+    if (low < 1ULL) {
+        low = 1ULL;
+    }
+    if (low > high) {
+        return false;
+    }
+    out->start = low;
+    out->end = high;
+    return true;
+}
+
+/*
+ * Load the access-control files written by RootPlugin.kt. Missing
+ * access-ranges means an older build: keep the historical two-range split
+ * around the app UID. An existing but empty file is meaningful (allow mode
+ * with no selected apps captures nothing).
+ */
+static void load_access_config(const char *uid_text) {
+    if (g_access_loaded) {
+        return;
+    }
+    g_access_loaded = true;
+
+    unsigned long long app_uid = strtoull(uid_text, NULL, 10);
+
+    /*
+     * A backend switch must not inherit the previous backend's UID rules.
+     * cleanup_rules() already does this for the TUN scope; doing it here as
+     * well makes REDIRECT/TPROXY/BPF starts self-cleaning even when the app
+     * skipped its explicit cleanup command.
+     */
+    cleanup_access_prefs();
+
+    char path[PATH_MAX];
+
+    access_path("access-mode", path, sizeof(path));
+    FILE *file = fopen(path, "r");
+    if (file != NULL) {
+        char line[32] = {0};
+        if (fgets(line, sizeof(line), file) != NULL) {
+            if (strncmp(line, "allow", 5) == 0) {
+                g_access_mode = 1;
+            } else if (strncmp(line, "deny", 4) == 0) {
+                g_access_mode = 0;
+            } else {
+                g_access_mode = 2;
+            }
+        }
+        fclose(file);
+    }
+
+    access_path("access-ranges", path, sizeof(path));
+    bool ranges_present = access(path, F_OK) == 0;
+    g_access_range_count = 0;
+    if (ranges_present && (file = fopen(path, "r")) != NULL) {
+        char line[128];
+        while (fgets(line, sizeof(line), file) != NULL) {
+            struct uid_range range;
+            if (parse_access_range(line, &range)) {
+                add_access_range(range.start, range.end);
+            } else if (line[0] != '\n' && line[0] != '\r' &&
+                       line[0] != '\0') {
+                log_msg("access control: invalid range ignored: %s", line);
+            }
+        }
+        fclose(file);
+    } else if (!ranges_present) {
+        default_access_ranges(app_uid);
+    }
+
+    access_path("access-uids", path, sizeof(path));
+    g_access_uid_count = 0;
+    if ((file = fopen(path, "r")) != NULL) {
+        char line[64];
+        while (fgets(line, sizeof(line), file) != NULL) {
+            char *end = NULL;
+            errno = 0;
+            unsigned long long uid = strtoull(line, &end, 10);
+            if (errno != 0 || end == line || uid > 4294967294ULL) {
+                continue;
+            }
+            if (g_access_uid_count >= MAX_ACCESS_UIDS) {
+                static bool warned;
+                if (!warned) {
+                    log_msg("access control: more than %d UIDs, extra UIDs ignored",
+                            MAX_ACCESS_UIDS);
+                    warned = true;
+                }
+                break;
+            }
+            g_access_uids[g_access_uid_count++] = uid;
+        }
+        fclose(file);
+    }
+
+    /*
+     * Record the number of preferences before installing any rule. Cleanup
+     * reads this file even when the helper dies halfway through.
+     */
+    access_path("access-prefs", path, sizeof(path));
+    if ((file = fopen(path, "w")) != NULL) {
+        fprintf(file, "%zu\n", g_access_range_count);
+        fclose(file);
+    }
+
+    log_msg("access control: mode=%d ranges=%zu uids=%zu",
+            g_access_mode, g_access_range_count, g_access_uid_count);
+}
+
+static void fail(const char *fmt, ...) __attribute__((noreturn));
+static void fail(const char *fmt, ...) {
+    char msg[768];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+
+    write_error("%s", msg);
+    cleanup_all();
+    exit(1);
+}
+
+static void on_signal(int sig) {
+    (void) sig;
+    g_stop = 1;
+}
+
+static void install_signals(void) {
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = on_signal;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGINT, &action, NULL);
+    sigaction(SIGHUP, &action, NULL);
+    signal(SIGPIPE, SIG_IGN);
+}
+
+static void sleep_ms(long ms) {
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (ms % 1000) * 1000000L;
+    while (nanosleep(&ts, &ts) < 0 && errno == EINTR && !g_stop) {
+    }
+}
+
+static int runv(const char *path, const char *const *args) {
+    if (g_log) {
+        fflush(g_log);
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        log_msg("fork %s failed: %s", path, strerror(errno));
+        return -1;
+    }
+    if (pid == 0) {
+        int out = g_log ? fileno(g_log) : open("/dev/null", O_WRONLY);
+        if (out >= 0) {
+            dup2(out, STDOUT_FILENO);
+            dup2(out, STDERR_FILENO);
+        }
+        /* Absolute paths behave as before; bare names fall back to PATH. */
+        execvp(path, (char *const *) args);
+        _exit(127);
+    }
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            return -1;
+        }
+    }
+    if (!WIFEXITED(status)) {
+        return -1;
+    }
+    return WEXITSTATUS(status);
+}
+
+static int run_ip(int family, const char *const *args) {
+    const char *argv[24];
+    int n = 0;
+    argv[n++] = IP_PATH;
+    if (family == 6) {
+        argv[n++] = "-6";
+    }
+    for (int i = 0; args[i] != NULL && n < 23; i++) {
+        argv[n++] = args[i];
+    }
+    argv[n] = NULL;
+    return runv(IP_PATH, argv);
+}
+
+static const char *iptables_path(int family) {
+    static const char *v4_paths[] = {
+        "/system/bin/iptables", "/vendor/bin/iptables",
+        "/system/xbin/iptables", NULL,
+    };
+    static const char *v6_paths[] = {
+        "/system/bin/ip6tables", "/vendor/bin/ip6tables",
+        "/system/xbin/ip6tables", NULL,
+    };
+    const char *const *paths = family == 6 ? v6_paths : v4_paths;
+    for (int i = 0; paths[i] != NULL; i++) {
+        if (access(paths[i], X_OK) == 0) {
+            return paths[i];
+        }
+    }
+    return family == 6 ? "ip6tables" : "iptables";
+}
+
+static int run_iptables(int family, const char *const *args) {
+    const char *argv[24];
+    int n = 0;
+    argv[n++] = iptables_path(family);
+    /* netd may hold the xtables lock; don't let the helper hang forever. */
+    argv[n++] = "-w";
+    argv[n++] = "2";
+    for (int i = 0; args[i] != NULL && n < 23; i++) {
+        argv[n++] = args[i];
+    }
+    argv[n] = NULL;
+    return runv(argv[0], argv);
+}
+
+static void delete_pref(int family, const char *pref) {
+    const char *args[] = {"rule", "del", "pref", pref, NULL};
+    for (int i = 0; i < 32; i++) {
+        if (run_ip(family, args) != 0) {
+            break;
+        }
+    }
+}
+
+static size_t read_access_pref_count(void) {
+    char path[PATH_MAX];
+    access_path("access-prefs", path, sizeof(path));
+    FILE *file = fopen(path, "r");
+    if (file == NULL) {
+        return 0;
+    }
+    unsigned long long count = 0;
+    if (fscanf(file, "%llu", &count) != 1) {
+        count = 0;
+    }
+    fclose(file);
+    if (count > MAX_ACCESS_RANGES) {
+        count = MAX_ACCESS_RANGES;
+    }
+    return (size_t) count;
+}
+
+static void cleanup_access_prefs(void) {
+    size_t count = read_access_pref_count();
+    for (size_t i = 0; i < count; i++) {
+        char pref[32];
+        snprintf(pref, sizeof(pref), "%d", PREF_ACCESS_BASE + (int) i);
+        const char *args[] = {"rule", "del", "pref", pref, NULL};
+        run_ip(4, args);
+        run_ip(6, args);
+    }
+    char path[PATH_MAX];
+    access_path("access-prefs", path, sizeof(path));
+    unlink(path);
+}
+
+static void flush_table(int family, const char *table) {
+    const char *args[] = {"route", "flush", "table", table, NULL};
+    run_ip(family, args);
+}
+
+static void cleanup_iptables_chain(int family, bool mangle) {
+    const char *table = mangle ? "mangle" : "nat";
+    const char *delete_rule[] = {"-t", table, "-D", "OUTPUT", "-j",
+                                 CHAIN_NAME, NULL};
+    for (int i = 0; i < 8; i++) {
+        if (run_iptables(family, delete_rule) != 0) {
+            break;
+        }
+    }
+    const char *flush[] = {"-t", table, "-F", CHAIN_NAME, NULL};
+    run_iptables(family, flush);
+    const char *remove[] = {"-t", table, "-X", CHAIN_NAME, NULL};
+    run_iptables(family, remove);
+}
+
+/*
+ * Removes a chain hooked into a built-in target. `table` is nat, mangle or
+ * filter; `builtin` is the hook (OUTPUT, PREROUTING).
+ */
+static void cleanup_hook_chain(int family, const char *table,
+                               const char *builtin, const char *chain) {
+    const char *delete_rule[] = {"-t", table, "-D", builtin, "-j", chain,
+                                 NULL};
+    for (int i = 0; i < 8; i++) {
+        if (run_iptables(family, delete_rule) != 0) {
+            break;
+        }
+    }
+    const char *flush[] = {"-t", table, "-F", chain, NULL};
+    run_iptables(family, flush);
+    const char *remove[] = {"-t", table, "-X", chain, NULL};
+    run_iptables(family, remove);
+}
+
+/* Removes an OUTPUT-hooked chain used by the REDIRECT backend. */
+static void cleanup_output_chain(int family, const char *table,
+                                 const char *chain) {
+    cleanup_hook_chain(family, table, "OUTPUT", chain);
+}
+
+static void cleanup_rules(enum cleanup_scope scope) {
+    static const char *prefs[] = {
+        PREF_BYPASS_APP, PREF_BYPASS_ROOT, PREF_BYPASS_MARK,
+        PREF_TUN4, PREF_TUN4_HI, PREF_TUN6, PREF_TUN6_HI,
+    };
+
+    if (scope == CLEAN_ALL || scope == CLEAN_TUN) {
+        for (size_t i = 0; i < sizeof(prefs) / sizeof(prefs[0]); i++) {
+            delete_pref(4, prefs[i]);
+            delete_pref(6, prefs[i]);
+        }
+        cleanup_access_prefs();
+        flush_table(4, TABLE);
+        flush_table(6, TABLE);
+        cleanup_iptables_chain(4, false);
+        cleanup_iptables_chain(6, false);
+        cleanup_iptables_chain(4, true);
+        cleanup_iptables_chain(6, true);
+    }
+    if (scope == CLEAN_ALL || scope == CLEAN_REDIR || scope == CLEAN_HYBRID) {
+        cleanup_output_chain(4, "nat", REDIR_CHAIN);
+        cleanup_output_chain(4, "filter", QUIC_CHAIN);
+        cleanup_output_chain(6, "filter", REDIR6_CHAIN);
+        /* Left behind when a TUN2SOCKS helper died before its down hook. */
+        cleanup_output_chain(4, "nat", "BETTBOX_T2S_DNS");
+        cleanup_output_chain(6, "nat", "BETTBOX_T2S_DNS6");
+    }
+    if (scope == CLEAN_ALL || scope == CLEAN_TPROXY || scope == CLEAN_HYBRID) {
+        delete_pref(4, PREF_TPROXY4);
+        delete_pref(6, PREF_TPROXY6);
+        flush_table(4, TPROXY_TABLE);
+        flush_table(6, TPROXY_TABLE);
+        cleanup_hook_chain(4, "mangle", "OUTPUT", TPROXY_CHAIN);
+        cleanup_hook_chain(6, "mangle", "OUTPUT", TPROXY_CHAIN);
+        cleanup_hook_chain(4, "mangle", "PREROUTING", TPROXY_CHAIN);
+        cleanup_hook_chain(6, "mangle", "PREROUTING", TPROXY_CHAIN);
+        /* TPROXY reuses the TUN DNS chain name; only one backend runs. */
+        cleanup_output_chain(4, "nat", CHAIN_NAME);
+        cleanup_output_chain(6, "nat", CHAIN_NAME);
+    }
+}
+
+static bool read_pid_file(const char *path, pid_t *out) {
+    FILE *file = fopen(path, "r");
+    if (file == NULL) {
+        return false;
+    }
+    long pid = -1;
+    bool ok = fscanf(file, "%ld", &pid) == 1 && pid > 1;
+    fclose(file);
+    if (!ok) {
+        return false;
+    }
+    *out = (pid_t) pid;
+    return true;
+}
+
+static bool pid_cmdline_has(pid_t pid, const char *marker) {
+    if (marker == NULL || marker[0] == '\0') {
+        return true;
+    }
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/cmdline", (int) pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    char buffer[4096];
+    ssize_t n = read(fd, buffer, sizeof(buffer) - 1);
+    close(fd);
+    if (n <= 0) {
+        return false;
+    }
+    buffer[n] = '\0';
+    for (ssize_t i = 0; i < n; i++) {
+        if (buffer[i] == '\0') {
+            buffer[i] = ' ';
+        }
+    }
+    return strstr(buffer, marker) != NULL;
+}
+
+/* Stops a process recorded in a pid file without signalling a reused pid. */
+static void kill_pid_file(const char *path, const char *marker) {
+    pid_t pid = 0;
+    if (!read_pid_file(path, &pid) || pid == getpid()) {
+        return;
+    }
+    if (!pid_cmdline_has(pid, marker)) {
+        return;
+    }
+    log_msg("stopping recorded child %d (%s)", (int) pid, marker);
+    kill(pid, SIGTERM);
+    int waited = 0;
+    while (waited < 10000) {
+        if (kill(pid, 0) != 0 && errno == ESRCH) {
+            return;
+        }
+        sleep_ms(100);
+        waited += 100;
+    }
+    kill(pid, SIGKILL);
+}
+
+static void stop_child(void) {
+    pid_t pid = (pid_t) g_child_pid;
+    if (pid <= 1) {
+        return;
+    }
+    log_msg("stopping child %d", (int) pid);
+    kill(pid, SIGTERM);
+    int waited = 0;
+    int status = 0;
+    while (waited < 10000) {
+        pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid || (r < 0 && errno == ECHILD)) {
+            g_child_graceful = r == pid && WIFEXITED(status) &&
+                               WEXITSTATUS(status) == 0;
+            g_child_pid = 0;
+            return;
+        }
+        sleep_ms(100);
+        waited += 100;
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, &status, 0);
+    g_child_graceful = false;
+    g_child_pid = 0;
+}
+
+/* Returns true while the recorded child is alive; clears g_child_pid when it
+ * exits, so the monitor loop can report the failure. */
+static bool child_alive(void) {
+    pid_t pid = (pid_t) g_child_pid;
+    if (pid <= 1) {
+        return false;
+    }
+    int status = 0;
+    pid_t r = waitpid(pid, &status, WNOHANG);
+    if (r == pid) {
+        log_msg("child %d exited (status %d)", (int) pid,
+                WIFEXITED(status) ? WEXITSTATUS(status) : status);
+        g_child_graceful = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        g_child_pid = 0;
+        return false;
+    }
+    return r == 0;
+}
+
+static pid_t spawn_child(char *const argv[], const char *log_path) {
+    if (g_log) {
+        fflush(g_log);
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        log_msg("fork %s failed: %s", argv[0], strerror(errno));
+        return -1;
+    }
+    if (pid == 0) {
+        setpgid(0, 0);
+        int in = open("/dev/null", O_RDONLY);
+        if (in >= 0) {
+            dup2(in, STDIN_FILENO);
+        }
+        int out = open(log_path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+        if (out < 0) {
+            out = open("/dev/null", O_WRONLY);
+        }
+        if (out >= 0) {
+            dup2(out, STDOUT_FILENO);
+            dup2(out, STDERR_FILENO);
+        }
+        signal(SIGPIPE, SIG_DFL);
+        execv(argv[0], argv);
+        _exit(127);
+    }
+
+    g_child_pid = pid;
+    g_child_graceful = false;
+    sleep_ms(200);
+    int status = 0;
+    pid_t r = waitpid(pid, &status, WNOHANG);
+    if (r == pid) {
+        log_msg("child %s exited during startup (status %d)", argv[0],
+                WIFEXITED(status) ? WEXITSTATUS(status) : status);
+        g_child_pid = 0;
+        return -1;
+    }
+    log_msg("started child %d: %s", (int) pid, argv[0]);
+    return pid;
+}
+
+static int run_timed(char *const argv[], int timeout_ms, const char *log_path) {
+    if (g_log) {
+        fflush(g_log);
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        return -1;
+    }
+    if (pid == 0) {
+        int in = open("/dev/null", O_RDONLY);
+        if (in >= 0) {
+            dup2(in, STDIN_FILENO);
+        }
+        int out = open(log_path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+        if (out < 0) {
+            out = open("/dev/null", O_WRONLY);
+        }
+        if (out >= 0) {
+            dup2(out, STDOUT_FILENO);
+            dup2(out, STDERR_FILENO);
+        }
+        execv(argv[0], argv);
+        _exit(127);
+    }
+
+    int waited = 0;
+    int status = 0;
+    while (waited < timeout_ms) {
+        pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid) {
+            if (!WIFEXITED(status)) {
+                return -1;
+            }
+            return WEXITSTATUS(status);
+        }
+        sleep_ms(100);
+        waited += 100;
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, &status, 0);
+    return -1;
+}
+
+static void log_file_tail(const char *path, int lines) {
+    FILE *file = fopen(path, "r");
+    if (file == NULL) {
+        return;
+    }
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return;
+    }
+    long size = ftell(file);
+    long start = size > 8192 ? size - 8192 : 0;
+    if (start < 0 || fseek(file, start, SEEK_SET) != 0) {
+        fclose(file);
+        return;
+    }
+    char buffer[8193];
+    size_t n = fread(buffer, 1, 8192, file);
+    fclose(file);
+    buffer[n] = '\0';
+    char *p = buffer + n;
+    int count = 0;
+    while (p > buffer && count < lines) {
+        p--;
+        if (*p == '\n') {
+            count++;
+        }
+    }
+    if (p > buffer) {
+        p++;
+    }
+    log_msg("tail %s: %s", path, p);
+}
+
+/*
+ * A helper that was just killed can finish its cleanup after a newer helper
+ * has already installed its own rules. Only the process named by the current
+ * pid file may remove the shared policy routing; a superseded helper just
+ * closes its descriptor and leaves the new rules alone.
+ */
+static bool owns_rules(void) {
+    if (!g_pid_written || g_pid_path[0] == '\0') {
+        return true;
+    }
+    FILE *file = fopen(g_pid_path, "r");
+    if (!file) {
+        return true;
+    }
+    long pid = -1;
+    if (fscanf(file, "%ld", &pid) != 1) {
+        pid = -1;
+    }
+    fclose(file);
+    return pid <= 0 || pid == (long) getpid();
+}
+
+#define BPF_TMP_BINARY "/data/local/tmp/bettbox-bpf2socks"
+
+static void unlink_work_file(const char *name) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/%s", g_work, name);
+    unlink(path);
+}
+
+/*
+ * bpf2socks pins BPF objects and replaces cgroup hooks; only its own --stop
+ * restores the original attachment. Run it even when the process is already
+ * gone so a SIGKILLed helper cannot leave the cgroup program detached.
+ */
+static void stop_bpf2socks_recorded(void) {
+    char config[PATH_MAX];
+    char pid_path[PATH_MAX];
+    char log_path[PATH_MAX];
+    snprintf(config, sizeof(config), "%s/bpf2socks.json", g_work);
+    snprintf(pid_path, sizeof(pid_path), "%s/root-bpf2socks-child.pid", g_work);
+    snprintf(log_path, sizeof(log_path), "%s/bpf2socks.log", g_work);
+    if (access(config, F_OK) != 0) {
+        return;
+    }
+    kill_pid_file(pid_path, "bpf2socks");
+    if (access(BPF_TMP_BINARY, X_OK) != 0) {
+        return;
+    }
+    char *argv[] = {BPF_TMP_BINARY, "--stop", "--config", config,
+                    "--pid", pid_path, NULL};
+    int code = run_timed(argv, 20000, log_path);
+    log_msg("bpf2socks --stop exit=%d", code);
+}
+
+static void cleanup_all(void) {
+    /* Our own child must die no matter who owns the shared rules. */
+    stop_child();
+
+    if (!owns_rules()) {
+        log_msg("newer helper owns the rules; skip cleanup");
+        if (g_tun_fd >= 0) {
+            close(g_tun_fd);
+            g_tun_fd = -1;
+        }
+        return;
+    }
+
+    if (g_scope == CLEAN_ALL || g_scope == CLEAN_TPROXY) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/root-tproxy-child.pid", g_work);
+        kill_pid_file(path, "hev-socks5-tproxy");
+    }
+    if (g_scope == CLEAN_ALL || g_scope == CLEAN_HYBRID) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/root-hybrid-child.pid", g_work);
+        kill_pid_file(path, "hev-socks5-tproxy");
+    }
+    if (g_scope == CLEAN_ALL || g_scope == CLEAN_BPF) {
+        stop_bpf2socks_recorded();
+    }
+
+    cleanup_rules(g_scope);
+
+    if (g_tun_fd >= 0) {
+        close(g_tun_fd);
+        g_tun_fd = -1;
+    }
+    if (g_work[0] != '\0') {
+        if (g_scope == CLEAN_ALL || g_scope == CLEAN_TUN) {
+            unlink_work_file("root-tun.ready");
+            unlink_work_file("root-tun.go");
+            unlink_work_file("root-tun.pid");
+        }
+        if (g_scope == CLEAN_ALL || g_scope == CLEAN_REDIR) {
+            unlink_work_file("root-redir.ready");
+            unlink_work_file("root-redir.pid");
+        }
+        if (g_scope == CLEAN_ALL || g_scope == CLEAN_TPROXY) {
+            unlink_work_file("root-tproxy.ready");
+            unlink_work_file("root-tproxy.pid");
+            unlink_work_file("root-tproxy-child.pid");
+        }
+        if (g_scope == CLEAN_ALL || g_scope == CLEAN_HYBRID) {
+            unlink_work_file("root-hybrid.ready");
+            unlink_work_file("root-hybrid.pid");
+            unlink_work_file("root-hybrid-child.pid");
+        }
+        if (g_scope == CLEAN_ALL || g_scope == CLEAN_BPF) {
+            unlink_work_file("root-bpf2socks.ready");
+            unlink_work_file("root-bpf2socks.pid");
+            unlink_work_file("root-bpf2socks-child.pid");
+            unlink_work_file("bpf2socks.json");
+        }
+    }
+    log_msg("cleanup done (scope %d)", (int) g_scope);
+}
+
+static int open_tun(const char *name) {
+    int fd = open("/dev/net/tun", O_RDWR | O_CLOEXEC);
+    if (fd < 0 && (errno == ENOENT || errno == ENXIO)) {
+        mkdir("/dev/net", 0755);
+        if (mknod("/dev/net/tun", S_IFCHR | 0600, makedev(10, 200)) == 0 ||
+            errno == EEXIST) {
+            fd = open("/dev/net/tun", O_RDWR | O_CLOEXEC);
+        }
+    }
+    if (fd < 0) {
+        return -1;
+    }
+
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    ifr.ifr_flags = IFF_TUN | IFF_NO_PI;
+    snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", name);
+    if (ioctl(fd, TUNSETIFF, &ifr) < 0) {
+        int saved = errno;
+        close(fd);
+        errno = saved;
+        return -1;
+    }
+    return fd;
+}
+
+static void configure_link(const char *name, const char *cidr, const char *mtu,
+                           const char *ipv6) {
+    const char *mtu_args[] = {"link", "set", "dev", name, "mtu", mtu, NULL};
+    if (run_ip(4, mtu_args) != 0) {
+        fail("cannot set MTU %s on %s", mtu, name);
+    }
+
+    const char *addr_args[] = {"addr", "add", cidr, "dev", name, NULL};
+    if (run_ip(4, addr_args) != 0) {
+        fail("cannot add %s to %s", cidr, name);
+    }
+
+    if (ipv6 != NULL && ipv6[0] != '\0') {
+        const char *addr6_args[] = {"addr", "add", ipv6, "dev", name, "nodad",
+                                    NULL};
+        if (run_ip(6, addr6_args) != 0) {
+            fail("cannot add %s to %s", ipv6, name);
+        }
+    }
+
+    const char *up_args[] = {"link", "set", "dev", name, "up", NULL};
+    if (run_ip(4, up_args) != 0) {
+        fail("cannot bring %s up", name);
+    }
+}
+
+static int connect_abstract(const char *name) {
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        return -1;
+    }
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    size_t length = strlen(name);
+    if (length + 1 > sizeof(addr.sun_path)) {
+        close(fd);
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    addr.sun_path[0] = '\0';
+    memcpy(addr.sun_path + 1, name, length);
+    socklen_t addr_len = (socklen_t) (offsetof(struct sockaddr_un, sun_path) +
+                                      1 + length);
+
+    for (int i = 0; i < 100; i++) {
+        if (connect(fd, (struct sockaddr *) &addr, addr_len) == 0) {
+            return fd;
+        }
+        if (errno != ENOENT && errno != ECONNREFUSED) {
+            break;
+        }
+        sleep_ms(50);
+    }
+    close(fd);
+    return -1;
+}
+
+static bool send_fd(int socket_fd, int fd) {
+    char payload = 'F';
+    struct iovec iov;
+    iov.iov_base = &payload;
+    iov.iov_len = 1;
+
+    char control[CMSG_SPACE(sizeof(int))];
+    memset(control, 0, sizeof(control));
+
+    struct msghdr msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control;
+    msg.msg_controllen = sizeof(control);
+
+    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+    cmsg->cmsg_level = SOL_SOCKET;
+    cmsg->cmsg_type = SCM_RIGHTS;
+    cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(cmsg), &fd, sizeof(fd));
+
+    ssize_t written;
+    do {
+        written = sendmsg(socket_fd, &msg, 0);
+    } while (written < 0 && errno == EINTR);
+    return written == 1;
+}
+
+static bool wait_for_go(int timeout_ms) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/root-tun.go", g_work);
+    int waited = 0;
+    while (!g_stop && waited < timeout_ms) {
+        if (access(path, F_OK) == 0) {
+            return true;
+        }
+        sleep_ms(50);
+        waited += 50;
+    }
+    return false;
+}
+
+static void install_dns_chain(int family, const char *uid, const char *dns) {
+    const char *create[] = {"-t", "nat", "-N", CHAIN_NAME, NULL};
+    run_iptables(family, create);
+    const char *flush[] = {"-t", "nat", "-F", CHAIN_NAME, NULL};
+    run_iptables(family, flush);
+
+    const char *check[] = {"-t", "nat", "-C", "OUTPUT", "-j", CHAIN_NAME, NULL};
+    if (run_iptables(family, check) != 0) {
+        const char *jump[] = {"-t", "nat", "-A", "OUTPUT", "-j", CHAIN_NAME,
+                              NULL};
+        if (run_iptables(family, jump) != 0) {
+            log_msg("cannot hook DNS chain into OUTPUT");
+            return;
+        }
+    }
+
+    const char *app_return[] = {"-t", "nat", "-A", CHAIN_NAME, "-m", "owner",
+                                "--uid-owner", uid, "-j", "RETURN", NULL};
+    const char *root_return[] = {"-t", "nat", "-A", CHAIN_NAME, "-m", "owner",
+                                 "--uid-owner", "0", "-j", "RETURN", NULL};
+    run_iptables(family, app_return);
+    run_iptables(family, root_return);
+
+    if (family == 6) {
+        /* The core's IPv6 relay lives on ::1. A query already addressed to
+         * the relay must not be DNATed onto itself. */
+        const char *loop_return[] = {"-t", "nat", "-A", CHAIN_NAME, "-d",
+                                     "::1/128", "-j", "RETURN", NULL};
+        run_iptables(6, loop_return);
+    }
+
+    if (g_access_range_count == 0) {
+        log_msg("dns chain: access control captures no UIDs (family=%d)",
+                family);
+        return;
+    }
+
+    bool ok = true;
+    for (size_t i = 0; i < g_access_range_count; i++) {
+        char range[64];
+        snprintf(range, sizeof(range), "%llu-%llu",
+                 g_access_ranges[i].start, g_access_ranges[i].end);
+        const char *udp[] = {"-t", "nat", "-A", CHAIN_NAME, "-p", "udp",
+                             "--dport", "53", "-m", "owner", "--uid-owner",
+                             range, "-j", "DNAT", "--to-destination", dns,
+                             NULL};
+        const char *tcp[] = {"-t", "nat", "-A", CHAIN_NAME, "-p", "tcp",
+                             "--dport", "53", "-m", "owner", "--uid-owner",
+                             range, "-j", "DNAT", "--to-destination", dns,
+                             NULL};
+        if (run_iptables(family, udp) != 0 ||
+            run_iptables(family, tcp) != 0) {
+            ok = false;
+        }
+    }
+    if (ok) {
+        log_msg("dns chain installed (family=%d dns=%s ranges=%zu)", family,
+                dns, g_access_range_count);
+    } else {
+        log_msg("cannot install all DNS redirect rules (family=%d dns=%s)",
+                family, dns);
+    }
+}
+
+static bool add_capture_rule(int family, const char *pref,
+                             const char *range) {
+    const char *args[] = {"rule", "add", "pref", pref, "iif", "lo",
+                          "uidrange", range, "lookup", TABLE, NULL};
+    return run_ip(family, args) == 0;
+}
+
+/*
+ * Print the kernel's view of the TUN policy into root-tun.log. When the core
+ * (app uid) cannot reach a proxy, this separates a miss in our capture rules
+ * from a missing Android default-network route: the capture rule must skip
+ * this uid, and `route get ... uid` must still resolve through netd.
+ */
+static void dump_routing_state(const char *uid) {
+    const char *rules[] = {"rule", "show", NULL};
+    const char *table[] = {"route", "show", "table", TABLE, NULL};
+    const char *main_table[] = {"route", "show", "table", "main", NULL};
+    const char *get_uid[] = {"route", "get", "1.1.1.1", "uid", uid, NULL};
+    const char *get_root[] = {"route", "get", "1.1.1.1", NULL};
+
+    log_msg("routing state (app uid %s):", uid);
+    run_ip(4, rules);
+    run_ip(4, table);
+    run_ip(4, main_table);
+    run_ip(4, get_uid);
+    run_ip(4, get_root);
+}
+
+static bool install_capture_rules(int family) {
+    if (g_access_range_count == 0) {
+        log_msg("access control: no UIDs to capture (family=%d)", family);
+        return true;
+    }
+    bool ok = true;
+    for (size_t i = 0; i < g_access_range_count; i++) {
+        char range[64];
+        char pref[32];
+        snprintf(range, sizeof(range), "%llu-%llu",
+                 g_access_ranges[i].start, g_access_ranges[i].end);
+        snprintf(pref, sizeof(pref), "%d", PREF_ACCESS_BASE + (int) i);
+        if (!add_capture_rule(family, pref, range)) {
+            log_msg("cannot add capture rule family=%d range=%s", family,
+                    range);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+static void install_routes(const char *name, const char *ipv6,
+                           const char *uid, const char *dns,
+                           const char *dns6) {
+    /*
+     * The proxy core (app UID) and root must never enter the tunnel.
+     * Android's main routing table is normally empty, so the previous
+     * `uidrange ... lookup main` bypass had no route and fell through to the
+     * capture rule, feeding the core's dials back into its own TUN until the
+     * whole process drowned in reconnect storms. RootAccessRanges in the app
+     * removes the app UID from every access-controlled range; the fallback
+     * (no access-ranges file) keeps the historical split around the app UID.
+     * netd's rules (pref 10000+) route everything else on the physical
+     * network.
+     */
+    long app_uid = strtol(uid, NULL, 10);
+    if (app_uid <= 1 || app_uid >= 4294967294L) {
+        fail("invalid app uid: %s", uid);
+    }
+
+    static const char *private_v4[] = {
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+        "169.254.0.0/16", "100.64.0.0/10", "224.0.0.0/4",
+        "240.0.0.0/4",
+    };
+    for (size_t i = 0; i < sizeof(private_v4) / sizeof(private_v4[0]); i++) {
+        const char *args[] = {"route", "add", "throw", private_v4[i],
+                              "table", TABLE, NULL};
+        run_ip(4, args);
+    }
+
+    static const char *private_v6[] = {
+        "fc00::/7", "fe80::/10", "ff00::/8",
+    };
+    for (size_t i = 0; i < sizeof(private_v6) / sizeof(private_v6[0]); i++) {
+        const char *args[] = {"route", "add", "throw", private_v6[i],
+                              "table", TABLE, NULL};
+        run_ip(6, args);
+    }
+
+    const char *default4[] = {"route", "replace", "default", "dev", name,
+                              "table", TABLE, NULL};
+    if (run_ip(4, default4) != 0) {
+        fail("cannot install IPv4 default route on %s", name);
+    }
+
+    if (!install_capture_rules(4)) {
+        fail("cannot install IPv4 capture rules (uidrange unsupported)");
+    }
+
+    if (ipv6 != NULL && ipv6[0] != '\0') {
+        const char *default6[] = {"route", "replace", "default", "dev", name,
+                                  "table", TABLE, NULL};
+        if (run_ip(6, default6) == 0 && install_capture_rules(6)) {
+            log_msg("IPv6 routing installed");
+        } else {
+            log_msg("IPv6 routing not installed");
+        }
+    } else {
+        const char *block6[] = {"route", "replace", "unreachable", "default",
+                                "table", TABLE, NULL};
+        run_ip(6, block6);
+        install_capture_rules(6);
+    }
+
+    if (dns != NULL && dns[0] != '\0') {
+        install_dns_chain(4, uid, dns);
+    }
+    if (ipv6 != NULL && ipv6[0] != '\0' && dns6 != NULL && dns6[0] != '\0') {
+        install_dns_chain(6, uid, dns6);
+    }
+
+    dump_routing_state(uid);
+}
+
+static void monitor_app(pid_t app_pid) {
+    while (!g_stop) {
+        if (kill(app_pid, 0) != 0 && errno == ESRCH) {
+            log_msg("app pid %d is gone", (int) app_pid);
+            break;
+        }
+        sleep_ms(1000);
+    }
+}
+
+static bool parse_int(const char *value, long min, long max, long *out) {
+    char *end = NULL;
+    errno = 0;
+    long parsed = strtol(value, &end, 10);
+    if (errno != 0 || end == value || *end != '\0' || parsed < min ||
+        parsed > max) {
+        return false;
+    }
+    *out = parsed;
+    return true;
+}
+
+static bool valid_cidr(const char *cidr, int family) {
+    char copy[INET6_ADDRSTRLEN + 8];
+    snprintf(copy, sizeof(copy), "%s", cidr);
+    char *slash = strchr(copy, '/');
+    if (slash == NULL) {
+        return false;
+    }
+    *slash = '\0';
+    int prefix = atoi(slash + 1);
+    if (family == 4) {
+        struct in_addr addr;
+        return inet_pton(AF_INET, copy, &addr) == 1 && prefix >= 0 &&
+               prefix <= 32;
+    }
+    struct in6_addr addr6;
+    return inet_pton(AF_INET6, copy, &addr6) == 1 && prefix >= 0 &&
+           prefix <= 128;
+}
+
+static void open_log(void) {
+    if (g_work[0] == '\0') {
+        return;
+    }
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/root-tun.log", g_work);
+    g_log = fopen(path, "a");
+    if (g_log) {
+        setvbuf(g_log, NULL, _IOLBF, 0);
+    }
+}
+
+/* Checks /proc/net/tcp{,6} for a LISTEN socket on the port without connecting.
+ * A probe connection would be accepted by the redir listener, which used to
+ * dial it back into itself and spin forever. */
+static bool proc_has_listen_port(const char *path, unsigned int port) {
+    FILE *f = fopen(path, "r");
+    if (f == NULL) {
+        return false;
+    }
+    char line[512];
+    bool found = false;
+    while (!found && fgets(line, sizeof(line), f) != NULL) {
+        char sl[32];
+        char local[160];
+        unsigned int state = 0;
+        if (sscanf(line, " %31s %159s %*s %x", sl, local, &state) != 3) {
+            continue;
+        }
+        if (state != 0x0A) { /* TCP_LISTEN */
+            continue;
+        }
+        char *colon = strrchr(local, ':');
+        if (colon != NULL && strtoul(colon + 1, NULL, 16) == port) {
+            found = true;
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+static bool redir_port_listening(int port) {
+    return proc_has_listen_port("/proc/net/tcp", (unsigned int) port) ||
+           proc_has_listen_port("/proc/net/tcp6", (unsigned int) port);
+}
+
+static bool wait_for_redir_port(int port, int timeout_ms) {
+    int waited = 0;
+    while (!g_stop && waited < timeout_ms) {
+        if (redir_port_listening(port)) {
+            return true;
+        }
+        sleep_ms(100);
+        waited += 100;
+    }
+    return redir_port_listening(port);
+}
+
+/*
+ * The core DNS server may listen on 0.0.0.0:1053 (or a custom address). A
+ * local DNAT must target a concrete loopback address, so wildcard hosts are
+ * rewritten to 127.0.0.1. Returns false when the value is unusable.
+ */
+static bool dns_destination(const char *listen, char *out, size_t out_size) {
+    if (listen == NULL || listen[0] == '\0') {
+        return false;
+    }
+    char copy[128];
+    snprintf(copy, sizeof(copy), "%s", listen);
+    char *host = copy;
+    char *port = strrchr(copy, ':');
+    if (port == NULL) {
+        return false;
+    }
+    *port++ = '\0';
+    if (port[0] == '\0') {
+        return false;
+    }
+    long port_value;
+    if (!parse_int(port, 1, 65535, &port_value)) {
+        return false;
+    }
+
+    size_t host_len = strlen(host);
+    if (host_len >= 2 && host[0] == '[' && host[host_len - 1] == ']') {
+        host[host_len - 1] = '\0';
+        host++;
+    }
+    struct in_addr v4;
+    if (strcmp(host, "0.0.0.0") == 0 || strcmp(host, "::") == 0 ||
+        host[0] == '\0') {
+        host = "127.0.0.1";
+    } else if (inet_pton(AF_INET, host, &v4) != 1) {
+        /* IPv6 listener: IPv4 DNAT cannot target it. */
+        return false;
+    }
+    snprintf(out, out_size, "%s:%ld", host, port_value);
+    return true;
+}
+
+static bool ensure_hook(int family, const char *table, const char *chain) {
+    const char *check[] = {"-t", table, "-C", "OUTPUT", "-j", chain, NULL};
+    if (run_iptables(family, check) == 0) {
+        return true;
+    }
+    const char *jump[] = {"-t", table, "-A", "OUTPUT", "-j", chain, NULL};
+    if (run_iptables(family, jump) != 0) {
+        log_msg("cannot hook %s into %s OUTPUT", chain, table);
+        return false;
+    }
+    return true;
+}
+
+/*
+ * The REDIRECT listener binds 127.0.0.1, so IPv6 TCP cannot be proxied at
+ * all. If IPv6 is left untouched, a browser that picks an IPv6 address
+ * connects directly: the page loads, but the connection never reaches the
+ * core and never shows up in the connections page. Reject non-exempt IPv6
+ * TCP, QUIC (UDP 443) and DNS so clients fall back to IPv4, where the
+ * REDIRECT chain can see them. Other IPv6 UDP is left alone so IMS/VoLTE
+ * keeps working; TUN(ROOT) remains the backend for full IPv6 capture.
+ *
+ * The app-uid exemption is mandatory: without it the core's own IPv6
+ * outbound dials would be rejected and the process would lose IPv6
+ * upstream connectivity. If that rule cannot be installed, remove the chain
+ * instead of leaving a guard that can break the core.
+ */
+static bool install_redir_ipv6_guard(const char *uid) {
+    bool ok = true;
+
+    const char *create[] = {"-t", "filter", "-N", REDIR6_CHAIN, NULL};
+    run_iptables(6, create);
+    const char *flush[] = {"-t", "filter", "-F", REDIR6_CHAIN, NULL};
+    run_iptables(6, flush);
+
+    const char *app_return[] = {"-t", "filter", "-A", REDIR6_CHAIN, "-m",
+                                "owner", "--uid-owner", uid, "-j", "RETURN",
+                                NULL};
+    if (run_iptables(6, app_return) != 0) {
+        log_msg("cannot exempt app uid %s from the IPv6 guard", uid);
+        cleanup_output_chain(6, "filter", REDIR6_CHAIN);
+        return false;
+    }
+
+    if (!ensure_hook(6, "filter", REDIR6_CHAIN)) {
+        cleanup_output_chain(6, "filter", REDIR6_CHAIN);
+        return false;
+    }
+
+    const char *root_return[] = {"-t", "filter", "-A", REDIR6_CHAIN, "-m",
+                                 "owner", "--uid-owner", "0", "-j", "RETURN",
+                                 NULL};
+    const char *loop_return[] = {"-t", "filter", "-A", REDIR6_CHAIN, "-d",
+                                 "::1/128", "-j", "RETURN", NULL};
+    const char *link_return[] = {"-t", "filter", "-A", REDIR6_CHAIN, "-d",
+                                 "fe80::/10", "-j", "RETURN", NULL};
+    const char *ula_return[] = {"-t", "filter", "-A", REDIR6_CHAIN, "-d",
+                                "fc00::/7", "-j", "RETURN", NULL};
+    const char *mcast_return[] = {"-t", "filter", "-A", REDIR6_CHAIN, "-d",
+                                  "ff00::/8", "-j", "RETURN", NULL};
+    if (run_iptables(6, root_return) != 0 ||
+        run_iptables(6, loop_return) != 0 ||
+        run_iptables(6, link_return) != 0 ||
+        run_iptables(6, ula_return) != 0 ||
+        run_iptables(6, mcast_return) != 0) {
+        ok = false;
+    }
+    for (size_t i = 0; i < g_access_range_count; i++) {
+        char range[64];
+        snprintf(range, sizeof(range), "%llu-%llu",
+                 g_access_ranges[i].start, g_access_ranges[i].end);
+        const char *tcp_reject[] = {"-t", "filter", "-A", REDIR6_CHAIN, "-p",
+                                    "tcp", "-m", "owner", "--uid-owner",
+                                    range, "-j", "REJECT", NULL};
+        const char *quic_reject[] = {"-t", "filter", "-A", REDIR6_CHAIN,
+                                     "-p", "udp", "--dport", "443", "-m",
+                                     "owner", "--uid-owner", range, "-j",
+                                     "REJECT", NULL};
+        const char *dns_reject[] = {"-t", "filter", "-A", REDIR6_CHAIN, "-p",
+                                    "udp", "--dport", "53", "-m", "owner",
+                                    "--uid-owner", range, "-j", "REJECT",
+                                    NULL};
+        if (run_iptables(6, tcp_reject) != 0 ||
+            run_iptables(6, quic_reject) != 0 ||
+            run_iptables(6, dns_reject) != 0) {
+            ok = false;
+        }
+    }
+
+    /* Verify against the kernel, same as the IPv4 chains. */
+    const char *check_hook[] = {"-t", "filter", "-C", "OUTPUT", "-j",
+                                REDIR6_CHAIN, NULL};
+    const char *check_app[] = {"-t", "filter", "-C", REDIR6_CHAIN, "-m",
+                               "owner", "--uid-owner", uid, "-j", "RETURN",
+                               NULL};
+    bool verify_ok = run_iptables(6, check_hook) == 0 &&
+                     run_iptables(6, check_app) == 0;
+    char first_range[64];
+    if (first_access_range(first_range, sizeof(first_range))) {
+        const char *check_tcp[] = {"-t", "filter", "-C", REDIR6_CHAIN, "-p",
+                                   "tcp", "-m", "owner", "--uid-owner",
+                                   first_range, "-j", "REJECT", NULL};
+        const char *check_quic[] = {"-t", "filter", "-C", REDIR6_CHAIN, "-p",
+                                    "udp", "--dport", "443", "-m", "owner",
+                                    "--uid-owner", first_range, "-j",
+                                    "REJECT", NULL};
+        verify_ok = verify_ok && run_iptables(6, check_tcp) == 0 &&
+                    run_iptables(6, check_quic) == 0;
+    }
+    if (!verify_ok) {
+        ok = false;
+    }
+    if (ok) {
+        log_msg("ipv6 guard installed: tcp, udp/443, udp/53 -> REJECT");
+    } else {
+        log_msg("IPv6 guard verification failed; IPv6 may bypass the proxy");
+    }
+    return ok;
+}
+
+static bool install_redir_rules(const char *port, const char *uid,
+                                const char *dns_listen, bool quic_guard) {
+    bool ok = true;
+    load_access_config(uid);
+
+    const char *create[] = {"-t", "nat", "-N", REDIR_CHAIN, NULL};
+    run_iptables(4, create);
+    const char *flush[] = {"-t", "nat", "-F", REDIR_CHAIN, NULL};
+    run_iptables(4, flush);
+    if (!ensure_hook(4, "nat", REDIR_CHAIN)) {
+        ok = false;
+    }
+
+    const char *app_return[] = {"-t", "nat", "-A", REDIR_CHAIN, "-m", "owner",
+                                "--uid-owner", uid, "-j", "RETURN", NULL};
+    const char *root_return[] = {"-t", "nat", "-A", REDIR_CHAIN, "-m",
+                                 "owner", "--uid-owner", "0", "-j", "RETURN",
+                                 NULL};
+    const char *loop_return[] = {"-t", "nat", "-A", REDIR_CHAIN, "-d",
+                                 "127.0.0.0/8", "-j", "RETURN", NULL};
+    if (run_iptables(4, app_return) != 0) {
+        log_msg("cannot exempt app uid %s from REDIRECT", uid);
+        ok = false;
+    }
+    if (run_iptables(4, root_return) != 0) {
+        log_msg("cannot exempt root from REDIRECT");
+        ok = false;
+    }
+    run_iptables(4, loop_return);
+
+    char dns[128] = {0};
+    if (dns_destination(dns_listen, dns, sizeof(dns))) {
+        if (g_access_range_count == 0) {
+            log_msg("access control: no UIDs for DNS redirect");
+        }
+        bool dns_ok = true;
+        for (size_t i = 0; i < g_access_range_count; i++) {
+            char range[64];
+            snprintf(range, sizeof(range), "%llu-%llu",
+                     g_access_ranges[i].start, g_access_ranges[i].end);
+            const char *udp[] = {"-t", "nat", "-A", REDIR_CHAIN, "-p", "udp",
+                                 "--dport", "53", "-m", "owner",
+                                 "--uid-owner", range, "-j", "DNAT",
+                                 "--to-destination", dns, NULL};
+            const char *tcp[] = {"-t", "nat", "-A", REDIR_CHAIN, "-p", "tcp",
+                                 "--dport", "53", "-m", "owner",
+                                 "--uid-owner", range, "-j", "DNAT",
+                                 "--to-destination", dns, NULL};
+            /* DNS hijack is a connectivity nicety, not a reason to leave the
+             * device with a half-installed TCP redirect. Report it loudly. */
+            if (run_iptables(4, udp) != 0 || run_iptables(4, tcp) != 0) {
+                dns_ok = false;
+            }
+        }
+        if (!dns_ok) {
+            log_msg("cannot install all DNS redirect rules");
+        }
+    } else {
+        log_msg("DNS listen address unusable, DNS is not redirected: %s",
+                dns_listen == NULL ? "(null)" : dns_listen);
+    }
+
+    if (g_access_range_count == 0) {
+        log_msg("access control: no UIDs for TCP redirect");
+    } else {
+        for (size_t i = 0; i < g_access_range_count; i++) {
+            char range[64];
+            snprintf(range, sizeof(range), "%llu-%llu",
+                     g_access_ranges[i].start, g_access_ranges[i].end);
+            const char *tcp_redirect[] = {"-t", "nat", "-A", REDIR_CHAIN,
+                                          "-p", "tcp", "-m", "owner",
+                                          "--uid-owner", range, "-j",
+                                          "REDIRECT", "--to-ports", port,
+                                          NULL};
+            if (run_iptables(4, tcp_redirect) != 0) {
+                log_msg("cannot install TCP redirect rule for %s", range);
+                ok = false;
+            }
+        }
+    }
+
+    /* UDP 443 (QUIC) and the IPv6 fallback guard belong to pure REDIRECT.
+     * The hybrid backend proxies UDP through TPROXY and captures IPv6 on the
+     * TPROXY side, so installing either here would block that path. */
+    if (quic_guard) {
+        /* Reject UDP 443 (QUIC) so clients fall back to TCP instead of leaking
+         * outside the tunnel. */
+        bool quic_ok = true;
+        const char *qcreate[] = {"-t", "filter", "-N", QUIC_CHAIN, NULL};
+        run_iptables(4, qcreate);
+        const char *qflush[] = {"-t", "filter", "-F", QUIC_CHAIN, NULL};
+        run_iptables(4, qflush);
+        if (!ensure_hook(4, "filter", QUIC_CHAIN)) {
+            log_msg("QUIC reject chain unavailable; UDP 443 may leak");
+            quic_ok = false;
+        }
+
+        const char *quic_app[] = {"-t", "filter", "-A", QUIC_CHAIN, "-m", "owner",
+                                  "--uid-owner", uid, "-j", "RETURN", NULL};
+        const char *quic_root[] = {"-t", "filter", "-A", QUIC_CHAIN, "-m",
+                                   "owner", "--uid-owner", "0", "-j", "RETURN",
+                                   NULL};
+        const char *quic_loop[] = {"-t", "filter", "-A", QUIC_CHAIN, "-d",
+                                   "127.0.0.0/8", "-j", "RETURN", NULL};
+        if (run_iptables(4, quic_app) != 0 ||
+            run_iptables(4, quic_root) != 0 ||
+            run_iptables(4, quic_loop) != 0) {
+            quic_ok = false;
+        }
+        for (size_t i = 0; i < g_access_range_count; i++) {
+            char range[64];
+            snprintf(range, sizeof(range), "%llu-%llu",
+                     g_access_ranges[i].start, g_access_ranges[i].end);
+            const char *quic_reject[] = {"-t", "filter", "-A", QUIC_CHAIN,
+                                         "-p", "udp", "--dport", "443", "-m",
+                                         "owner", "--uid-owner", range, "-j",
+                                         "REJECT", NULL};
+            if (run_iptables(4, quic_reject) != 0) {
+                quic_ok = false;
+            }
+        }
+
+        /* The REDIRECT counters only cover the nat chain. Verify the filter
+         * chain and its REJECT rule too: a missing rule means browser QUIC
+         * silently bypasses the proxy, which looks exactly like "connections
+         * are missing" in the UI. */
+        const char *check_quic_hook[] = {"-t", "filter", "-C", "OUTPUT", "-j",
+                                         QUIC_CHAIN, NULL};
+        char first_range[64];
+        bool has_range = first_access_range(first_range, sizeof(first_range));
+        if (run_iptables(4, check_quic_hook) != 0) {
+            quic_ok = false;
+        }
+        if (has_range) {
+            const char *check_quic_reject[] = {
+                "-t", "filter", "-C", QUIC_CHAIN, "-p", "udp", "--dport",
+                "443", "-m", "owner", "--uid-owner", first_range, "-j",
+                "REJECT", NULL};
+            if (run_iptables(4, check_quic_reject) != 0) {
+                quic_ok = false;
+            }
+        }
+        if (quic_ok) {
+            log_msg("quic rules installed: udp/443 -> REJECT");
+        } else {
+            log_msg("QUIC reject rule verification failed; UDP 443 may leak");
+        }
+
+        /* IPv4-only rules leave IPv6 untouched; browsers then bypass the proxy
+         * and their pages never appear in the connections page. This guard is
+         * best-effort: it must not prevent the IPv4 redirect from starting. */
+        install_redir_ipv6_guard(uid);
+    }
+
+    /* Trust the kernel, not the command exit codes: some iptables builds
+     * report success while the rule is absent. */
+    const char *check_hook[] = {"-t", "nat", "-C", "OUTPUT", "-j",
+                                REDIR_CHAIN, NULL};
+    const char *check_app[] = {"-t", "nat", "-C", REDIR_CHAIN, "-m", "owner",
+                               "--uid-owner", uid, "-j", "RETURN", NULL};
+    char first_range[64];
+    bool has_range = first_access_range(first_range, sizeof(first_range));
+    bool verify_ok = run_iptables(4, check_hook) == 0 &&
+                     run_iptables(4, check_app) == 0;
+    if (has_range) {
+        const char *check_tcp[] = {"-t", "nat", "-C", REDIR_CHAIN, "-p", "tcp",
+                                   "-m", "owner", "--uid-owner", first_range,
+                                   "-j", "REDIRECT", "--to-ports", port,
+                                   NULL};
+        verify_ok = verify_ok && run_iptables(4, check_tcp) == 0;
+    }
+    if (!verify_ok) {
+        log_msg("REDIRECT rule verification failed");
+        ok = false;
+    }
+
+    if (ok) {
+        log_msg("redir rules installed: tcp->127.0.0.1:%s dns=%s", port,
+                dns[0] != '\0' ? dns : "off");
+    }
+    return ok;
+}
+
+static void write_ready_file(const char *name) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/%s", g_work, name);
+    FILE *ready = fopen(path, "w");
+    if (ready) {
+        fclose(ready);
+    }
+}
+
+static void write_owner_pid_file(const char *name) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/%s", g_work, name);
+    FILE *file = fopen(path, "w");
+    if (file) {
+        fprintf(file, "%d\n", (int) getpid());
+        fclose(file);
+        snprintf(g_pid_path, sizeof(g_pid_path), "%s", path);
+        g_pid_written = true;
+    }
+}
+
+static bool mkdir_p(const char *path) {
+    char copy[PATH_MAX];
+    snprintf(copy, sizeof(copy), "%s", path);
+    size_t length = strlen(copy);
+    while (length > 1 && copy[length - 1] == '/') {
+        copy[--length] = '\0';
+    }
+    for (char *p = copy + 1; *p != '\0'; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(copy, 0755) != 0 && errno != EEXIST) {
+                return false;
+            }
+            *p = '/';
+        }
+    }
+    if (mkdir(copy, 0755) != 0 && errno != EEXIST) {
+        return false;
+    }
+    return true;
+}
+
+static bool is_bpf_mount(const char *path) {
+    FILE *file = fopen("/proc/mounts", "r");
+    if (file == NULL) {
+        return false;
+    }
+    char device[128];
+    char mountpoint[PATH_MAX];
+    char type[64];
+    bool found = false;
+    while (fscanf(file, " %127s %4095s %63s %*[^\n]", device, mountpoint,
+                  type) == 3) {
+        if (strcmp(type, "bpf") == 0 && strcmp(mountpoint, path) == 0) {
+            found = true;
+            break;
+        }
+    }
+    fclose(file);
+    return found;
+}
+
+/*
+ * BPF object pinning needs a bpffs, not a tmpfs. Prefer the system mount; if
+ * it is missing or read-only, mount a private bpffs under the app work dir.
+ */
+static bool ensure_bpf_dir(char *out, size_t out_size) {
+    if (is_bpf_mount("/sys/fs/bpf")) {
+        snprintf(out, out_size, "/sys/fs/bpf/bettbox-bpf2socks");
+        if (mkdir_p(out)) {
+            return true;
+        }
+        log_msg("cannot create %s, falling back to work dir", out);
+    }
+    snprintf(out, out_size, "%s/bpf2socks", g_work);
+    if (!mkdir_p(out)) {
+        log_msg("cannot create %s", out);
+        return false;
+    }
+    if (is_bpf_mount(out)) {
+        return true;
+    }
+    const char *args[] = {"-t", "bpf", "bpf", out, NULL};
+    int code = runv("/system/bin/mount", args);
+    if (code != 0) {
+        code = runv("mount", args);
+    }
+    if (code == 0 && is_bpf_mount(out)) {
+        log_msg("mounted bpffs at %s", out);
+        return true;
+    }
+    log_msg("cannot mount bpffs at %s", out);
+    return false;
+}
+
+static void write_tproxy_config(const char *path, long mixed_port, long port,
+                                const char *uid_token) {
+    char log_path[PATH_MAX];
+    snprintf(log_path, sizeof(log_path), "%s/hev-tproxy.log", g_work);
+    FILE *file = fopen(path, "w");
+    if (file == NULL) {
+        return;
+    }
+    fprintf(file,
+            "main:\n"
+            "  workers: 1\n"
+            "\n"
+            "socks5:\n"
+            "  port: %ld\n"
+            "  address: 127.0.0.1\n"
+            "  udp: 'udp'\n",
+            mixed_port);
+    if (uid_token != NULL && uid_token[0] != '\0') {
+        fprintf(file, "  uid-token-file: '%s/socks-uid-token'\n", g_work);
+    }
+    fprintf(file,
+            "\n"
+            "tcp:\n"
+            "  port: %ld\n"
+            "  address: '::'\n"
+            "\n"
+            "udp:\n"
+            "  port: %ld\n"
+            "  address: '::'\n"
+            "\n"
+            "misc:\n"
+            "  log-file: '%s'\n"
+            "  log-level: info\n",
+            port, port, log_path);
+    fclose(file);
+}
+
+static bool read_random_bytes(unsigned char *out, size_t len) {
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = read(fd, out + got, len - got);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            break;
+        }
+        got += (size_t)n;
+    }
+    close(fd);
+    return got == len;
+}
+
+/*
+ * A fresh token on every bpf2socks start. The bridge puts it into the SOCKS5
+ * username as "uid:<n>:<token>"; the core only honours the UID when the token
+ * matches this file, so another local app cannot spoof per-app attribution.
+ * The work directory is app-private; the file itself must stay readable by
+ * the app process (root creates it).
+ */
+static bool write_uid_token(const char *work, char *out, size_t out_size) {
+    static const char hex[] = "0123456789abcdef";
+    unsigned char raw[16];
+    if (out_size < sizeof(raw) * 2 + 1 ||
+        !read_random_bytes(raw, sizeof(raw))) {
+        return false;
+    }
+    for (size_t i = 0; i < sizeof(raw); i++) {
+        out[i * 2] = hex[raw[i] >> 4];
+        out[i * 2 + 1] = hex[raw[i] & 0x0f];
+    }
+    out[sizeof(raw) * 2] = '\0';
+
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/socks-uid-token", work);
+    FILE *file = fopen(path, "w");
+    if (file == NULL) {
+        return false;
+    }
+    bool ok = fprintf(file, "%s\n", out) > 0;
+    if (ok) {
+        ok = fflush(file) == 0;
+    }
+    if (ok) {
+        ok = fchmod(fileno(file), 0644) == 0;
+    }
+    if (fclose(file) != 0) {
+        ok = false;
+    }
+    return ok;
+}
+
+/*
+ * bpf2socks applies its UID policy in the cgroup hooks:
+ *   mode 0 = blacklist (policy.uids bypass), 1 = whitelist, 2 = global.
+ * The App UID is always in bypassUids so the core's own dials never loop
+ * back through the hooks. An enable flag with an empty list (allow mode with
+ * nothing selected) writes mode=1 and an empty uids array, which makes the
+ * hooks proxy nothing; the old unconditional mode=2 would capture every app.
+ */
+static void write_bpf_policy(FILE *file, const char *uid) {
+    unsigned long long app_uid = strtoull(uid, NULL, 10);
+    size_t limit = g_access_uid_count;
+    /*
+     * The runtime sizes its UID map from uid_count + bypass_uid_count; keep
+     * one slot for the App UID. 8192 is the helper's own guard, the kernel
+     * rejects anything larger anyway.
+     */
+    if (limit >= MAX_ACCESS_UIDS) {
+        limit = MAX_ACCESS_UIDS - 1;
+    }
+    fprintf(file, "  \"policy\": {\n    \"mode\": %d,\n    \"uids\": [",
+            g_access_mode);
+    bool first = true;
+    for (size_t i = 0; i < limit; i++) {
+        if (g_access_uids[i] == app_uid) {
+            continue;
+        }
+        fprintf(file, "%s%llu", first ? "" : ", ", g_access_uids[i]);
+        first = false;
+    }
+    fprintf(file, "],\n    \"bypassUids\": [%llu]\n  }\n}\n", app_uid);
+}
+
+static void write_bpf_config(const char *path, long mixed_port,
+                             long bridge_port, const char *bpf_dir,
+                             const char *uid, const char *uid_token,
+                             bool ipv6) {
+    load_access_config(uid);
+    FILE *file = fopen(path, "w");
+    if (file == NULL) {
+        return;
+    }
+    fprintf(file,
+            "{\n"
+            "  \"version\": 1,\n"
+            "  \"socksHost\": \"127.0.0.1\",\n"
+            "  \"socksPort\": %ld,\n"
+            "  \"bridgeListenAddress\": \"0.0.0.0\",\n"
+            "  \"bridgePort\": %ld,\n"
+            "  \"pinnedObjectDir\": \"%s\",\n"
+            "  \"cgroupPath\": \"/sys/fs/cgroup\",\n"
+            "  \"enableIpv6\": %s,\n"
+            "  \"enableDnsHijack\": false,\n"
+            "  \"socksUidAuth\": true,\n"
+            "  \"socksUidToken\": \"%s\",\n"
+            "  \"debugStats\": true,\n"
+            "  \"workerCount\": 2,\n",
+            mixed_port, bridge_port, bpf_dir,
+            ipv6 ? "true" : "false", uid_token);
+    write_bpf_policy(file, uid);
+    fclose(file);
+}
+
+/*
+ * TPROXY owns the IPv4 DNS chain; hybrid already installed one in the
+ * REDIRECT chain. IPv6 DNS is always installed here: IPv6 has no REDIRECT
+ * path, and the core exposes a loopback relay for exactly this DNAT.
+ */
+static void install_backend_dns(const char *uid, const char *dns_listen,
+                                const char *dns6_listen, bool dns_chain) {
+    if (dns_chain) {
+        if (dns_listen != NULL && dns_listen[0] != '\0') {
+            install_dns_chain(4, uid, dns_listen);
+        } else {
+            log_msg("DNS listen address unusable, DNS is not redirected");
+        }
+    } else {
+        log_msg("DNS left to the REDIRECT chain");
+    }
+    if (dns6_listen != NULL && dns6_listen[0] != '\0') {
+        install_dns_chain(6, uid, dns6_listen);
+    }
+}
+
+static bool install_tproxy_rules(const char *uid, const char *port,
+                                 const char *dns_listen,
+                                 const char *dns6_listen, bool v4_tcp,
+                                 bool dns_chain) {
+    bool ok = true;
+    load_access_config(uid);
+
+    const char *create[] = {"-t", "mangle", "-N", TPROXY_CHAIN, NULL};
+    run_iptables(4, create);
+    const char *flush[] = {"-t", "mangle", "-F", TPROXY_CHAIN, NULL};
+    run_iptables(4, flush);
+    if (!ensure_hook(4, "mangle", TPROXY_CHAIN)) {
+        ok = false;
+    }
+
+    const char *app_return[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-m",
+                                "owner", "--uid-owner", uid, "-j", "RETURN",
+                                NULL};
+    const char *root_return[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-m",
+                                 "owner", "--uid-owner", "0", "-j", "RETURN",
+                                 NULL};
+    if (run_iptables(4, app_return) != 0 ||
+        run_iptables(4, root_return) != 0) {
+        log_msg("cannot exempt app uid %s/root from TPROXY", uid);
+        ok = false;
+    }
+
+    static const char *v4_return_dst[] = {
+        "127.0.0.0/8", "224.0.0.0/4", "169.254.0.0/16",
+        "255.255.255.255/32",
+    };
+    for (size_t i = 0; i < sizeof(v4_return_dst) / sizeof(v4_return_dst[0]);
+         i++) {
+        const char *args[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-d",
+                              v4_return_dst[i], "-j", "RETURN", NULL};
+        run_iptables(4, args);
+    }
+    const char *dns_udp[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p", "udp",
+                             "--dport", "53", "-j", "RETURN", NULL};
+    const char *dns_tcp[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p", "tcp",
+                             "--dport", "53", "-j", "RETURN", NULL};
+    run_iptables(4, dns_udp);
+    run_iptables(4, dns_tcp);
+
+    /*
+     * Only the UIDs selected by access control are marked. A global mark
+     * would pull every process into the transparent listener regardless of
+     * the access list, and the kernel has no per-rule owner match on the
+     * TPROXY lookup itself.
+     * Hybrid keeps IPv4 TCP on REDIRECT so the core still sees the original
+     * client tuple and per-app attribution keeps working; only UDP is marked
+     * for the transparent listener.
+     */
+    if (g_access_range_count == 0) {
+        log_msg("access control: no UIDs for IPv4 TPROXY");
+    }
+    for (size_t i = 0; i < g_access_range_count; i++) {
+        char range[64];
+        snprintf(range, sizeof(range), "%llu-%llu", g_access_ranges[i].start,
+                 g_access_ranges[i].end);
+        if (v4_tcp) {
+            const char *tcp_mark[] = {"-t", "mangle", "-A", TPROXY_CHAIN,
+                                      "-p", "tcp", "-m", "owner",
+                                      "--uid-owner", range, "-j", "MARK",
+                                      "--set-mark", TPROXY_MARK, NULL};
+            if (run_iptables(4, tcp_mark) != 0) {
+                ok = false;
+            }
+        }
+        const char *udp_mark[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p",
+                                  "udp", "-m", "owner", "--uid-owner", range,
+                                  "-j", "MARK", "--set-mark", TPROXY_MARK,
+                                  NULL};
+        if (run_iptables(4, udp_mark) != 0) {
+            ok = false;
+        }
+    }
+
+    /* IPv6 must be captured too; otherwise it repeats the REDIRECT IPv6
+     * bypass. DNS is returned here so it stays out of TPROXY; the nat chain
+     * DNATs it to the core's [::1] relay instead. */
+    const char *create6[] = {"-t", "mangle", "-N", TPROXY_CHAIN, NULL};
+    run_iptables(6, create6);
+    const char *flush6[] = {"-t", "mangle", "-F", TPROXY_CHAIN, NULL};
+    run_iptables(6, flush6);
+    if (!ensure_hook(6, "mangle", TPROXY_CHAIN)) {
+        ok = false;
+    }
+    const char *app_return6[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-m",
+                                 "owner", "--uid-owner", uid, "-j", "RETURN",
+                                 NULL};
+    const char *root_return6[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-m",
+                                  "owner", "--uid-owner", "0", "-j", "RETURN",
+                                  NULL};
+    if (run_iptables(6, app_return6) != 0 ||
+        run_iptables(6, root_return6) != 0) {
+        log_msg("cannot exempt app uid %s/root from IPv6 TPROXY", uid);
+        ok = false;
+    }
+    static const char *v6_return_dst[] = {
+        "::1/128", "fe80::/10", "fc00::/7", "ff00::/8",
+    };
+    for (size_t i = 0; i < sizeof(v6_return_dst) / sizeof(v6_return_dst[0]);
+         i++) {
+        const char *args[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-d",
+                              v6_return_dst[i], "-j", "RETURN", NULL};
+        run_iptables(6, args);
+    }
+    const char *dns_udp6[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p", "udp",
+                              "--dport", "53", "-j", "RETURN", NULL};
+    const char *dns_tcp6[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p", "tcp",
+                              "--dport", "53", "-j", "RETURN", NULL};
+    run_iptables(6, dns_udp6);
+    run_iptables(6, dns_tcp6);
+    if (g_access_range_count == 0) {
+        log_msg("access control: no UIDs for IPv6 TPROXY");
+    }
+    for (size_t i = 0; i < g_access_range_count; i++) {
+        char range[64];
+        snprintf(range, sizeof(range), "%llu-%llu", g_access_ranges[i].start,
+                 g_access_ranges[i].end);
+        const char *tcp_mark6[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p",
+                                   "tcp", "-m", "owner", "--uid-owner", range,
+                                   "-j", "MARK", "--set-mark", TPROXY_MARK,
+                                   NULL};
+        const char *udp_mark6[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p",
+                                   "udp", "-m", "owner", "--uid-owner", range,
+                                   "-j", "MARK", "--set-mark", TPROXY_MARK,
+                                   NULL};
+        if (run_iptables(6, tcp_mark6) != 0 ||
+            run_iptables(6, udp_mark6) != 0) {
+            ok = false;
+        }
+    }
+
+    /* Marked local packets are routed to the loopback table, where the
+     * transparent listener can pick them up with their original destination. */
+    char mark[64];
+    snprintf(mark, sizeof(mark), "%s/%s", TPROXY_MARK, TPROXY_MARK_MASK);
+    const char *rule4[] = {"rule", "add", "pref", PREF_TPROXY4, "fwmark", mark,
+                           "lookup", TPROXY_TABLE, NULL};
+    const char *route4[] = {"route", "add", "local", "default", "dev", "lo",
+                            "table", TPROXY_TABLE, NULL};
+    if (run_ip(4, rule4) != 0 || run_ip(4, route4) != 0) {
+        log_msg("cannot install IPv4 TPROXY policy routing");
+        ok = false;
+    }
+    const char *rule6[] = {"rule", "add", "pref", PREF_TPROXY6, "fwmark", mark,
+                           "lookup", TPROXY_TABLE, NULL};
+    const char *route6[] = {"route", "add", "local", "default", "dev", "lo",
+                            "table", TPROXY_TABLE, NULL};
+    if (run_ip(6, rule6) != 0 || run_ip(6, route6) != 0) {
+        log_msg("cannot install IPv6 TPROXY policy routing");
+        ok = false;
+    }
+
+    /* Hybrid installs IPv4 DNS through the REDIRECT chain; IPv6 DNS has no
+     * REDIRECT path and is always redirected to the core's loopback relay. */
+    install_backend_dns(uid, dns_listen, dns6_listen, dns_chain);
+
+    /* Trust the kernel, not the command exit codes. */
+    const char *check_hook[] = {"-t", "mangle", "-C", "OUTPUT", "-j",
+                                TPROXY_CHAIN, NULL};
+    const char *check_app[] = {"-t", "mangle", "-C", TPROXY_CHAIN, "-m",
+                               "owner", "--uid-owner", uid, "-j", "RETURN",
+                               NULL};
+    const char *check_hook6[] = {"-t", "mangle", "-C", "OUTPUT", "-j",
+                                 TPROXY_CHAIN, NULL};
+    bool verify_ok = run_iptables(4, check_hook) == 0 &&
+                     run_iptables(4, check_app) == 0 &&
+                     run_iptables(6, check_hook6) == 0;
+    char first_range[64];
+    if (first_access_range(first_range, sizeof(first_range))) {
+        const char *check_udp[] = {"-t", "mangle", "-C", TPROXY_CHAIN, "-p",
+                                   "udp", "-m", "owner", "--uid-owner",
+                                   first_range, "-j", "MARK", "--set-mark",
+                                   TPROXY_MARK, NULL};
+        verify_ok = verify_ok && run_iptables(4, check_udp) == 0;
+        if (v4_tcp) {
+            const char *check_tcp[] = {"-t", "mangle", "-C", TPROXY_CHAIN,
+                                       "-p", "tcp", "-m", "owner",
+                                       "--uid-owner", first_range, "-j",
+                                       "MARK", "--set-mark", TPROXY_MARK,
+                                       NULL};
+            verify_ok = verify_ok && run_iptables(4, check_tcp) == 0;
+        }
+    }
+    if (!verify_ok) {
+        log_msg("TPROXY rule verification failed");
+        ok = false;
+    }
+
+    if (ok) {
+        log_msg("tproxy rules installed: %s mark=%s port=%s dns=%s",
+                v4_tcp ? "tcp/udp (v4), tcp/udp (v6)"
+                       : "udp v4, tcp/udp v6",
+                TPROXY_MARK, port,
+                v4_tcp ? (dns_listen != NULL && dns_listen[0] != '\0' ? "on" : "off")
+                       : "redirect");
+    }
+    return ok;
+}
+
+static bool wait_for_child_port(int port, int timeout_ms) {
+    int waited = 0;
+    while (!g_stop && waited < timeout_ms) {
+        if (!child_alive()) {
+            return false;
+        }
+        if (redir_port_listening(port)) {
+            return true;
+        }
+        sleep_ms(100);
+        waited += 100;
+    }
+    return child_alive() && redir_port_listening(port);
+}
+
+static void monitor_app_child(pid_t app_pid) {
+    while (!g_stop) {
+        if (kill(app_pid, 0) != 0 && errno == ESRCH) {
+            log_msg("app pid %d is gone", (int) app_pid);
+            break;
+        }
+        if (!child_alive()) {
+            write_error("proxy child exited; see the backend log");
+            break;
+        }
+        sleep_ms(1000);
+    }
+}
+
+static int cmd_redir(int argc, char **argv) {
+    if (argc < 7) {
+        fprintf(stderr, "usage: %s redir <work> <port> <uid> <pid> <dns>\n",
+                argv[0]);
+        return 2;
+    }
+
+    const char *work = argv[2];
+    const char *port_text = argv[3];
+    const char *uid = argv[4];
+    const char *pid_text = argv[5];
+    const char *dns = argv[6];
+
+    g_scope = CLEAN_REDIR;
+    snprintf(g_work, sizeof(g_work), "%s", work);
+    open_log();
+    install_signals();
+
+    long port_value;
+    long uid_value;
+    long pid_value;
+    if (!parse_int(port_text, 1, 65535, &port_value)) {
+        fail("invalid redir port: %s", port_text);
+    }
+    /* Work-profile / multi-user app uids exceed 99999 (e.g. 1010403).
+     * 2147483646 keeps app_uid + 1 inside signed 32-bit arithmetic. */
+    if (!parse_int(uid, 1, 2147483646L, &uid_value)) {
+        fail("invalid app uid: %s", uid);
+    }
+    if (!parse_int(pid_text, 2, 4194304, &pid_value)) {
+        fail("invalid app pid: %s", pid_text);
+    }
+
+    /* A stale chain could survive a killed helper; reset it first. */
+    cleanup_output_chain(4, "nat", REDIR_CHAIN);
+    cleanup_output_chain(4, "filter", QUIC_CHAIN);
+    cleanup_output_chain(6, "filter", REDIR6_CHAIN);
+
+    log_msg("waiting for redir listener on 127.0.0.1:%ld", port_value);
+    if (!wait_for_redir_port((int) port_value, 20000)) {
+        fail("redir listener did not appear");
+    }
+
+    char pid_path[PATH_MAX];
+    snprintf(pid_path, sizeof(pid_path), "%s/root-redir.pid", g_work);
+    FILE *pid_file = fopen(pid_path, "w");
+    if (pid_file) {
+        fprintf(pid_file, "%d\n", (int) getpid());
+        fclose(pid_file);
+        snprintf(g_pid_path, sizeof(g_pid_path), "%s", pid_path);
+        g_pid_written = true;
+    }
+
+    if (!install_redir_rules(port_text, uid, dns, true)) {
+        fail("cannot install essential REDIRECT rules; see root-tun.log");
+    }
+
+    char ready_path[PATH_MAX];
+    snprintf(ready_path, sizeof(ready_path), "%s/root-redir.ready", g_work);
+    FILE *ready = fopen(ready_path, "w");
+    if (ready) {
+        fclose(ready);
+    }
+    log_msg("ready (redir)");
+
+    monitor_app((pid_t) pid_value);
+
+    cleanup_all();
+    return 0;
+}
+
+static int cmd_tproxy(int argc, char **argv) {
+    if (argc < 9) {
+        fprintf(stderr,
+                "usage: %s tproxy <work> <mixed> <port> <uid> <pid> <dns> "
+                "<bin> [dns6]\n",
+                argv[0]);
+        return 2;
+    }
+
+    const char *work = argv[2];
+    const char *mixed_text = argv[3];
+    const char *port_text = argv[4];
+    const char *uid = argv[5];
+    const char *pid_text = argv[6];
+    const char *dns = argv[7];
+    const char *binary = argv[8];
+    const char *dns6 = argc > 9 ? argv[9] : "";
+
+    g_scope = CLEAN_TPROXY;
+    snprintf(g_work, sizeof(g_work), "%s", work);
+    open_log();
+    install_signals();
+
+    long mixed_port;
+    long port_value;
+    long uid_value;
+    long pid_value;
+    if (!parse_int(mixed_text, 1, 65535, &mixed_port)) {
+        fail("invalid mixed port: %s", mixed_text);
+    }
+    if (!parse_int(port_text, 1, 65535, &port_value)) {
+        fail("invalid tproxy port: %s", port_text);
+    }
+    if (!parse_int(uid, 1, 2147483646L, &uid_value)) {
+        fail("invalid app uid: %s", uid);
+    }
+    if (!parse_int(pid_text, 2, 4194304, &pid_value)) {
+        fail("invalid app pid: %s", pid_text);
+    }
+    if (access(binary, X_OK) != 0) {
+        fail("tproxy binary is not executable: %s", binary);
+    }
+
+    /* Reset anything a killed helper left behind. Kill the old listener
+     * first: it holds port 7895 and would make the new child fail to bind. */
+    char child_pid_path[PATH_MAX];
+    snprintf(child_pid_path, sizeof(child_pid_path),
+             "%s/root-tproxy-child.pid", g_work);
+    kill_pid_file(child_pid_path, "hev-socks5-tproxy");
+    unlink(child_pid_path);
+    cleanup_rules(CLEAN_TPROXY);
+
+    char config_path[PATH_MAX];
+    snprintf(config_path, sizeof(config_path), "%s/hev-tproxy.yml", g_work);
+    char uid_token[33];
+    if (!write_uid_token(work, uid_token, sizeof(uid_token))) {
+        log_msg("cannot create the SOCKS UID token; TPROXY attribution disabled");
+        uid_token[0] = '\0';
+    }
+    write_tproxy_config(config_path, mixed_port, port_value, uid_token);
+
+    write_owner_pid_file("root-tproxy.pid");
+
+    char log_path[PATH_MAX];
+    snprintf(log_path, sizeof(log_path), "%s/hev-tproxy.log", g_work);
+    char *child_argv[] = {(char *) binary, config_path, NULL};
+    log_msg("starting hev-socks5-tproxy on port %ld (socks 127.0.0.1:%ld)",
+            port_value, mixed_port);
+    pid_t child = spawn_child(child_argv, log_path);
+    if (child < 0) {
+        log_file_tail(log_path, 6);
+        fail("cannot start hev-socks5-tproxy");
+    }
+    FILE *child_file = fopen(child_pid_path, "w");
+    if (child_file) {
+        fprintf(child_file, "%d\n", (int) child);
+        fclose(child_file);
+    }
+
+    if (!wait_for_child_port((int) port_value, 20000)) {
+        log_file_tail(log_path, 6);
+        fail("hev-socks5-tproxy did not listen on port %ld", port_value);
+    }
+
+    if (!install_tproxy_rules(uid, port_text, dns, dns6, true, true)) {
+        fail("cannot install essential TPROXY rules; see root-tun.log");
+    }
+
+    write_ready_file("root-tproxy.ready");
+    log_msg("ready (tproxy)");
+    monitor_app_child((pid_t) pid_value);
+
+    cleanup_all();
+    return 0;
+}
+
+/*
+ * Hybrid: IPv4 TCP stays on the core's REDIRECT listener, so the original
+ * client tuple (and therefore RootUidResolver) keeps working; IPv4 UDP and
+ * all IPv6 traffic are handed to hev-socks5-tproxy through mangle marks and
+ * table 1088. The QUIC reject and IPv6 guard of pure REDIRECT are omitted:
+ * UDP 443 must reach the transparent listener, and IPv6 is captured by the
+ * TPROXY side instead of being rejected.
+ */
+static int cmd_hybrid(int argc, char **argv) {
+    if (argc < 10) {
+        fprintf(stderr,
+                "usage: %s hybrid <work> <redir-port> <mixed> <tproxy-port> "
+                "<uid> <pid> <dns> <bin> [dns6]\n",
+                argv[0]);
+        return 2;
+    }
+
+    const char *work = argv[2];
+    const char *redir_text = argv[3];
+    const char *mixed_text = argv[4];
+    const char *tproxy_text = argv[5];
+    const char *uid = argv[6];
+    const char *pid_text = argv[7];
+    const char *dns = argv[8];
+    const char *binary = argv[9];
+    const char *dns6 = argc > 10 ? argv[10] : "";
+
+    g_scope = CLEAN_HYBRID;
+    snprintf(g_work, sizeof(g_work), "%s", work);
+    open_log();
+    install_signals();
+
+    long redir_port;
+    long mixed_port;
+    long tproxy_port;
+    long uid_value;
+    long pid_value;
+    if (!parse_int(redir_text, 1, 65535, &redir_port)) {
+        fail("invalid redir port: %s", redir_text);
+    }
+    if (!parse_int(mixed_text, 1, 65535, &mixed_port)) {
+        fail("invalid mixed port: %s", mixed_text);
+    }
+    if (!parse_int(tproxy_text, 1, 65535, &tproxy_port)) {
+        fail("invalid tproxy port: %s", tproxy_text);
+    }
+    if (!parse_int(uid, 1, 2147483646L, &uid_value)) {
+        fail("invalid app uid: %s", uid);
+    }
+    if (!parse_int(pid_text, 2, 4194304, &pid_value)) {
+        fail("invalid app pid: %s", pid_text);
+    }
+    if (access(binary, X_OK) != 0) {
+        fail("tproxy binary is not executable: %s", binary);
+    }
+
+    /* Reset both rule sets and the old listener before installing anything:
+     * hev holds the tproxy port and a stale hook would shadow the new mark. */
+    char child_pid_path[PATH_MAX];
+    snprintf(child_pid_path, sizeof(child_pid_path),
+             "%s/root-hybrid-child.pid", g_work);
+    kill_pid_file(child_pid_path, "hev-socks5-tproxy");
+    unlink(child_pid_path);
+    cleanup_rules(CLEAN_HYBRID);
+
+    write_owner_pid_file("root-hybrid.pid");
+
+    log_msg("waiting for redir listener on 127.0.0.1:%ld", redir_port);
+    if (!wait_for_redir_port((int) redir_port, 20000)) {
+        fail("redir listener did not appear");
+    }
+
+    char config_path[PATH_MAX];
+    snprintf(config_path, sizeof(config_path), "%s/hev-tproxy.yml", g_work);
+    char uid_token[33];
+    if (!write_uid_token(work, uid_token, sizeof(uid_token))) {
+        log_msg("cannot create the SOCKS UID token; hybrid attribution disabled");
+        uid_token[0] = '\0';
+    }
+    write_tproxy_config(config_path, mixed_port, tproxy_port, uid_token);
+
+    char log_path[PATH_MAX];
+    snprintf(log_path, sizeof(log_path), "%s/hev-tproxy.log", g_work);
+    char *child_argv[] = {(char *) binary, config_path, NULL};
+    log_msg("starting hev-socks5-tproxy on port %ld (socks 127.0.0.1:%ld)",
+            tproxy_port, mixed_port);
+    pid_t child = spawn_child(child_argv, log_path);
+    if (child < 0) {
+        log_file_tail(log_path, 6);
+        fail("cannot start hev-socks5-tproxy");
+    }
+    FILE *child_file = fopen(child_pid_path, "w");
+    if (child_file) {
+        fprintf(child_file, "%d\n", (int) child);
+        fclose(child_file);
+    }
+
+    if (!wait_for_child_port((int) tproxy_port, 20000)) {
+        log_file_tail(log_path, 6);
+        fail("hev-socks5-tproxy did not listen on port %ld", tproxy_port);
+    }
+
+    if (!install_redir_rules(redir_text, uid, dns, false)) {
+        fail("cannot install hybrid REDIRECT rules; see root-tun.log");
+    }
+    if (!install_tproxy_rules(uid, tproxy_text, dns, dns6, false, false)) {
+        fail("cannot install hybrid TPROXY rules; see root-tun.log");
+    }
+
+    write_ready_file("root-hybrid.ready");
+    log_msg("ready (hybrid: tcp->redir %ld, udp->tproxy %ld)", redir_port,
+            tproxy_port);
+    monitor_app_child((pid_t) pid_value);
+
+    cleanup_all();
+    return 0;
+}
+
+static int cmd_bpf2socks(int argc, char **argv) {
+    if (argc < 8) {
+        fprintf(stderr,
+                "usage: %s bpf2socks <work> <mixed> <bridge> <uid> <pid> "
+                "<bin>\n",
+                argv[0]);
+        return 2;
+    }
+
+    const char *work = argv[2];
+    const char *mixed_text = argv[3];
+    const char *bridge_text = argv[4];
+    const char *uid = argv[5];
+    const char *pid_text = argv[6];
+    const char *binary = argv[7];
+
+    g_scope = CLEAN_BPF;
+    snprintf(g_work, sizeof(g_work), "%s", work);
+    open_log();
+    install_signals();
+
+    long mixed_port;
+    long bridge_port;
+    long uid_value;
+    long pid_value;
+    if (!parse_int(mixed_text, 1, 65535, &mixed_port)) {
+        fail("invalid mixed port: %s", mixed_text);
+    }
+    if (!parse_int(bridge_text, 1, 65535, &bridge_port)) {
+        fail("invalid bridge port: %s", bridge_text);
+    }
+    if (!parse_int(uid, 1, 2147483646L, &uid_value)) {
+        fail("invalid app uid: %s", uid);
+    }
+    if (!parse_int(pid_text, 2, 4194304, &pid_value)) {
+        fail("invalid app pid: %s", pid_text);
+    }
+    if (access(binary, X_OK) != 0) {
+        fail("bpf2socks binary is not executable: %s", binary);
+    }
+
+    char config_path[PATH_MAX];
+    char child_pid_path[PATH_MAX];
+    char log_path[PATH_MAX];
+    snprintf(config_path, sizeof(config_path), "%s/bpf2socks.json", g_work);
+    snprintf(child_pid_path, sizeof(child_pid_path),
+             "%s/root-bpf2socks-child.pid", g_work);
+    snprintf(log_path, sizeof(log_path), "%s/bpf2socks.log", g_work);
+
+    kill_pid_file(child_pid_path, "bpf2socks");
+    unlink(child_pid_path);
+    if (access(config_path, F_OK) == 0) {
+        stop_bpf2socks_recorded();
+        unlink(config_path);
+    }
+    cleanup_rules(CLEAN_BPF);
+
+    char bpf_dir[PATH_MAX];
+    if (!ensure_bpf_dir(bpf_dir, sizeof(bpf_dir))) {
+        fail("no bpffs available for bpf2socks");
+    }
+
+    char uid_token[33];
+    if (!write_uid_token(work, uid_token, sizeof(uid_token))) {
+        fail("cannot create the SOCKS UID token");
+    }
+
+    write_bpf_config(config_path, mixed_port, bridge_port, bpf_dir, uid,
+                     uid_token, true);
+    char *probe_argv[] = {(char *) binary, "--probe", "--config", config_path,
+                          NULL};
+    int code = run_timed(probe_argv, 30000, log_path);
+    if (code != 0) {
+        log_file_tail(log_path, 6);
+        log_msg("bpf2socks IPv6 probe failed (exit=%d); retrying with "
+                "enableIpv6=false",
+                code);
+        write_bpf_config(config_path, mixed_port, bridge_port, bpf_dir, uid,
+                         uid_token, false);
+        code = run_timed(probe_argv, 30000, log_path);
+        if (code != 0) {
+            log_file_tail(log_path, 6);
+            fail("bpf2socks probe failed; the kernel may lack cgroup BPF "
+                 "support");
+        }
+    }
+
+    write_owner_pid_file("root-bpf2socks.pid");
+
+    char *child_argv[] = {(char *) binary, "--start", "--config", config_path,
+                          "--pid", child_pid_path, NULL};
+    log_msg("starting bpf2socks (socks 127.0.0.1:%ld, bridge 127.0.0.1:%ld)",
+            mixed_port, bridge_port);
+    pid_t child = spawn_child(child_argv, log_path);
+    if (child < 0) {
+        log_file_tail(log_path, 6);
+        fail("cannot start bpf2socks");
+    }
+
+    if (!wait_for_child_port((int) bridge_port, 30000)) {
+        log_file_tail(log_path, 6);
+        fail("bpf2socks bridge did not listen on port %ld", bridge_port);
+    }
+
+    write_ready_file("root-bpf2socks.ready");
+    log_msg("ready (bpf2socks)");
+    monitor_app_child((pid_t) pid_value);
+
+    cleanup_all();
+    return 0;
+}
+
+static int cmd_run(int argc, char **argv) {
+    if (argc < 10) {
+        fprintf(stderr, "usage: %s run <socket> <tun> <cidr> <mtu> <uid> "
+                        "<pid> <work> <dns> [ipv6] [dns6]\n", argv[0]);
+        return 2;
+    }
+
+    const char *socket_name = argv[2];
+    const char *tun_name = argv[3];
+    const char *ipv4 = argv[4];
+    const char *mtu_text = argv[5];
+    const char *uid = argv[6];
+    const char *pid_text = argv[7];
+    const char *work = argv[8];
+    const char *dns = argv[9];
+    const char *ipv6 = argc > 10 ? argv[10] : "-";
+    const char *dns6 = argc > 11 ? argv[11] : "-";
+
+    g_scope = CLEAN_TUN;
+    if (strcmp(ipv6, "-") == 0) {
+        ipv6 = "";
+    }
+    if (strcmp(dns6, "-") == 0) {
+        dns6 = "";
+    }
+    snprintf(g_work, sizeof(g_work), "%s", work);
+    open_log();
+    install_signals();
+
+    long mtu_value;
+    long uid_value;
+    long pid_value;
+    if (!parse_int(mtu_text, 1280, 65535, &mtu_value)) {
+        fail("invalid MTU: %s", mtu_text);
+    }
+    /* Work-profile / multi-user app uids exceed 99999 (e.g. 1010403).
+     * 2147483646 keeps app_uid + 1 inside signed 32-bit arithmetic. */
+    if (!parse_int(uid, 1, 2147483646L, &uid_value)) {
+        fail("invalid app uid: %s", uid);
+    }
+    if (!parse_int(pid_text, 2, 4194304, &pid_value)) {
+        fail("invalid app pid: %s", pid_text);
+    }
+    if (!valid_cidr(ipv4, 4)) {
+        fail("invalid IPv4 prefix: %s", ipv4);
+    }
+    if (ipv6[0] != '\0' && !valid_cidr(ipv6, 6)) {
+        fail("invalid IPv6 prefix: %s", ipv6);
+    }
+    if (strlen(socket_name) < 2 || strlen(socket_name) > 100) {
+        fail("invalid socket name");
+    }
+    if (strlen(tun_name) < 2 || strlen(tun_name) >= IFNAMSIZ) {
+        fail("invalid tun name: %s", tun_name);
+    }
+    struct in_addr dns_addr;
+    if (dns[0] != '\0' && inet_pton(AF_INET, dns, &dns_addr) != 1) {
+        fail("invalid DNS address: %s", dns);
+    }
+    struct in6_addr dns6_addr;
+    if (dns6[0] != '\0' && inet_pton(AF_INET6, dns6, &dns6_addr) != 1) {
+        fail("invalid IPv6 DNS address: %s", dns6);
+    }
+
+    log_msg("starting tun=%s ipv4=%s mtu=%s uid=%s pid=%s dns=%s dns6=%s "
+            "ipv6=%s",
+            tun_name, ipv4, mtu_text, uid, pid_text, dns,
+            dns6[0] != '\0' ? dns6 : "off",
+            ipv6[0] != '\0' ? ipv6 : "off");
+
+    /* Startup: remove rules left behind by any backend that was killed.
+     * Load access control afterwards: cleanup consumes access-prefs, and the
+     * new helper may only overwrite it once the old rules are gone. */
+    cleanup_rules(CLEAN_ALL);
+    load_access_config(uid);
+
+    g_tun_fd = open_tun(tun_name);
+    if (g_tun_fd < 0) {
+        fail("cannot open /dev/net/tun: %s", strerror(errno));
+    }
+    configure_link(tun_name, ipv4, mtu_text, ipv6);
+
+    char pid_path[PATH_MAX];
+    snprintf(pid_path, sizeof(pid_path), "%s/root-tun.pid", g_work);
+    FILE *pid_file = fopen(pid_path, "w");
+    if (pid_file) {
+        fprintf(pid_file, "%d\n", (int) getpid());
+        fclose(pid_file);
+        snprintf(g_pid_path, sizeof(g_pid_path), "%s", pid_path);
+        g_pid_written = true;
+    }
+
+    int client = connect_abstract(socket_name);
+    if (client < 0) {
+        fail("cannot connect to app socket %s: %s", socket_name,
+             strerror(errno));
+    }
+    bool sent = send_fd(client, g_tun_fd);
+    close(client);
+    if (!sent) {
+        fail("cannot send tun descriptor: %s", strerror(errno));
+    }
+    log_msg("tun descriptor sent, waiting for core");
+
+    if (!wait_for_go(30000)) {
+        fail("timed out waiting for the core to start");
+    }
+
+    install_routes(tun_name, ipv6, uid, dns, dns6);
+
+    char ready_path[PATH_MAX];
+    snprintf(ready_path, sizeof(ready_path), "%s/root-tun.ready", g_work);
+    FILE *ready = fopen(ready_path, "w");
+    if (ready) {
+        fclose(ready);
+    }
+    log_msg("ready on %s", tun_name);
+
+    monitor_app((pid_t) pid_value);
+
+    cleanup_all();
+    return 0;
+}
+
+static int cmd_cleanup(int argc, char **argv) {
+    if (argc < 3) {
+        fprintf(stderr, "usage: %s cleanup <work>\n", argv[0]);
+        return 2;
+    }
+    snprintf(g_work, sizeof(g_work), "%s", argv[2]);
+    open_log();
+    install_signals();
+    cleanup_all();
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) {
+        fprintf(stderr, "usage: %s run|cleanup ...\n", argv[0]);
+        return 2;
+    }
+    if (strcmp(argv[1], "run") == 0) {
+        return cmd_run(argc, argv);
+    }
+    if (strcmp(argv[1], "redir") == 0) {
+        return cmd_redir(argc, argv);
+    }
+    if (strcmp(argv[1], "tproxy") == 0) {
+        return cmd_tproxy(argc, argv);
+    }
+    if (strcmp(argv[1], "hybrid") == 0) {
+        return cmd_hybrid(argc, argv);
+    }
+    if (strcmp(argv[1], "bpf2socks") == 0) {
+        return cmd_bpf2socks(argc, argv);
+    }
+    if (strcmp(argv[1], "cleanup") == 0) {
+        return cmd_cleanup(argc, argv);
+    }
+    fprintf(stderr, "unknown mode: %s\n", argv[1]);
+    return 2;
+}

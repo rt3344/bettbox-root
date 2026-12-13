@@ -1,0 +1,1992 @@
+From 1a461e1dcaaf93e42766351ef3d11b8436a7037b Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 16:24:36 +0000
+Subject: [PATCH] root: ROOT mode patch stack (TUN(ROOT) + TUN2SOCKS +
+ REDIRECT)
+
+Reconstructed cumulative patch for the root line, including the uidrange
+capture-rule fix that keeps the proxy core and root out of the tunnel.
+---
+ android/app/build.gradle.kts                  |  18 +-
+ android/app/src/debug/res/values/strings.xml  |   3 +
+ android/app/src/main/AndroidManifest.xml      |   4 +-
+ android/app/src/main/assets/root/tun2socks.sh | 228 ++++++
+ .../kotlin/com/appshub/bettbox/ColdStart.kt   |   4 +-
+ .../com/appshub/bettbox/models/Props.kt       |   2 +
+ .../com/appshub/bettbox/plugins/RootPlugin.kt | 709 ++++++++++++++++++
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 107 ++-
+ .../bettbox/services/BettboxService.kt        |  44 ++
+ android/app/src/main/res/values/strings.xml   |   1 +
+ .../app/src/release/res/values/strings.xml    |   3 +
+ android/core/src/main/cpp/core.cpp            | 140 ++++
+ .../java/com/appshub/bettbox/core/Core.kt     |  22 +
+ arb/intl_en.arb                               |   3 +
+ arb/intl_zh_CN.arb                            |   3 +
+ arb/intl_zh_TC.arb                            |   3 +
+ core/Clash.Meta/listener/redir/tcp.go         |  10 +
+ core/common.go                                |  12 +-
+ core/hub.go                                   |   1 +
+ core/lib_android.go                           |  70 +-
+ core/state/state.go                           |   4 +
+ lib/enum/enum.dart                            |   4 +
+ lib/models/config.dart                        |   5 +
+ lib/models/core.dart                          |   2 +
+ lib/views/config/network.dart                 |  64 +-
+ 25 files changed, 1446 insertions(+), 20 deletions(-)
+ create mode 100644 android/app/src/debug/res/values/strings.xml
+ create mode 100644 android/app/src/main/assets/root/tun2socks.sh
+ create mode 100644 android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+ create mode 100644 android/app/src/release/res/values/strings.xml
+
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index c2b555d..707c8ac 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -15,6 +15,12 @@ val mKeyAlias: String? = localProperties.getProperty("keyAlias")
+ val mKeyPassword: String? = localProperties.getProperty("keyPassword")
+ val isRelease = mStoreFile.exists() && mStorePassword != null && mKeyAlias != null && mKeyPassword != null
+ 
++// Root line revision. Upstream already uses date-based version codes near the
++// Android maximum, so the root APK takes a small additive offset (root.1 =
++// upstream + 1, root.2 = upstream + 2, ...). Bump with BETTBOX_ROOT_REV.
++val rootRev = (System.getenv("BETTBOX_ROOT_REV") ?: "1").toIntOrNull()
++    ?.coerceAtLeast(1) ?: 1
++
+ android {
+     namespace = "com.appshub.bettbox"
+     compileSdk = 36
+@@ -29,8 +35,11 @@ android {
+         applicationId = "com.appshub.bettbox"
+         minSdk = 24
+         targetSdk = 36
+-        versionCode = flutter.versionCode
+-        versionName = flutter.versionName
++        // Independent root line. Upstream already uses date-based version
++        // codes near the Android maximum, so reserve a small patch offset
++        // instead of multiplying: root.N = upstream + N.
++        versionCode = flutter.versionCode + rootRev
++        versionName = "${flutter.versionName}-root.$rootRev"
+     }
+ 
+     signingConfigs {
+@@ -52,6 +61,8 @@ android {
+         release {
+             isMinifyEnabled = true
+             isDebuggable = false
++            // Coexist with the official Bettbox build.
++            applicationIdSuffix = ".root"
+             signingConfig = signingConfigs.getByName(if (isRelease) "release" else "debug")
+             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+         }
+@@ -65,7 +76,8 @@ android {
+ 
+     applicationVariants.all {
+         outputs.all {
+-            (this as? com.android.build.gradle.internal.api.ApkVariantOutputImpl)?.versionCodeOverride = flutter.versionCode
++            (this as? com.android.build.gradle.internal.api.ApkVariantOutputImpl)?.versionCodeOverride =
++                flutter.versionCode + rootRev
+         }
+     }
+ }
+diff --git a/android/app/src/debug/res/values/strings.xml b/android/app/src/debug/res/values/strings.xml
+new file mode 100644
+index 0000000..16ba017
+--- /dev/null
++++ b/android/app/src/debug/res/values/strings.xml
+@@ -0,0 +1,3 @@
++<resources>
++    <string name="app_name">Bettbox Root Debug</string>
++</resources>
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 258b3c4..df62543 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -35,7 +35,7 @@
+         android:hardwareAccelerated="true"
+         android:icon="@mipmap/ic_launcher_light"
+         android:roundIcon="@mipmap/ic_launcher_round_light"
+-        android:label="Bettbox"
++        android:label="@string/app_name"
+         android:banner="@drawable/tv_banner"
+         android:networkSecurityConfig="@xml/network_security_config"
+         android:enableOnBackInvokedCallback="false">
+@@ -191,7 +191,7 @@
+             android:name=".services.BettboxTileService"
+             android:exported="true"
+             android:icon="@drawable/ic_tile"
+-            android:label="Bettbox"
++            android:label="@string/app_name"
+             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+             tools:targetApi="n">
+             <intent-filter>
+diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
+new file mode 100644
+index 0000000..77d97b8
+--- /dev/null
++++ b/android/app/src/main/assets/root/tun2socks.sh
+@@ -0,0 +1,228 @@
++#!/system/bin/sh
++# Bettbox ROOT capture helper (TUN2SOCKS).
++#
++# This script is always executed as root. It is copied to
++# /data/local/tmp by RootPlugin.kt so hev can exec the hook scripts, while the
++# control files (ready/status/pid) live in the app's files directory.
++#
++# Modes:
++#   run <port> <tun> <mtu> <ipv4> <ipv6> <appUid> <appPid> <workDir> <hevPath>
++#       Start hev-socks5-tunnel and keep the policy routing in sync.
++#   up <tun> <index>
++#       Called by hev after the tunnel device is configured.
++#   down
++#       Remove every route/rule installed by this script. Idempotent.
++
++set -u
++
++# Keep policy routing in a private table; preference values stay below the
++# Android netd range (10000+) so the tunnel wins for proxied UIDs.
++TABLE=100
++PREF_BYPASS_APP=8800
++PREF_BYPASS_ROOT=8801
++PREF_BYPASS_MARK=8802
++PREF_TUN4=8810
++PREF_TUN4_HI=8811
++PREF_TUN6=8812
++PREF_TUN6_HI=8813
++FWMARK=0x2020
++
++# Filled by `run` and exported so the hev hooks (and the watchdog) can use them.
++BB_WORK=""
++BB_UID=""
++BB_V6=""
++BB_TUN=""
++
++log() {
++  [ -n "$BB_WORK" ] || return 0
++  printf '%s %s\n' "$(date '+%H:%M:%S')" "$*" >> "$BB_WORK/root.log"
++}
++
++fail() {
++  log "ERROR: $*"
++  if [ -n "$BB_WORK" ]; then
++    printf 'ERROR: %s\n' "$*" > "$BB_WORK/root.status"
++  fi
++  do_down
++  exit 1
++}
++
++delete_rules() {
++  pref="$1"
++  family="$2"
++  i=0
++  while [ "$i" -lt 16 ]; do
++    if [ "$family" = 6 ]; then
++      ip -6 rule del pref "$pref" 2>/dev/null || break
++    else
++      ip rule del pref "$pref" 2>/dev/null || break
++    fi
++    i=$((i + 1))
++  done
++}
++
++do_down() {
++  [ -n "$BB_UID" ] || return 0
++  delete_rules "$PREF_TUN4" 4
++  delete_rules "$PREF_TUN4_HI" 4
++  delete_rules "$PREF_TUN6" 6
++  delete_rules "$PREF_TUN6_HI" 6
++  delete_rules "$PREF_BYPASS_APP" 4
++  delete_rules "$PREF_BYPASS_APP" 6
++  delete_rules "$PREF_BYPASS_ROOT" 4
++  delete_rules "$PREF_BYPASS_ROOT" 6
++  delete_rules "$PREF_BYPASS_MARK" 4
++  delete_rules "$PREF_BYPASS_MARK" 6
++  ip route flush table "$TABLE" 2>/dev/null
++  ip -6 route flush table "$TABLE" 2>/dev/null
++  # Best effort removal of the old-kernel fallback mark.
++  iptables -t mangle -D OUTPUT -m owner --uid-owner "$BB_UID" \
++    -j MARK --set-mark "$FWMARK" 2>/dev/null
++  ip6tables -t mangle -D OUTPUT -m owner --uid-owner "$BB_UID" \
++    -j MARK --set-mark "$FWMARK" 2>/dev/null
++  log "routes removed"
++}
++
++do_up() {
++  [ -n "$BB_UID" ] || fail "missing app uid"
++  BB_TUN="$1"
++
++  # The proxy core's own sockets (app UID) and root must never enter the
++  # tunnel. Android's main routing table is normally empty, so the old
++  # `uidrange ... lookup main` bypass rule had no route and fell through to
++  # the tunnel rule, sending the core's dials back into its own capture
++  # (endless reconnect storm). Exclude those UIDs from the capture rule
++  # itself and let netd's rules (pref 10000+) route them on the physical
++  # network.
++  uid_lo=$((BB_UID - 1))
++  uid_hi=$((BB_UID + 1))
++  [ "$uid_lo" -ge 1 ] || fail "invalid app uid: $BB_UID"
++  [ "$uid_hi" -le 4294967294 ] || fail "invalid app uid: $BB_UID"
++
++  # Private ranges and multicast must keep using the physical network.
++  for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 \
++    100.64.0.0/10 224.0.0.0/4 240.0.0.0/4; do
++    ip route add throw "$net" table "$TABLE" 2>/dev/null
++  done
++  for net in fc00::/7 fe80::/10 ff00::/8; do
++    ip -6 route add throw "$net" table "$TABLE" 2>/dev/null
++  done
++
++  ip route replace default dev "$BB_TUN" table "$TABLE" ||
++    fail "cannot install IPv4 default route on $BB_TUN"
++
++  # Only locally generated traffic belongs in the tunnel. Forwarded traffic
++  # (USB/wifi tethering) must keep its normal path. Split the UID range so
++  # the app UID and root skip the tunnel rule entirely.
++  ip rule add pref "$PREF_TUN4" iif lo uidrange "1-$uid_lo" \
++    lookup "$TABLE" 2>/dev/null ||
++    fail "cannot install IPv4 policy rules (uidrange)"
++  ip rule add pref "$PREF_TUN4_HI" iif lo uidrange "$uid_hi-4294967294" \
++    lookup "$TABLE" 2>/dev/null ||
++    fail "cannot install IPv4 policy rules (uidrange)"
++
++  if [ -n "$BB_V6" ]; then
++    ip -6 route replace default dev "$BB_TUN" table "$TABLE" 2>/dev/null &&
++      ip -6 rule add pref "$PREF_TUN6" iif lo uidrange "1-$uid_lo" \
++        lookup "$TABLE" 2>/dev/null &&
++      ip -6 rule add pref "$PREF_TUN6_HI" iif lo uidrange "$uid_hi-4294967294" \
++        lookup "$TABLE" 2>/dev/null ||
++      log "IPv6 routing not installed"
++  else
++    # Never leak IPv6 around the tunnel when IPv6 is disabled for capture.
++    ip -6 route replace unreachable default table "$TABLE" 2>/dev/null
++    ip -6 rule add pref "$PREF_TUN6" iif lo uidrange "1-$uid_lo" \
++      lookup "$TABLE" 2>/dev/null
++    ip -6 rule add pref "$PREF_TUN6_HI" iif lo uidrange "$uid_hi-4294967294" \
++      lookup "$TABLE" 2>/dev/null
++  fi
++
++  : > "$BB_WORK/root.ready"
++  log "ready on $BB_TUN"
++}
++
++do_run() {
++  port="$1"
++  BB_TUN="$2"
++  mtu="$3"
++  ipv4="$4"
++  BB_V6="$5"
++  BB_UID="$6"
++  app_pid="$7"
++  BB_WORK="$8"
++  hev="$9"
++
++  export BB_WORK BB_UID BB_V6 BB_TUN
++
++  [ -x "$hev" ] || fail "hev helper is not executable: $hev"
++  [ -n "$BB_UID" ] || fail "missing app uid"
++  [ -n "$app_pid" ] || fail "missing app pid"
++
++  mkdir -p "$BB_WORK" || fail "cannot create $BB_WORK"
++  rm -f "$BB_WORK/root.ready" "$BB_WORK/root.status" "$BB_WORK/root.pid"
++  umask 077
++
++  {
++    printf 'tunnel:\n'
++    printf '  name: %s\n' "$BB_TUN"
++    printf '  mtu: %s\n' "$mtu"
++    printf '  multi-queue: false\n'
++    printf '  ipv4: %s\n' "$ipv4"
++    if [ -n "$BB_V6" ]; then
++      printf '  ipv6: %s\n' "$BB_V6"
++    fi
++    printf '  icmp: off\n'
++    printf '  post-up-script: %s\n' "$0"
++    printf '  pre-down-script: %s\n' "$0"
++    printf 'socks5:\n'
++    printf '  address: 127.0.0.1\n'
++    printf '  port: %s\n' "$port"
++    printf '  udp: udp\n'
++    printf 'misc:\n'
++    printf '  log-file: %s\n' "$BB_WORK/hev.log"
++    printf '  log-level: info\n'
++  } > "$BB_WORK/hev.yml" || fail "cannot write hev config"
++
++  log "starting hev on $BB_TUN (port $port, ipv4 $ipv4, ipv6 ${BB_V6:-off})"
++  do_down
++  "$hev" "$BB_WORK/hev.yml" >> "$BB_WORK/hev.log" 2>&1 &
++  hev_pid=$!
++  printf '%s\n' "$hev_pid" > "$BB_WORK/root.pid"
++
++  # If the app process dies the tunnel must not outlive it.
++  (
++    while kill -0 "$app_pid" 2>/dev/null; do
++      sleep 2
++    done
++    log "app pid $app_pid is gone, stopping hev"
++    kill -TERM "$hev_pid" 2>/dev/null
++    sleep 3
++    kill -KILL "$hev_pid" 2>/dev/null
++  ) &
++  watchdog=$!
++
++  wait "$hev_pid"
++  status=$?
++  kill "$watchdog" 2>/dev/null
++  do_down
++  log "hev exited with $status"
++  exit "$status"
++}
++
++case "${1:-}" in
++run)
++  shift
++  do_run "$@"
++  ;;
++up)
++  do_up "${2:-}"
++  ;;
++down)
++  BB_UID="${2:-}"
++  do_down
++  ;;
++*)
++  echo "usage: $0 run|up|down" >&2
++  exit 2
++  ;;
++esac
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/ColdStart.kt b/android/app/src/main/kotlin/com/appshub/bettbox/ColdStart.kt
+index 2b3f700..5da69ad 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/ColdStart.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/ColdStart.kt
+@@ -180,7 +180,9 @@ object ColdStart {
+         val message = setupMessage(result)
+         if (message.isNotEmpty()) return fail("Quick start failed: $message")
+         val options = vpnOptions() ?: return fail("Read VPN options failed")
+-        if (options.enable && !vpnPermitted()) return fail("VPN permission required")
++        if (options.enable && !options.rootMode && !vpnPermitted()) {
++            return fail("VPN permission required")
++        }
+         GlobalState.isNotificationHighPriority = snapshot.highPriorityNotification
+         withContext(Dispatchers.Main) { VpnPlugin.handleStart(options) }
+         SmartAutoStop.check(delayMs = SMART_CHECK_DELAY_MS)
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/models/Props.kt b/android/app/src/main/kotlin/com/appshub/bettbox/models/Props.kt
+index 7172d70..358e8e8 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/models/Props.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/models/Props.kt
+@@ -17,6 +17,8 @@ data class CIDR(val address: InetAddress, val prefixLength: Int)
+ 
+ data class VpnOptions(
+     val enable: Boolean,
++    val rootMode: Boolean = false,
++    val rootModeType: String? = null,
+     val port: Int,
+     val accessControl: AccessControl,
+     val allowBypass: Boolean,
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+new file mode 100644
+index 0000000..ba8fe53
+--- /dev/null
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -0,0 +1,709 @@
++package com.appshub.bettbox.plugins
++
++import android.net.LocalServerSocket
++import android.os.Process
++import android.util.Log
++import com.appshub.bettbox.BettboxApplication
++import com.appshub.bettbox.core.Core
++import com.appshub.bettbox.models.VpnOptions
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.withContext
++import java.io.File
++import java.util.concurrent.TimeUnit
++
++/**
++ * Android root capture supervisor.
++ *
++ * Two backends are supported:
++ *
++ * - TUN(ROOT): the root helper opens /dev/net/tun, configures the link and
++ *   sends the descriptor to this process through SCM_RIGHTS. The Go core's
++ *   own TUN stack then reads that descriptor, so fake-IP, DNS hijack and all
++ *   routing features behave exactly like the VpnService path. The helper
++ *   installs policy routing only after the core has started.
++ *
++ * - TUN2SOCKS: a root shell runs hev-socks5-tunnel, which forwards packets
++ *   to the core's local mixed listener. It does not need a TUN reader in the
++ *   core and is kept as the fallback for devices where the fd handoff fails.
++ *
++ * In both cases the in-process core keeps using the physical network because
++ * the helper adds a UID bypass rule for this app.
++ */
++object RootPlugin {
++    private const val TAG = "RootPlugin"
++    private const val ASSET_SCRIPT = "root/tun2socks.sh"
++    private const val SCRIPT_NAME = "bettbox-root.sh"
++    private const val TMP_SCRIPT = "/data/local/tmp/bettbox-root.sh"
++    private const val HEV_BINARY = "libhev-socks5-tunnel-cli.so"
++    private const val TUN_BINARY = "libbettbox-root-tunfd.so"
++    private const val TUN_TMP_BINARY = "/data/local/tmp/bettbox-root-tun"
++    private const val DEFAULT_MIXED_PORT = 7890
++    private const val DEFAULT_REDIR_PORT = 7894
++    private const val DEFAULT_TUN_NAME = "bettbox0"
++    private const val DEFAULT_IPV4 = "198.51.100.1/30"
++    private const val DEFAULT_DNS = "198.51.100.2"
++    private const val READY_TIMEOUT_MS = 25_000L
++    private const val TUN_READY_TIMEOUT_MS = 25_000L
++    private const val TUN_ACTIVATE_TIMEOUT_MS = 10_000L
++    private const val TUN_GO_FILE = "root-tun.go"
++    private const val TUN_PID_FILE = "root-tun.pid"
++    private const val REDIR_PID_FILE = "root-redir.pid"
++    private const val READY_FILE = "root.ready"
++    private const val STATUS_FILE = "root.status"
++
++    @Volatile
++    private var process: java.lang.Process? = null
++
++    @Volatile
++    private var running = false
++
++    @Volatile
++    private var tunMode = false
++
++    @Volatile
++    private var tunFd = 0
++
++    @Volatile
++    private var tunHelper: java.lang.Process? = null
++
++    @Volatile
++    private var tunServer: LocalServerSocket? = null
++
++    @Volatile
++    private var tunOutput = StringBuilder()
++
++    @Volatile
++    private var redirMode = false
++
++    @Volatile
++    private var redirHelper: java.lang.Process? = null
++
++    @Volatile
++    private var redirOutput = StringBuilder()
++
++    fun isRunning(): Boolean = running
++
++    fun isTunMode(): Boolean = tunMode
++
++    fun isRedirMode(): Boolean = redirMode
++
++    /** Descriptor handed to [Core.startTun]; 0 means "no root TUN". */
++    fun takeTunFd(): Int = tunFd
++
++    fun isSupported(options: VpnOptions): Boolean = options.rootMode &&
++        (options.rootModeType == null ||
++            options.rootModeType == "tun2socks" ||
++            options.rootModeType == "tun" ||
++            options.rootModeType == "redir")
++
++    suspend fun start(options: VpnOptions): Boolean = withContext(Dispatchers.IO) {
++        if (!options.rootMode) {
++            ServicePlugin.appError(TAG, "Root capture requested without rootMode")
++            return@withContext false
++        }
++
++        stopInternal(blocking = true)
++
++        when (options.rootModeType ?: "tun2socks") {
++            "tun" -> startTun(options)
++            "redir" -> startRedir(options)
++            "tun2socks" -> startTun2Socks(options)
++            else -> {
++                ServicePlugin.appError(
++                    TAG,
++                    "Unsupported root capture backend: ${options.rootModeType}"
++                )
++                false
++            }
++        }
++    }
++
++    /**
++     * Called by VpnPlugin after Core.startTun for the TUN(ROOT) backend.
++     * Writes the go file the helper waits for, then blocks until policy
++     * routing is installed. The two-phase handshake ensures traffic is never
++     * redirected into a TUN that has no reader.
++     */
++    suspend fun activate(): Boolean = withContext(Dispatchers.IO) {
++        if (!tunMode) return@withContext true
++
++        val context = BettboxApplication.getAppContext()
++        val workDir = File(context.filesDir, "root").apply { mkdirs() }
++        val readyFile = File(workDir, READY_FILE)
++        val statusFile = File(workDir, STATUS_FILE)
++        readyFile.delete()
++        try {
++            File(workDir, TUN_GO_FILE).writeText("go\n")
++        } catch (e: Exception) {
++            ServicePlugin.appError(TAG, "Cannot signal root TUN helper: ${e.message}")
++            return@withContext false
++        }
++
++        val deadline = System.currentTimeMillis() + TUN_ACTIVATE_TIMEOUT_MS
++        while (System.currentTimeMillis() < deadline) {
++            if (readyFile.exists()) {
++                ServicePlugin.appWarn(TAG, "Root TUN started")
++                return@withContext true
++            }
++            readError(statusFile)?.let {
++                ServicePlugin.appError(TAG, "Root TUN helper failed: $it")
++                return@withContext false
++            }
++            if (tunHelper?.isAlive == false) {
++                val detail = tunLogTail(workDir).ifBlank {
++                    synchronized(tunOutput) { tunOutput.toString().trim() }
++                }
++                ServicePlugin.appError(
++                    TAG,
++                    "Root TUN helper exited before ready${if (detail.isBlank()) "" else ": $detail"}"
++                )
++                return@withContext false
++            }
++            delay(100)
++        }
++        ServicePlugin.appError(TAG, "Root TUN did not become ready in time")
++        false
++    }
++
++    suspend fun stop() = withContext(Dispatchers.IO) {
++        stopInternal(blocking = true)
++    }
++
++    private suspend fun startTun2Socks(options: VpnOptions): Boolean {
++        val context = BettboxApplication.getAppContext()
++        val workDir = File(context.filesDir, "root").apply { mkdirs() }
++        val hev = File(context.applicationInfo.nativeLibraryDir, HEV_BINARY)
++        val readyFile = File(workDir, READY_FILE)
++        val statusFile = File(workDir, STATUS_FILE)
++        val pidFile = File(workDir, "root.pid")
++
++        readyFile.delete()
++        statusFile.delete()
++
++        if (!hev.exists()) {
++            ServicePlugin.appError(TAG, "Missing root helper: ${hev.absolutePath}")
++            return false
++        }
++
++        // Keep the helper in nativeLibraryDir-like executable storage. Scripts
++        // in the app data directory are not executable on Android 10+.
++        if (!installScript()) return false
++
++        killStale(pidFile)
++        runHelper("down ${shellQuote(Process.myUid().toString())}", timeoutSeconds = 8)
++
++        val mixedPort = options.port.takeIf { it in 1..65535 } ?: DEFAULT_MIXED_PORT
++        if (!waitForLocalPort(mixedPort)) {
++            ServicePlugin.appError(
++                TAG,
++                "Core is not listening on 127.0.0.1:$mixedPort; cannot start root capture"
++            )
++            return false
++        }
++        val ipv4 = options.ipv4Address.substringBefore('/').ifBlank { "198.18.0.1" }
++        val ipv6 = options.ipv6Address.substringBefore('/').trim()
++        val mtu = options.mtu.takeIf { it in 1280..65535 } ?: 8500
++        val command = buildString {
++            append(shellQuote(TMP_SCRIPT))
++            append(" run ")
++            append(shellQuote(mixedPort.toString()))
++            append(' ').append(shellQuote(DEFAULT_TUN_NAME))
++            append(' ').append(shellQuote(mtu.toString()))
++            append(' ').append(shellQuote(ipv4))
++            append(' ').append(shellQuote(ipv6))
++            append(' ').append(shellQuote(Process.myUid().toString()))
++            append(' ').append(shellQuote(Process.myPid().toString()))
++            append(' ').append(shellQuote(workDir.absolutePath))
++            append(' ').append(shellQuote(hev.absolutePath))
++        }
++
++        Log.i(TAG, "Starting root TUN2SOCKS: $command")
++        val child = try {
++            ProcessBuilder("su", "-c", command)
++                .redirectErrorStream(true)
++                .start()
++        } catch (e: Exception) {
++            ServicePlugin.appError(TAG, "Unable to run su: ${e.message}")
++            return false
++        }
++        process = child
++
++        val output = StringBuilder()
++        captureOutput(child, output)
++
++        val deadline = System.currentTimeMillis() + READY_TIMEOUT_MS
++        while (System.currentTimeMillis() < deadline) {
++            if (readyFile.exists()) {
++                running = true
++                ServicePlugin.appWarn(TAG, "Root TUN2SOCKS started")
++                return true
++            }
++            readError(statusFile)?.let {
++                ServicePlugin.appError(TAG, "Root helper failed: $it")
++                stopInternal(blocking = true)
++                return false
++            }
++            if (!child.isAlive) {
++                val detail = hevLogTail(workDir).ifBlank {
++                    synchronized(output) { output.toString().trim() }
++                }
++                ServicePlugin.appError(
++                    TAG,
++                    "Root helper exited before ready${if (detail.isBlank()) "" else ": $detail"}"
++                )
++                stopInternal(blocking = true)
++                return false
++            }
++            delay(100)
++        }
++
++        ServicePlugin.appError(TAG, "Root helper did not become ready in time")
++        stopInternal(blocking = true)
++        return false
++    }
++
++    private suspend fun startTun(options: VpnOptions): Boolean {
++        val context = BettboxApplication.getAppContext()
++        val workDir = File(context.filesDir, "root").apply { mkdirs() }
++        val binary = File(context.applicationInfo.nativeLibraryDir, TUN_BINARY)
++        val readyFile = File(workDir, READY_FILE)
++        val statusFile = File(workDir, STATUS_FILE)
++        val goFile = File(workDir, TUN_GO_FILE)
++        val pidFile = File(workDir, TUN_PID_FILE)
++
++        readyFile.delete()
++        statusFile.delete()
++        goFile.delete()
++        killStale(pidFile)
++
++        if (!binary.exists()) {
++            ServicePlugin.appError(TAG, "Missing root TUN helper: ${binary.absolutePath}")
++            return false
++        }
++        if (!installBinary(binary, TUN_TMP_BINARY)) {
++            return false
++        }
++
++        val serverName = "bettbox-tun-${Process.myPid()}-" +
++            (System.nanoTime() and 0xffff).toString(16)
++        val server = try {
++            LocalServerSocket(serverName)
++        } catch (e: Exception) {
++            ServicePlugin.appError(TAG, "Cannot create root TUN socket: ${e.message}")
++            return false
++        }
++        tunServer = server
++
++        val ipv4 = options.ipv4Address.trim().ifBlank { DEFAULT_IPV4 }
++        val ipv6 = options.ipv6Address.trim()
++        val mtu = options.mtu.takeIf { it in 1280..65535 } ?: 9000
++        val dns = options.dnsServerAddress.substringBefore(',').trim()
++            .ifBlank { DEFAULT_DNS }
++        val uid = Process.myUid().toString()
++        val pid = Process.myPid().toString()
++
++        val command = buildString {
++            append(shellQuote(TUN_TMP_BINARY))
++            append(" run ")
++            append(shellQuote(serverName))
++            append(' ').append(shellQuote(DEFAULT_TUN_NAME))
++            append(' ').append(shellQuote(ipv4))
++            append(' ').append(shellQuote(mtu.toString()))
++            append(' ').append(shellQuote(uid))
++            append(' ').append(shellQuote(pid))
++            append(' ').append(shellQuote(workDir.absolutePath))
++            append(' ').append(shellQuote(dns))
++            append(' ').append(shellQuote(ipv6.ifBlank { "-" }))
++        }
++
++        Log.i(TAG, "Starting root TUN: $command")
++        val child = try {
++            ProcessBuilder("su", "-c", command)
++                .redirectErrorStream(true)
++                .start()
++        } catch (e: Exception) {
++            ServicePlugin.appError(TAG, "Unable to run su: ${e.message}")
++            runCatching { server.close() }
++            tunServer = null
++            return false
++        }
++        tunHelper = child
++        tunOutput = StringBuilder()
++        captureOutput(child, tunOutput)
++
++        val deadline = System.currentTimeMillis() + TUN_READY_TIMEOUT_MS
++        while (System.currentTimeMillis() < deadline) {
++            val fd = try {
++                Core.receiveTunFd(server, 500)
++            } catch (e: Exception) {
++                Log.w(TAG, "receiveTunFd failed: ${e.message}")
++                -1
++            }
++            if (fd >= 0) {
++                tunFd = fd
++                tunMode = true
++                running = true
++                Log.i(TAG, "Received root TUN descriptor: $fd")
++                return true
++            }
++
++            readError(statusFile)?.let {
++                ServicePlugin.appError(TAG, "Root TUN helper failed: $it")
++                stopInternal(blocking = true)
++                return false
++            }
++            if (!child.isAlive) {
++                val detail = tunLogTail(workDir).ifBlank {
++                    synchronized(tunOutput) { tunOutput.toString().trim() }
++                }
++                ServicePlugin.appError(
++                    TAG,
++                    "Root TUN helper exited before handoff${if (detail.isBlank()) "" else ": $detail"}"
++                )
++                stopInternal(blocking = true)
++                return false
++            }
++        }
++
++        ServicePlugin.appError(TAG, "Root TUN helper did not hand off the descriptor")
++        stopInternal(blocking = true)
++        return false
++    }
++
++    /**
++     * REDIRECT backend: the core binds a normal redir listener (no
++     * IP_TRANSPARENT needed), then the root helper installs nat OUTPUT rules
++     * that redirect local TCP into it, DNAT DNS into the core DNS listener
++     * and reject QUIC so clients fall back to TCP.
++     */
++    private suspend fun startRedir(options: VpnOptions): Boolean {
++        val context = BettboxApplication.getAppContext()
++        val workDir = File(context.filesDir, "root").apply { mkdirs() }
++        val binary = File(context.applicationInfo.nativeLibraryDir, TUN_BINARY)
++        val readyFile = File(workDir, READY_FILE)
++        val statusFile = File(workDir, STATUS_FILE)
++        val pidFile = File(workDir, REDIR_PID_FILE)
++
++        readyFile.delete()
++        statusFile.delete()
++        killStale(pidFile)
++
++        if (!binary.exists()) {
++            ServicePlugin.appError(TAG, "Missing root REDIRECT helper: ${binary.absolutePath}")
++            return false
++        }
++        if (!installBinary(binary, TUN_TMP_BINARY)) {
++            return false
++        }
++
++        // Remove rules left behind if the previous helper was killed.
++        runSu(
++            "if [ -x ${shellQuote(TUN_TMP_BINARY)} ]; then " +
++                "${shellQuote(TUN_TMP_BINARY)} cleanup ${shellQuote(workDir.absolutePath)} " +
++                ">/dev/null 2>&1; fi",
++            8,
++        )
++
++        if (!Core.startRedirListener(DEFAULT_REDIR_PORT)) {
++            ServicePlugin.appError(
++                TAG,
++                "Core redir listener failed on 127.0.0.1:$DEFAULT_REDIR_PORT"
++            )
++            return false
++        }
++        val dns = runCatching { Core.getDnsListen() }.getOrDefault("")
++        val uid = Process.myUid().toString()
++        val pid = Process.myPid().toString()
++
++        val command = buildString {
++            append(shellQuote(TUN_TMP_BINARY))
++            append(" redir ")
++            append(shellQuote(workDir.absolutePath))
++            append(' ').append(shellQuote(DEFAULT_REDIR_PORT.toString()))
++            append(' ').append(shellQuote(uid))
++            append(' ').append(shellQuote(pid))
++            append(' ').append(shellQuote(dns))
++        }
++
++        Log.i(TAG, "Starting root REDIRECT: $command")
++        val child = try {
++            ProcessBuilder("su", "-c", command)
++                .redirectErrorStream(true)
++                .start()
++        } catch (e: Exception) {
++            ServicePlugin.appError(TAG, "Unable to run su: ${e.message}")
++            Core.stopRedirListener()
++            return false
++        }
++        redirHelper = child
++        redirOutput = StringBuilder()
++        captureOutput(child, redirOutput)
++
++        val deadline = System.currentTimeMillis() + READY_TIMEOUT_MS
++        while (System.currentTimeMillis() < deadline) {
++            if (readyFile.exists()) {
++                redirMode = true
++                running = true
++                ServicePlugin.appWarn(TAG, "Root REDIRECT started")
++                return true
++            }
++            readError(statusFile)?.let {
++                ServicePlugin.appError(TAG, "Root REDIRECT helper failed: $it")
++                stopInternal(blocking = true)
++                return false
++            }
++            if (!child.isAlive) {
++                val detail = tunLogTail(workDir).ifBlank {
++                    synchronized(redirOutput) { redirOutput.toString().trim() }
++                }
++                ServicePlugin.appError(
++                    TAG,
++                    "Root REDIRECT helper exited before ready${if (detail.isBlank()) "" else ": $detail"}"
++                )
++                stopInternal(blocking = true)
++                return false
++            }
++            delay(100)
++        }
++
++        ServicePlugin.appError(TAG, "Root REDIRECT helper did not become ready in time")
++        stopInternal(blocking = true)
++        return false
++    }
++
++    private fun stopRedirCapture(workDir: File, blocking: Boolean) {
++        val pidFile = File(workDir, REDIR_PID_FILE)
++        val hadRedir = redirMode || redirHelper != null || pidFile.exists()
++
++        val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
++        if (pid != null && pid > 1) {
++            runSu("kill -TERM $pid 2>/dev/null", 5)
++        }
++        val child = redirHelper
++        redirHelper = null
++        if (child != null) {
++            runCatching {
++                if (blocking) child.waitFor(4, TimeUnit.SECONDS)
++                if (child.isAlive) child.destroy()
++            }
++        }
++        if (hadRedir) {
++            val cleanup = "if [ -x ${shellQuote(TUN_TMP_BINARY)} ]; then " +
++                "${shellQuote(TUN_TMP_BINARY)} cleanup ${shellQuote(workDir.absolutePath)} " +
++                ">/dev/null 2>&1; fi"
++            runSu(cleanup, 8)
++            Core.stopRedirListener()
++        }
++        pidFile.delete()
++        File(workDir, READY_FILE).delete()
++        redirMode = false
++    }
++
++    private fun installScript(): Boolean {
++        val context = BettboxApplication.getAppContext()
++        val cached = File(context.filesDir, SCRIPT_NAME)
++        return try {
++            context.assets.open(ASSET_SCRIPT).use { input ->
++                cached.outputStream().use { output -> input.copyTo(output) }
++            }
++            installFile(cached, TMP_SCRIPT, "root helper script")
++        } catch (e: Exception) {
++            ServicePlugin.appError(TAG, "Installing root helper failed: ${e.message}")
++            false
++        }
++    }
++
++    private fun installBinary(binary: File, destination: String): Boolean =
++        installFile(binary, destination, "root TUN helper")
++
++    private fun installFile(source: File, destination: String, label: String): Boolean {
++        return try {
++            val command = "cat > ${shellQuote(destination)} && " +
++                "chmod 700 ${shellQuote(destination)}"
++            val installer = ProcessBuilder("su", "-c", command)
++                .redirectErrorStream(true)
++                .start()
++            installer.outputStream.use { output ->
++                source.inputStream().use { input -> input.copyTo(output) }
++            }
++            val finished = installer.waitFor(30, TimeUnit.SECONDS)
++            if (!finished) {
++                installer.destroy()
++                ServicePlugin.appError(TAG, "Installing $label timed out")
++                return false
++            }
++            if (installer.exitValue() != 0) {
++                val detail = runCatching {
++                    installer.inputStream.bufferedReader().readText().trim()
++                }.getOrDefault("")
++                ServicePlugin.appError(
++                    TAG,
++                    "Installing $label failed${if (detail.isBlank()) "" else ": $detail"}"
++                )
++                return false
++            }
++            true
++        } catch (e: Exception) {
++            ServicePlugin.appError(TAG, "Installing $label failed: ${e.message}")
++            false
++        }
++    }
++
++    private fun killStale(pidFile: File) {
++        val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
++        if (pid != null && pid > 1) {
++            Log.w(TAG, "Killing stale root helper $pid")
++            runSu("kill -TERM $pid 2>/dev/null; sleep 1; kill -KILL $pid 2>/dev/null", 5)
++        }
++        pidFile.delete()
++    }
++
++    private fun stopInternal(blocking: Boolean) {
++        val context = BettboxApplication.getAppContext()
++        val workDir = File(context.filesDir, "root")
++
++        stopTunCapture(workDir, blocking)
++        stopTun2Socks(workDir, blocking)
++        stopRedirCapture(workDir, blocking)
++        running = false
++    }
++
++    private fun stopTunCapture(workDir: File, blocking: Boolean) {
++        val pidFile = File(workDir, TUN_PID_FILE)
++        val hadTun = tunMode || tunHelper != null || tunServer != null || pidFile.exists()
++        File(workDir, TUN_GO_FILE).delete()
++        File(workDir, READY_FILE).delete()
++
++        val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
++        if (pid != null && pid > 1) {
++            runSu("kill -TERM $pid 2>/dev/null", 5)
++        }
++        val child = tunHelper
++        tunHelper = null
++        if (child != null) {
++            runCatching {
++                if (blocking) child.waitFor(4, TimeUnit.SECONDS)
++                if (child.isAlive) child.destroy()
++            }
++        }
++        if (hadTun) {
++            // The helper cleans up on SIGTERM, but it may have been killed or
++            // crashed. Run the idempotent cleanup once more.
++            val cleanup = "if [ -x ${shellQuote(TUN_TMP_BINARY)} ]; then " +
++                "${shellQuote(TUN_TMP_BINARY)} cleanup ${shellQuote(workDir.absolutePath)} " +
++                ">/dev/null 2>&1; fi"
++            runSu(cleanup, 8)
++        }
++
++        pidFile.delete()
++        runCatching { tunServer?.close() }
++        tunServer = null
++        tunFd = 0
++        tunMode = false
++    }
++
++    private fun stopTun2Socks(workDir: File, blocking: Boolean) {
++        val pidFile = File(workDir, "root.pid")
++        val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
++        if (pid != null && pid > 1) {
++            runSu("kill -TERM $pid 2>/dev/null", 5)
++        }
++        val child = process
++        process = null
++        if (child != null) {
++            runCatching {
++                if (blocking) child.waitFor(4, TimeUnit.SECONDS)
++                if (child.isAlive) child.destroy()
++            }
++        }
++        if (File(TMP_SCRIPT).exists()) {
++            runHelper("down ${shellQuote(Process.myUid().toString())}", 8)
++        }
++        pidFile.delete()
++        runCatching { File(workDir, READY_FILE).delete() }
++    }
++
++    private fun captureOutput(child: java.lang.Process, output: StringBuilder) {
++        Thread {
++            runCatching {
++                child.inputStream.bufferedReader().useLines { lines ->
++                    lines.forEach { line ->
++                        synchronized(output) {
++                            output.append(line).append('\n')
++                            if (output.length > 8192) {
++                                output.delete(0, output.length - 8192)
++                            }
++                        }
++                        Log.i(TAG, "su: $line")
++                    }
++                }
++            }
++        }.apply {
++            isDaemon = true
++            start()
++        }
++    }
++
++    private fun readError(statusFile: File): String? {
++        if (!statusFile.exists()) return null
++        return runCatching {
++            val text = statusFile.readText().trim()
++            if (text.startsWith("ERROR")) {
++                text.removePrefix("ERROR:").trim()
++            } else {
++                null
++            }
++        }.getOrNull()
++    }
++
++    private fun hevLogTail(workDir: File): String = runCatching {
++        File(workDir, "hev.log").readLines().takeLast(4).joinToString(" | ")
++    }.getOrDefault("")
++
++    private fun tunLogTail(workDir: File): String = runCatching {
++        File(workDir, "root-tun.log").readLines().takeLast(6).joinToString(" | ")
++    }.getOrDefault("")
++
++    private fun runHelper(args: String, timeoutSeconds: Long) {
++        runSu(shellQuote(TMP_SCRIPT) + " " + args, timeoutSeconds)
++    }
++
++    private fun runSu(command: String, timeoutSeconds: Long) {
++        runCatching {
++            val helper = ProcessBuilder("su", "-c", command)
++                .redirectErrorStream(true)
++                .start()
++            if (!helper.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
++                helper.destroy()
++            } else {
++                helper.inputStream.close()
++            }
++        }.onFailure {
++            Log.w(TAG, "root command failed: ${it.message}")
++        }
++    }
++
++    private fun shellQuote(value: String): String =
++        "'" + value.replace("'", "'\\''") + "'"
++
++    /**
++     * The root helper redirects every non-exempt UID into the tunnel. If the
++     * in-process core has not bound its mixed port yet, that would black-hole
++     * all traffic, so refuse to start until the listener answers.
++     */
++    private fun waitForLocalPort(port: Int, timeoutMs: Long = 8_000L): Boolean {
++        val deadline = System.currentTimeMillis() + timeoutMs
++        while (System.currentTimeMillis() < deadline) {
++            try {
++                java.net.Socket().use { socket ->
++                    socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 300)
++                }
++                return true
++            } catch (_: Exception) {
++                Thread.sleep(200)
++            }
++        }
++        return false
++    }
++}
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index ec512ab..cef98ec 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -244,13 +244,19 @@ data object VpnPlugin {
+ 
+     fun handleStart(options: VpnOptions): Boolean {
+         onUpdateNetwork()
+-        if (options.enable != this.options?.enable) {
++        if (options.enable != this.options?.enable || options.rootMode != this.options?.rootMode) {
+             this.bettBoxService = null
+         }
+         this.options = options
+-        when (options.enable) {
+-            true -> handleStartVpn()
+-            false -> handleStartService()
++        if (options.rootMode) {
++            // Root capture never asks for VpnService permission; the
++            // foreground service only keeps the process alive.
++            handleStartService()
++        } else {
++            when (options.enable) {
++                true -> handleStartVpn()
++                false -> handleStartService()
++            }
+         }
+         return true
+     }
+@@ -557,7 +563,7 @@ data object VpnPlugin {
+         
+         scope.launch {
+             try {
+-                if (options?.enable == true) {
++                if (options?.enable == true && options?.rootMode != true) {
+                     val prepareIntent = try {
+                         android.net.VpnService.prepare(BettboxApplication.getAppContext())
+                     } catch (e: Exception) {
+@@ -620,7 +626,7 @@ data object VpnPlugin {
+             android.util.Log.e("VpnPlugin", "First start attempt failed: ${e.message}")
+         }
+ 
+-        if (fd == null || (currentOptions.enable && fd <= 0)) {
++        if (fd == null || (!currentOptions.rootMode && currentOptions.enable && fd <= 0)) {
+             if (retry) {
+                 android.util.Log.w("VpnPlugin", "VPN establish failed, retrying...")
+                 delay(300)
+@@ -632,7 +638,7 @@ data object VpnPlugin {
+             }
+         }
+ 
+-        if (fd == null || (currentOptions.enable && fd <= 0)) {
++        if (fd == null || (!currentOptions.rootMode && currentOptions.enable && fd <= 0)) {
+             ServicePlugin.appError("VpnPlugin", "Establish VPN failed after retry")
+             GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
+             if (notifyOnFailure) {
+@@ -641,8 +647,44 @@ data object VpnPlugin {
+             return
+         }
+ 
++        if (currentOptions.rootMode) {
++            var rootStarted = try {
++                RootPlugin.start(currentOptions)
++            } catch (e: Exception) {
++                android.util.Log.e("VpnPlugin", "Root capture start error: ${e.message}")
++                false
++            }
++            // The fd handoff can be blocked by SELinux even when su works.
++            // TUN2SOCKS only needs a root shell, so retry it before giving up.
++            if (!rootStarted &&
++                (currentOptions.rootModeType == "tun" || currentOptions.rootModeType == "redir")
++            ) {
++                ServicePlugin.appWarn(
++                    "VpnPlugin",
++                    "Root capture unavailable, trying TUN2SOCKS fallback"
++                )
++                RootPlugin.stop()
++                rootStarted = try {
++                    RootPlugin.start(currentOptions.copy(rootModeType = "tun2socks"))
++                } catch (e: Exception) {
++                    android.util.Log.e("VpnPlugin", "TUN2SOCKS fallback error: ${e.message}")
++                    false
++                }
++            }
++            if (!rootStarted) {
++                ServicePlugin.appError("VpnPlugin", "Start root capture failed")
++                GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
++                if (notifyOnFailure) {
++                    ServicePlugin.notifyVpnStartFailed()
++                }
++                return
++            }
++        }
++
+         val canStart = GlobalState.runLock.withLock {
+             if (GlobalState.currentRunState != RunState.START) {
++                // RootPlugin.stop() suspends; never call it inside the lock.
++                if (currentOptions.rootMode) scope.launch { RootPlugin.stop() }
+                 bettBoxService?.stop()
+                 false
+             } else true
+@@ -650,12 +692,14 @@ data object VpnPlugin {
+         if (!canStart) return
+ 
+         tunStartedAt = SystemClock.elapsedRealtime()
++        val rootTunFd = if (currentOptions.rootMode) RootPlugin.takeTunFd() else 0
+         val tunStarted = com.appshub.bettbox.core.Core.startTun(
+-            fd = fd ?: 0,
++            fd = if (currentOptions.rootMode) rootTunFd else fd ?: 0,
+             protect = this@VpnPlugin::protect,
+             resolverProcess = this@VpnPlugin::resolverProcess,
+         )
+         if (!tunStarted) {
++            if (currentOptions.rootMode) RootPlugin.stop()
+             ServicePlugin.appError("VpnPlugin", "Start TUN failed")
+             GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
+             if (notifyOnFailure) {
+@@ -664,9 +708,29 @@ data object VpnPlugin {
+             return
+         }
+ 
++        if (currentOptions.rootMode && RootPlugin.isTunMode()) {
++            val rootReady = try {
++                RootPlugin.activate()
++            } catch (e: Exception) {
++                android.util.Log.e("VpnPlugin", "Root TUN activate error: ${e.message}")
++                false
++            }
++            if (!rootReady) {
++                Core.stopTun()
++                RootPlugin.stop()
++                ServicePlugin.appError("VpnPlugin", "Start root TUN failed")
++                GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
++                if (notifyOnFailure) {
++                    ServicePlugin.notifyVpnStartFailed()
++                }
++                return
++            }
++        }
++
+         val started = GlobalState.runLock.withLock {
+             if (GlobalState.currentRunState != RunState.START) {
+                 Core.stopTun()
++                if (currentOptions.rootMode) scope.launch { RootPlugin.stop() }
+                 return@withLock false
+             }
+             scope.launch {
+@@ -688,10 +752,14 @@ data object VpnPlugin {
+     private fun startStickyService() {
+         GlobalState.runLock.withLock {
+             if (GlobalState.currentRunState != RunState.START) return
+-            if (bettBoxService !is BettboxVpnService) return
+             val context = BettboxApplication.getAppContext()
++            val serviceClass = when (bettBoxService) {
++                is BettboxVpnService -> BettboxVpnService::class.java
++                is BettboxService -> BettboxService::class.java
++                else -> return
++            }
+             runCatching {
+-                context.startService(Intent(context, BettboxVpnService::class.java))
++                context.startService(Intent(context, serviceClass))
+             }.onFailure {
+                 android.util.Log.w("VpnPlugin", "startService error: ${it.message}")
+             }
+@@ -699,6 +767,11 @@ data object VpnPlugin {
+     }
+ 
+     private fun protect(fd: Int): Boolean {
++        // Root capture does not use VpnService. The root helper exempts the
++        // app UID from the tunnel policy rules, so there is nothing to
++        // protect and the fd must not go through the VpnService path.
++        if (options?.rootMode == true) return true
++
+         var retries = 0
+         while (retries < 5) {
+             val success = runCatching {
+@@ -760,6 +833,11 @@ data object VpnPlugin {
+         stopSpeedTicker()
+         suspendModule?.uninstall()
+         suspendModule = null
++        if (options?.rootMode == true || RootPlugin.isRunning()) {
++            // Teardown runs off the main thread; the watchdog in the helper
++            // script also removes the routes if this process is killed.
++            scope.launch { RootPlugin.stop() }
++        }
+         Core.stopTun()
+         serviceRef?.stop()
+ 
+@@ -811,6 +889,9 @@ data object VpnPlugin {
+         stopSpeedTicker()
+         suspendModule?.uninstall()
+         suspendModule = null
++        if (options?.rootMode == true || RootPlugin.isRunning()) {
++            scope.launch { RootPlugin.stop() }
++        }
+         Core.stopTun()
+         Core.suspended(true)
+         (bettBoxService as? BettboxService)?.resetNotificationBuilder()
+@@ -880,7 +961,11 @@ data object VpnPlugin {
+             }
+             val intent = Intent(
+                 BettboxApplication.getAppContext(),
+-                if (options?.enable == true) BettboxVpnService::class.java else BettboxService::class.java
++                if (options?.enable == true && options?.rootMode != true) {
++                    BettboxVpnService::class.java
++                } else {
++                    BettboxService::class.java
++                }
+             )
+             val res = BettboxApplication.getAppContext().bindService(intent, connection, Context.BIND_AUTO_CREATE)
+             if (!res) {
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxService.kt b/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxService.kt
+index 683a119..cab918a 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxService.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxService.kt
+@@ -14,6 +14,7 @@ import android.text.SpannableString
+ import android.text.Spanned
+ import android.text.style.RelativeSizeSpan
+ import androidx.core.app.NotificationCompat
++import com.appshub.bettbox.ColdStart
+ import com.appshub.bettbox.GlobalState
+ import com.appshub.bettbox.RunState
+ import com.appshub.bettbox.R
+@@ -44,6 +45,31 @@ class BettboxService : Service(), BaseServiceInterface {
+     @Volatile
+     private var pendingSpeedInfo: String? = null
+ 
++    @Volatile
++    private var wakeLock: PowerManager.WakeLock? = null
++
++    private fun syncWakeLock(hold: Boolean) {
++        if (hold) {
++            if (wakeLock?.isHeld == true) return
++            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
++            runCatching {
++                wakeLock = powerManager.newWakeLock(
++                    PowerManager.PARTIAL_WAKE_LOCK,
++                    "bettbox:proxy",
++                ).apply {
++                    setReferenceCounted(false)
++                    acquire()
++                }
++            }.onFailure {
++                android.util.Log.e("BettboxService", "Acquire wake lock failed: ${it.message}")
++            }
++            return
++        }
++        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
++            .onFailure { android.util.Log.e("BettboxService", "Release wake lock failed: ${it.message}") }
++        wakeLock = null
++    }
++
+     override fun onCreate() {
+         super.onCreate()
+         screenReceiver = object : BroadcastReceiver() {
+@@ -86,6 +112,7 @@ class BettboxService : Service(), BaseServiceInterface {
+             },
+             onKill = { /* system will kill process; service has no extra state to save */ }
+         )
++        ColdStart.resume()
+     }
+ 
+     inner class LocalBinder : Binder() {
+@@ -94,9 +121,24 @@ class BettboxService : Service(), BaseServiceInterface {
+ 
+     override suspend fun start(options: VpnOptions) = 0
+ 
++    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
++        // The root/system-proxy path binds this service, but Android only
++        // treats a *started* service as independent of the UI process. Keep
++        // it sticky so the core is not killed/frozen when Bettbox leaves the
++        // foreground (the nat rules would otherwise point at a dead port).
++        if (intent == null) {
++            ColdStart.resume()
++        }
++        if (GlobalState.currentRunState == RunState.START && !hasStartedForeground) {
++            CoroutineScope(Dispatchers.Main).launch { startForeground() }
++        }
++        return START_STICKY
++    }
++
+     override fun stop() {
+         hasStartedForeground = false
+         lastNotificationText = null
++        syncWakeLock(false)
+ 
+         runCatching {
+             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+@@ -124,6 +166,7 @@ class BettboxService : Service(), BaseServiceInterface {
+     @SuppressLint("ForegroundServiceType")
+     override suspend fun startForeground() {
+         val isSuspended = GlobalState.isSmartStopped
++        syncWakeLock(!isSuspended && GlobalState.currentRunState == RunState.START)
+         val isHighPriority = GlobalState.isNotificationHighPriority
+         ensureNotificationChannel(isSuspended, isHighPriority)
+         val title: String
+@@ -180,6 +223,7 @@ class BettboxService : Service(), BaseServiceInterface {
+         if (GlobalState.isSmartStopped) {
+             return
+         }
++        syncWakeLock(GlobalState.currentRunState == RunState.START)
+ 
+         val combinedText = "$profileName\n$speedInfo"
+         if (combinedText == lastNotificationText) {
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index 71b9f22..efc73aa 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -1,4 +1,5 @@
+ <resources>
++    <string name="app_name">Bettbox</string>
+     <string name="bett_box">Bettbox</string>
+     <string name="core_connected">Connected</string>
+     <string name="service_running">Service is running</string>
+diff --git a/android/app/src/release/res/values/strings.xml b/android/app/src/release/res/values/strings.xml
+new file mode 100644
+index 0000000..a8184b4
+--- /dev/null
++++ b/android/app/src/release/res/values/strings.xml
+@@ -0,0 +1,3 @@
++<resources>
++    <string name="app_name">Bettbox Root</string>
++</resources>
+diff --git a/android/core/src/main/cpp/core.cpp b/android/core/src/main/cpp/core.cpp
+index 994fc84..7aa1069 100644
+--- a/android/core/src/main/cpp/core.cpp
++++ b/android/core/src/main/cpp/core.cpp
+@@ -1,7 +1,12 @@
+ #include <dlfcn.h>
++#include <fcntl.h>
+ #include <jni.h>
+ #include <malloc.h>
++#include <poll.h>
+ #include <sys/mman.h>
++#include <sys/socket.h>
++#include <unistd.h>
++#include <cerrno>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -59,6 +64,120 @@ Java_com_appshub_bettbox_core_Core_releaseCodePages(JNIEnv *, jobject) {
+     fclose(maps);
+ }
+ 
++/*
++ * Accept a connection on the abstract LocalServerSocket created by
++ * RootPlugin and receive the TUN descriptor sent by the root helper through
++ * SCM_RIGHTS. LocalServerSocket is only used as a listening socket here; the
++ * Java LocalSocket ancillary-API is not needed, which keeps this working on
++ * every supported Android release.
++ */
++extern "C"
++JNIEXPORT jint JNICALL
++Java_com_appshub_bettbox_core_Core_receiveTunFd(JNIEnv *env, jobject, jobject server, jint timeout_ms) {
++    if (server == nullptr) {
++        return -1;
++    }
++
++    jclass server_class = env->GetObjectClass(server);
++    jmethodID get_fd = env->GetMethodID(
++            server_class, "getFileDescriptor", "()Ljava/io/FileDescriptor;");
++    if (get_fd == nullptr) {
++        env->ExceptionClear();
++        return -1;
++    }
++    jobject fd_object = env->CallObjectMethod(server, get_fd);
++    if (fd_object == nullptr) {
++        env->ExceptionClear();
++        return -1;
++    }
++
++    jclass fd_class = env->FindClass("java/io/FileDescriptor");
++    if (fd_class == nullptr) {
++        env->ExceptionClear();
++        return -1;
++    }
++    jfieldID descriptor_field = env->GetFieldID(fd_class, "descriptor", "I");
++    if (descriptor_field == nullptr) {
++        env->ExceptionClear();
++        return -1;
++    }
++    const int listen_fd = env->GetIntField(fd_object, descriptor_field);
++    if (listen_fd < 0) {
++        return -1;
++    }
++
++    struct pollfd listen_poll{};
++    listen_poll.fd = listen_fd;
++    listen_poll.events = POLLIN;
++    int polled;
++    do {
++        polled = poll(&listen_poll, 1, timeout_ms);
++    } while (polled < 0 && errno == EINTR);
++    if (polled <= 0) {
++        return -1;
++    }
++
++    const int client_fd = accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
++    if (client_fd < 0) {
++        return -1;
++    }
++
++    struct pollfd client_poll{};
++    client_poll.fd = client_fd;
++    client_poll.events = POLLIN;
++    do {
++        polled = poll(&client_poll, 1, 5000);
++    } while (polled < 0 && errno == EINTR);
++    if (polled <= 0) {
++        close(client_fd);
++        return -1;
++    }
++
++    char payload;
++    struct iovec iov{};
++    iov.iov_base = &payload;
++    iov.iov_len = sizeof(payload);
++
++    char control[CMSG_SPACE(sizeof(int))];
++    memset(control, 0, sizeof(control));
++
++    struct msghdr message{};
++    message.msg_iov = &iov;
++    message.msg_iovlen = 1;
++    message.msg_control = control;
++    message.msg_controllen = sizeof(control);
++
++    ssize_t received;
++    do {
++        received = recvmsg(client_fd, &message, MSG_CMSG_CLOEXEC);
++    } while (received < 0 && errno == EINTR);
++    close(client_fd);
++    if (received <= 0) {
++        return -1;
++    }
++
++    int tun_fd = -1;
++    for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message); cmsg != nullptr;
++         cmsg = CMSG_NXTHDR(&message, cmsg)) {
++        if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS &&
++            cmsg->cmsg_len >= CMSG_LEN(sizeof(int))) {
++            memcpy(&tun_fd, CMSG_DATA(cmsg), sizeof(tun_fd));
++            break;
++        }
++    }
++    if (tun_fd < 0) {
++        return -1;
++    }
++
++    fcntl(tun_fd, F_SETFD, FD_CLOEXEC);
++    if (tun_fd <= 2) {
++        const int duplicated = fcntl(tun_fd, F_DUPFD_CLOEXEC, 3);
++        close(tun_fd);
++        return duplicated;
++    }
++    return tun_fd;
++}
++
+ #ifdef LIBCLASH
+ #include "jni_helper.h"
+ #include "libmeta.h"
+@@ -76,6 +195,27 @@ Java_com_appshub_bettbox_core_Core_stopTun(JNIEnv *) {
+     stopTun();
+ }
+ 
++extern "C"
++JNIEXPORT jboolean JNICALL
++Java_com_appshub_bettbox_core_Core_startRedir(JNIEnv *, jobject, jint port) {
++    return startRedir(port) ? JNI_TRUE : JNI_FALSE;
++}
++
++extern "C"
++JNIEXPORT void JNICALL
++Java_com_appshub_bettbox_core_Core_stopRedir(JNIEnv *) {
++    stopRedir();
++}
++
++extern "C"
++JNIEXPORT jstring JNICALL
++Java_com_appshub_bettbox_core_Core_getDnsListen(JNIEnv *env, jobject) {
++    const auto result = getDnsListen();
++    const auto value = new_string(result);
++    freeCString(result);
++    return value;
++}
++
+ extern "C"
+ JNIEXPORT void JNICALL
+ Java_com_appshub_bettbox_core_Core_suspend(JNIEnv *, jobject, jint suspended) {
+diff --git a/android/core/src/main/java/com/appshub/bettbox/core/Core.kt b/android/core/src/main/java/com/appshub/bettbox/core/Core.kt
+index 47be02d..e833d11 100644
+--- a/android/core/src/main/java/com/appshub/bettbox/core/Core.kt
++++ b/android/core/src/main/java/com/appshub/bettbox/core/Core.kt
+@@ -1,5 +1,6 @@
+ package com.appshub.bettbox.core
+ 
++import android.net.LocalServerSocket
+ import android.util.Log
+ import java.net.InetSocketAddress
+ 
+@@ -19,6 +20,27 @@ object Core {
+     private external fun forceGc()
+     private external fun releaseCodePages()
+     external fun stopTun()
++    private external fun startRedir(port: Int): Boolean
++    private external fun stopRedir()
++    external fun getDnsListen(): String
++
++    fun startRedirListener(port: Int): Boolean =
++        runCatching { startRedir(port) }
++            .onFailure { Log.e("Core", "Error starting redir listener: ${it.message}", it) }
++            .getOrDefault(false)
++
++    fun stopRedirListener() {
++        runCatching { stopRedir() }
++            .onFailure { Log.e("Core", "Error stopping redir listener: ${it.message}", it) }
++    }
++
++    /**
++     * Accepts the root helper connection and returns the received TUN
++     * descriptor, or -1 on timeout/failure. The listening socket must be a
++     * bound [LocalServerSocket]; the descriptor is received with SCM_RIGHTS
++     * in native code.
++     */
++    external fun receiveTunFd(server: LocalServerSocket, timeoutMs: Int): Int
+ 
+     init {
+         System.loadLibrary("core")
+diff --git a/arb/intl_en.arb b/arb/intl_en.arb
+index 143cb6d..1bf6efc 100644
+--- a/arb/intl_en.arb
++++ b/arb/intl_en.arb
+@@ -420,6 +420,9 @@
+   "hostsDesc": "Append hosts to current config",
+   "vpnTip": "Restart VPN to apply changes",
+   "vpnEnableDesc": "Route traffic via VpnService",
++  "rootMode": "ROOT mode",
++  "rootModeDesc": "Capture traffic with a root TUN instead of VpnService. Requires root access.",
++  "rootModeType": "ROOT backend",
+   "options": "Options",
+   "loopback": "Loopback Unlock",
+   "loopbackDesc": "UWP loopback unlocking tool",
+diff --git a/arb/intl_zh_CN.arb b/arb/intl_zh_CN.arb
+index a99f8c7..091d252 100644
+--- a/arb/intl_zh_CN.arb
++++ b/arb/intl_zh_CN.arb
+@@ -420,6 +420,9 @@
+   "hostsDesc": "追加当前配置 Hosts",
+   "vpnTip": "重启 VPN 后生效",
+   "vpnEnableDesc": "通过 VpnService 自动路由系统流量",
++  "rootMode": "ROOT 模式",
++  "rootModeDesc": "使用 root TUN 捕获流量（不走 VpnService），需要 root 权限。",
++  "rootModeType": "ROOT 后端",
+   "options": "选项",
+   "loopback": "回环解锁工具",
+   "loopbackDesc": "用于 UWP 回环解锁",
+diff --git a/arb/intl_zh_TC.arb b/arb/intl_zh_TC.arb
+index 92217b9..68fc671 100644
+--- a/arb/intl_zh_TC.arb
++++ b/arb/intl_zh_TC.arb
+@@ -420,6 +420,9 @@
+   "hostsDesc": "追加目前設定 Hosts",
+   "vpnTip": "重啟 VPN 後生效",
+   "vpnEnableDesc": "透過 VpnService 自動路由系統流量",
++  "rootMode": "ROOT 模式",
++  "rootModeDesc": "使用 root TUN 擷取流量（不走 VpnService），需要 root 權限。",
++  "rootModeType": "ROOT 後端",
+   "options": "選項",
+   "loopback": "迴環解鎖工具",
+   "loopbackDesc": "用於 UWP 迴環解鎖",
+diff --git a/core/Clash.Meta/listener/redir/tcp.go b/core/Clash.Meta/listener/redir/tcp.go
+index 4736318..8878c24 100644
+--- a/core/Clash.Meta/listener/redir/tcp.go
++++ b/core/Clash.Meta/listener/redir/tcp.go
+@@ -70,6 +70,16 @@ func handleRedir(conn net.Conn, tunnel C.Tunnel, additions ...inbound.Addition)
+ 		conn.Close()
+ 		return
+ 	}
++	// A direct connection to the redir port (a readiness probe, or any local
++	// client dialing 127.0.0.1:<redir-port>) reports the listener itself as
++	// the original destination. Letting it through would dial the listener
++	// again on the direct rule and spin forever. NAT'ed traffic always carries
++	// the external original destination, and the root helper's nat chain
++	// already returns 127.0.0.0/8, so drop loopback targets.
++	if addr := target.UDPAddr(); addr != nil && addr.IP.IsLoopback() {
++		conn.Close()
++		return
++	}
+ 	keepalive.TCPKeepAlive(conn)
+ 	tunnel.HandleTCPConn(inbound.NewSocket(target, conn, C.REDIR, additions...))
+ }
+diff --git a/core/common.go b/core/common.go
+index dfdfc79..fa779ae 100644
+--- a/core/common.go
++++ b/core/common.go
+@@ -109,6 +109,12 @@ func sideUpdateExternalProvider(p cp.Provider, bytes []byte) error {
+ 	}
+ }
+ 
++// rootRedirPort is non-zero while the Android root REDIRECT backend owns a
++// redir listener. It has to survive config reloads: the config keeps
++// redir-port at 0 for this backend, and rebuilding listeners would otherwise
++// close the port the iptables rules point at.
++var rootRedirPort int
++
+ func updateListeners() {
+ 	if !isRunning {
+ 		return
+@@ -127,7 +133,11 @@ func updateListeners() {
+ 	listener.SetBindAddress(general.BindAddress)
+ 	listener.ReCreateHTTP(general.Port, tunnel.Tunnel)
+ 	listener.ReCreateSocks(general.SocksPort, tunnel.Tunnel)
+-	listener.ReCreateRedir(general.RedirPort, tunnel.Tunnel)
++	redirPort := general.RedirPort
++	if rootRedirPort > 0 {
++		redirPort = rootRedirPort
++	}
++	listener.ReCreateRedir(redirPort, tunnel.Tunnel)
+ 	listener.ReCreateTProxy(general.TProxyPort, tunnel.Tunnel)
+ 	listener.ReCreateMixed(general.MixedPort, tunnel.Tunnel)
+ 	listener.ReCreateShadowSocks(general.ShadowSocksConfig, tunnel.Tunnel)
+diff --git a/core/hub.go b/core/hub.go
+index cb9bf87..2558b92 100644
+--- a/core/hub.go
++++ b/core/hub.go
+@@ -114,6 +114,7 @@ func handleStopListener() bool {
+ 	runLock.Lock()
+ 	defer runLock.Unlock()
+ 	isRunning = false
++	rootRedirPort = 0
+ 	listener.StopListener()
+ 	resetOverlays(tunnel.Proxies(), tunnel.Providers())
+ 	toolbox.FlushTrafficStats()
+diff --git a/core/lib_android.go b/core/lib_android.go
+index 7a914b1..d30779a 100644
+--- a/core/lib_android.go
++++ b/core/lib_android.go
+@@ -18,6 +18,7 @@ import (
+ 	"github.com/metacubex/mihomo/component/resolver"
+ 	"github.com/metacubex/mihomo/constant"
+ 	"github.com/metacubex/mihomo/dns"
++	"github.com/metacubex/mihomo/listener"
+ 	"github.com/metacubex/mihomo/listener/sing_tun"
+ 	"github.com/metacubex/mihomo/log"
+ 	"github.com/metacubex/mihomo/tunnel"
+@@ -121,6 +122,45 @@ func handleStopTun() {
+ 	cachefile.FlushPendingFakeIP()
+ }
+ 
++// handleStartRedir binds the mihomo redir listener used by the root
++// REDIRECT backend. The listener is owned by the app process (no
++// IP_TRANSPARENT needed: nat REDIRECT rewrites the destination), so this only
++// has to make sure the requested port is actually listening before the root
++// helper installs iptables rules.
++func handleStartRedir(port int) bool {
++	runLock.Lock()
++	defer runLock.Unlock()
++	if port <= 0 || port > 65535 {
++		return false
++	}
++	listener.ReCreateRedir(port, tunnel.Tunnel)
++	if listener.GetPorts().RedirPort != port {
++		log.Warnln("[APP] cannot bind redir port %d", port)
++		return false
++	}
++	rootRedirPort = port
++	log.Infoln("[APP] redir listener ready on %d", port)
++	return true
++}
++
++func handleStopRedir() {
++	runLock.Lock()
++	defer runLock.Unlock()
++	rootRedirPort = 0
++	listener.ReCreateRedir(0, tunnel.Tunnel)
++}
++
++// handleGetDnsListen reports the effective DNS listener address (after the
++// Android port patch), so the REDIRECT helper can DNAT :53 into it.
++func handleGetDnsListen() string {
++	tunLock.Lock()
++	defer tunLock.Unlock()
++	if currentConfig == nil || currentConfig.DNS == nil {
++		return ""
++	}
++	return currentConfig.DNS.Listen
++}
++
+ func handleStartTun(fd int, callback unsafe.Pointer) bool {
+ 	handleStopTun()
+ 	tunLock.Lock()
+@@ -154,6 +194,10 @@ func handleStartTun(fd int, callback unsafe.Pointer) bool {
+ 		closeIdleOutbounds(tunnel.Proxies(), tunnel.Providers())
+ 		resolver.ResetConnection()
+ 		activateAutoOverlays()
++	} else {
++		// The caller owns the TUN descriptor in root mode; release the JNI
++		// callback we will never use instead of leaking it per start.
++		releaseObject(callback)
+ 	}
+ 	return true
+ }
+@@ -194,9 +238,18 @@ func handleGetAndroidVpnOptions() string {
+ 	if currentConfig.General.IPv6 {
+ 		ipv6Address = state.DefaultIpv6Address
+ 	}
++	mixedPort := currentConfig.General.MixedPort
++	if mixedPort == 0 {
++		// Root TUN2SOCKS always needs a local SOCKS/mixed inbound. The UI
++		// defaults to 7890; keep the handoff usable for configs that only
++		// set socks-port as well.
++		mixedPort = currentConfig.General.SocksPort
++	}
+ 	options := state.AndroidVpnOptions{
+ 		Enable:                state.CurrentState.VpnProps.Enable,
+-		Port:                  currentConfig.General.MixedPort,
++		RootMode:              state.CurrentState.VpnProps.RootMode,
++		RootModeType:          state.CurrentState.VpnProps.RootModeType,
++		Port:                  mixedPort,
+ 		Ipv4Address:           state.DefaultIpv4Address,
+ 		Ipv6Address:           ipv6Address,
+ 		AccessControl:         state.CurrentState.VpnProps.AccessControl,
+@@ -332,6 +385,21 @@ func getAndroidVpnOptions() *C.char {
+ 	return C.CString(handleGetAndroidVpnOptions())
+ }
+ 
++//export startRedir
++func startRedir(port C.int) bool {
++	return handleStartRedir(int(port))
++}
++
++//export stopRedir
++func stopRedir() {
++	handleStopRedir()
++}
++
++//export getDnsListen
++func getDnsListen() *C.char {
++	return C.CString(handleGetDnsListen())
++}
++
+ //export setScreenState
+ func setScreenState(on C.int) {
+ 	toolbox.SetTrafficScreenOn(on != 0)
+diff --git a/core/state/state.go b/core/state/state.go
+index bd86962..31d56ca 100644
+--- a/core/state/state.go
++++ b/core/state/state.go
+@@ -11,6 +11,8 @@ var DefaultIpv6Address = "fdfe:dcba:9876::1/126"
+ 
+ type AndroidVpnOptions struct {
+ 	Enable                bool           `json:"enable"`
++	RootMode              bool           `json:"rootMode"`
++	RootModeType          string         `json:"rootModeType"`
+ 	Port                  int            `json:"port"`
+ 	AccessControl         *AccessControl `json:"accessControl"`
+ 	AllowBypass           bool           `json:"allowBypass"`
+@@ -35,6 +37,8 @@ type AccessControl struct {
+ 
+ type AndroidVpnRawOptions struct {
+ 	Enable                  bool           `json:"enable"`
++	RootMode                bool           `json:"rootMode"`
++	RootModeType            string         `json:"rootModeType"`
+ 	AccessControl           *AccessControl `json:"accessControl"`
+ 	AllowBypass             bool           `json:"allowBypass"`
+ 	SystemProxy             bool           `json:"systemProxy"`
+diff --git a/lib/enum/enum.dart b/lib/enum/enum.dart
+index 0ccdd6b..4495011 100644
+--- a/lib/enum/enum.dart
++++ b/lib/enum/enum.dart
+@@ -111,6 +111,10 @@ enum TunStack { gvisor, system, mixed, mips }
+ 
+ enum TunDnsMode { disabled, native, hijack }
+ 
++/// Android root capture backends. Kept separate from [TunStack] because these
++/// describe how traffic reaches the core, not how the core parses packets.
++enum RootMode { tun2socks, tun, redir }
++
+ enum ProfileSwitchMode { hotReload, fullRestart }
+ 
+ enum AccessControlMode { acceptSelected, rejectSelected }
+diff --git a/lib/models/config.dart b/lib/models/config.dart
+index 47441ab..c72fb9b 100644
+--- a/lib/models/config.dart
++++ b/lib/models/config.dart
+@@ -330,6 +330,11 @@ abstract class WindowProps with _$WindowProps {
+ abstract class VpnProps with _$VpnProps {
+   const factory VpnProps({
+     @Default(true) bool enable,
++    /// Android only: capture traffic in a root-owned TUN instead of using the
++    /// system VpnService. Requires a working `su` implementation.
++    @Default(false) bool rootMode,
++    /// Which root capture backend to use when [rootMode] is enabled.
++    @Default(RootMode.tun) RootMode rootModeType,
+     @Default(true) bool systemProxy,
+     @Default(false) bool allowBypass,
+     @Default(true) bool bypassPrivateRoute,
+diff --git a/lib/models/core.dart b/lib/models/core.dart
+index e44f0ff..2fc1d74 100644
+--- a/lib/models/core.dart
++++ b/lib/models/core.dart
+@@ -104,6 +104,8 @@ abstract class CoreState with _$CoreState {
+ abstract class AndroidVpnOptions with _$AndroidVpnOptions {
+   const factory AndroidVpnOptions({
+     required bool enable,
++    @Default(false) bool rootMode,
++    @Default('tun2socks') String rootModeType,
+     required int port,
+     required AccessControl? accessControl,
+     required bool allowBypass,
+diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
+index 8ffad7c..9b1c061 100644
+--- a/lib/views/config/network.dart
++++ b/lib/views/config/network.dart
+@@ -54,6 +54,68 @@ class VPNItem extends ConsumerWidget {
+   }
+ }
+ 
++class RootModeItem extends ConsumerWidget {
++  const RootModeItem({super.key});
++
++  @override
++  Widget build(BuildContext context, ref) {
++    final rootMode = ref.watch(
++      vpnSettingProvider.select((state) => state.rootMode),
++    );
++    return ListItem.switchItem(
++      title: Text(appLocalizations.rootMode),
++      subtitle: Text(appLocalizations.rootModeDesc),
++      delegate: SwitchDelegate(
++        value: rootMode,
++        onChanged: (value) async {
++          ref
++              .read(vpnSettingProvider.notifier)
++              .updateState((state) => state.copyWith(rootMode: value));
++          showVpnRestartTip(ref);
++        },
++      ),
++    );
++  }
++}
++
++class RootModeTypeItem extends ConsumerWidget {
++  const RootModeTypeItem({super.key});
++
++  String _text(RootMode mode) => switch (mode) {
++    RootMode.tun2socks => 'TUN2SOCKS',
++    RootMode.tun => 'TUN (ROOT)',
++    RootMode.redir => 'REDIRECT (ROOT)',
++  };
++
++  @override
++  Widget build(BuildContext context, ref) {
++    final rootMode = ref.watch(
++      vpnSettingProvider.select((state) => state.rootMode),
++    );
++    if (!rootMode) return const SizedBox.shrink();
++    final type = ref.watch(
++      vpnSettingProvider.select((state) => state.rootModeType),
++    );
++    return ListItem.options(
++      title: Text(appLocalizations.rootModeType),
++      subtitle: Text(_text(type)),
++      delegate: OptionsDelegate<RootMode>(
++        title: appLocalizations.rootModeType,
++        value: type,
++        options: RootMode.values,
++        textBuilder: _text,
++        onChanged: (value) {
++          if (value == null || value == type) return;
++          ref
++              .read(vpnSettingProvider.notifier)
++              .updateState((state) => state.copyWith(rootModeType: value));
++          showVpnRestartTip(ref);
++        },
++      ),
++    );
++  }
++}
++
+ class TUNItem extends ConsumerWidget {
+   const TUNItem({super.key});
+ 
+@@ -717,7 +779,7 @@ class NetworkListView extends ConsumerWidget {
+         system.isAndroid &&
+         ref.watch(vpnSettingProvider.select((state) => state.systemProxy));
+     final networkItems = [
+-      if (system.isAndroid) ...generateSection(items: const [VPNItem()]),
++      if (system.isAndroid) ...generateSection(items: const [VPNItem(), RootModeItem(), RootModeTypeItem()]),
+       if (system.isAndroid)
+         ...generateSection(
+           title: 'VPN',
+-- 
+2.56.1
+

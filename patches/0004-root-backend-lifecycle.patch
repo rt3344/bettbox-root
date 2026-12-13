@@ -1,0 +1,410 @@
+From a50743099915339cd74432865165a766ea32ed46 Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 19:37:46 +0000
+Subject: [PATCH] root: serialize backends and fix hev hooks
+
+hev executes lifecycle scripts as `script <tun> <index>` with no
+up/down verb (src/misc/hev-exec.c), but the TUN2SOCKS script only
+understood `run|up|down`. The post-up hook therefore fell into the
+usage branch, no policy routing was installed, and the shared
+root.ready file let a concurrent REDIRECT/TUN(ROOT) helper report
+false success. The resulting cross-backend rule clobbering explains
+the intermittent black holes, the dead TUN2SOCKS/TUN(ROOT) backends
+and the broken file transfer/FCM path.
+
+- tun2socks.sh: treat any non-verb first argument as the hev post-up
+  hook, keep the BB_* environment exported for that child, remove the
+  pre-down hook (hev cannot distinguish it from post-up), and give
+  every run an owner file so a superseded run never removes the next
+  run's rules. Force cleanup for explicit `down` calls.
+- root-tun.c: scope cleanup to the backend that owns the pid file;
+  a newer helper's rules survive an older helper's teardown.
+- RootPlugin.kt: serialize start/stop with a Mutex, join any pending
+  async stop before starting, and use per-backend ready files.
+- VpnPlugin.kt: use stopAsync() from non-suspending teardown paths.
+
+Reported as occasional disconnects, TUN2SOCKS/TUN(ROOT) unusable,
+file upload/download and FCM status failing in root.4.
+---
+ android/app/src/main/assets/root/tun2socks.sh | 76 ++++++++++++++---
+ .../com/appshub/bettbox/plugins/RootPlugin.kt | 84 ++++++++++++++++---
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 11 +--
+ 3 files changed, 141 insertions(+), 30 deletions(-)
+
+diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
+index 431d0a7..a439095 100644
+--- a/android/app/src/main/assets/root/tun2socks.sh
++++ b/android/app/src/main/assets/root/tun2socks.sh
+@@ -28,12 +28,16 @@ PREF_TUN6_HI=8813
+ FWMARK=0x2020
+ 
+ # Filled by `run` and exported so the hev hooks (and the watchdog) can use them.
+-BB_WORK=""
+-BB_UID=""
+-BB_V6=""
+-BB_TUN=""
+-BB_DNS=""
++# Keep inherited values: hev invokes the post-up hook as a plain
++# `script <tun> <index>` child with this environment, not with a verb.
++BB_WORK="${BB_WORK:-}"
++BB_UID="${BB_UID:-}"
++BB_V6="${BB_V6:-}"
++BB_TUN="${BB_TUN:-}"
++BB_DNS="${BB_DNS:-}"
++BB_OWNER="${BB_OWNER:-}"
+ DNS_CHAIN="BETTBOX_T2S_DNS"
++OWNER_FILE="${OWNER_FILE:-}"
+ 
+ log() {
+   [ -n "$BB_WORK" ] || return 0
+@@ -45,6 +49,9 @@ fail() {
+   if [ -n "$BB_WORK" ]; then
+     printf 'ERROR: %s\n' "$*" > "$BB_WORK/root.status"
+   fi
++  # A lifecycle hook is a child of hev, not the run owner. Cleaning up here
++  # would remove rules while hev is still alive; let the app stop the run.
++  [ "${BB_HOOK:-0}" = 1 ] && exit 1
+   do_down
+   exit 1
+ }
+@@ -108,7 +115,13 @@ install_dns_rules() {
+   fi
+ }
+ 
+-do_down() {
++owns_run() {
++  [ -n "$OWNER_FILE" ] || return 0
++  [ -f "$OWNER_FILE" ] || return 1
++  [ "$(cat "$OWNER_FILE" 2>/dev/null)" = "${BB_OWNER:-$$}" ]
++}
++
++_cleanup_rules() {
+   remove_dns_rules
+   [ -n "$BB_UID" ] || return 0
+   delete_rules "$PREF_TUN4" 4
+@@ -131,6 +144,23 @@ do_down() {
+   log "routes removed"
+ }
+ 
++# Automatic teardown (run exit): only the run that still owns the owner file
++# may remove the shared rules. A killed old run must not wipe a new tunnel.
++do_down() {
++  if ! owns_run; then
++    log "another TUN2SOCKS run owns the rules; skip cleanup"
++    return 0
++  fi
++  rm -f "$OWNER_FILE"
++  _cleanup_rules
++}
++
++# Explicit cleanup from the app or before starting a new run.
++do_down_force() {
++  [ -n "$OWNER_FILE" ] && rm -f "$OWNER_FILE"
++  _cleanup_rules
++}
++
+ do_up() {
+   [ -n "$BB_UID" ] || fail "missing app uid"
+   BB_TUN="$1"
+@@ -187,7 +217,7 @@ do_up() {
+ 
+   install_dns_rules
+ 
+-  : > "$BB_WORK/root.ready"
++  : > "$BB_WORK/root-t2s.ready"
+   log "ready on $BB_TUN"
+ }
+ 
+@@ -203,14 +233,15 @@ do_run() {
+   hev="$9"
+   BB_DNS="${10:-}"
+ 
+-  export BB_WORK BB_UID BB_V6 BB_TUN BB_DNS
++  OWNER_FILE="$BB_WORK/root-t2s.owner"
++  export BB_WORK BB_UID BB_V6 BB_TUN BB_DNS OWNER_FILE
+ 
+   [ -x "$hev" ] || fail "hev helper is not executable: $hev"
+   [ -n "$BB_UID" ] || fail "missing app uid"
+   [ -n "$app_pid" ] || fail "missing app pid"
+ 
+   mkdir -p "$BB_WORK" || fail "cannot create $BB_WORK"
+-  rm -f "$BB_WORK/root.ready" "$BB_WORK/root.status" "$BB_WORK/root.pid"
++  rm -f "$BB_WORK/root-t2s.ready" "$BB_WORK/root.status" "$BB_WORK/root.pid"
+   umask 077
+ 
+   {
+@@ -224,7 +255,6 @@ do_run() {
+     fi
+     printf '  icmp: off\n'
+     printf '  post-up-script: %s\n' "$0"
+-    printf '  pre-down-script: %s\n' "$0"
+     printf 'socks5:\n'
+     printf '  address: 127.0.0.1\n'
+     printf '  port: %s\n' "$port"
+@@ -235,7 +265,10 @@ do_run() {
+   } > "$BB_WORK/hev.yml" || fail "cannot write hev config"
+ 
+   log "starting hev on $BB_TUN (port $port, ipv4 $ipv4, ipv6 ${BB_V6:-off})"
+-  do_down
++  do_down_force
++  printf '%s\n' "$$" > "$OWNER_FILE"
++  BB_OWNER="$$"
++  export BB_OWNER
+   "$hev" "$BB_WORK/hev.yml" >> "$BB_WORK/hev.log" 2>&1 &
+   hev_pid=$!
+   printf '%s\n' "$hev_pid" > "$BB_WORK/root.pid"
+@@ -270,10 +303,27 @@ up)
+   ;;
+ down)
+   BB_UID="${2:-}"
+-  do_down
++  if [ -n "${3:-}" ]; then
++    BB_WORK="$3"
++    OWNER_FILE="$BB_WORK/root-t2s.owner"
++    export BB_WORK OWNER_FILE
++  fi
++  do_down_force
+   ;;
+-*)
++"")
+   echo "usage: $0 run|up|down" >&2
+   exit 2
+   ;;
++*)
++  # hev executes lifecycle scripts as `execl(script, script, tun_name,
++  # tun_index)` (src/misc/hev-exec.c): there is no up/down verb. Only the
++  # post-up hook is configured, so a non-verb first argument is that hook.
++  BB_HOOK=1
++  export BB_HOOK
++  if owns_run; then
++    do_up "$1"
++  else
++    log "stale post-up hook for $1 ignored"
++  fi
++  ;;
+ esac
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index 70087bd..6b10e46 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -6,8 +6,14 @@ import android.util.Log
+ import com.appshub.bettbox.BettboxApplication
+ import com.appshub.bettbox.core.Core
+ import com.appshub.bettbox.models.VpnOptions
++import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.delay
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
+ import kotlinx.coroutines.withContext
+ import java.io.File
+ import java.util.concurrent.TimeUnit
+@@ -49,9 +55,22 @@ object RootPlugin {
+     private const val TUN_GO_FILE = "root-tun.go"
+     private const val TUN_PID_FILE = "root-tun.pid"
+     private const val REDIR_PID_FILE = "root-redir.pid"
+-    private const val READY_FILE = "root.ready"
++    private const val READY_FILE_TUN = "root-tun.ready"
++    private const val READY_FILE_REDIR = "root-redir.ready"
++    private const val READY_FILE_T2S = "root-t2s.ready"
+     private const val STATUS_FILE = "root.status"
+ 
++    /** Serializes start/stop so two backend starts cannot run at once. */
++    private val lifecycle = Mutex()
++
++    /** Guards [pendingStop] reads/writes in start() and stopAsync(). */
++    private val stopLock = Any()
++
++    private val stopScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
++
++    @Volatile
++    private var pendingStop: Job? = null
++
+     @Volatile
+     private var process: java.lang.Process? = null
+ 
+@@ -103,9 +122,25 @@ object RootPlugin {
+             return@withContext false
+         }
+ 
++        // handleStop() starts teardown without suspending, and a restart can
++        // reach here while that teardown is still killing the old helper. If
++        // the old cleanup landed after the new rules were installed it would
++        // black-hole every connection, so join it before taking the lock.
++        while (true) {
++            val pending = synchronized(stopLock) { pendingStop } ?: break
++            pending.join()
++            synchronized(stopLock) {
++                if (pendingStop === pending) pendingStop = null
++            }
++        }
++
++        lifecycle.withLock { startLocked(options) }
++    }
++
++    private suspend fun startLocked(options: VpnOptions): Boolean {
+         stopInternal(blocking = true)
+ 
+-        when (options.rootModeType ?: "tun2socks") {
++        return when (options.rootModeType ?: "tun2socks") {
+             "tun" -> startTun(options)
+             "redir" -> startRedir(options)
+             "tun2socks" -> startTun2Socks(options)
+@@ -130,7 +165,7 @@ object RootPlugin {
+ 
+         val context = BettboxApplication.getAppContext()
+         val workDir = File(context.filesDir, "root").apply { mkdirs() }
+-        val readyFile = File(workDir, READY_FILE)
++        val readyFile = File(workDir, READY_FILE_TUN)
+         val statusFile = File(workDir, STATUS_FILE)
+         readyFile.delete()
+         try {
+@@ -167,14 +202,31 @@ object RootPlugin {
+     }
+ 
+     suspend fun stop() = withContext(Dispatchers.IO) {
+-        stopInternal(blocking = true)
++        lifecycle.withLock { stopInternal(blocking = true) }
++    }
++
++    /**
++     * Teardown for callers that cannot suspend (VpnPlugin.handleStop).
++     * [start] joins the pending job, so an old helper can never remove the
++     * rules of the backend that is starting next.
++     */
++    fun stopAsync() {
++        synchronized(stopLock) {
++            val previous = pendingStop
++            pendingStop = stopScope.launch {
++                // Chain so the newest job also waits for every older teardown;
++                // join() in start() then covers all requested stops.
++                previous?.join()
++                lifecycle.withLock { stopInternal(blocking = true) }
++            }
++        }
+     }
+ 
+     private suspend fun startTun2Socks(options: VpnOptions): Boolean {
+         val context = BettboxApplication.getAppContext()
+         val workDir = File(context.filesDir, "root").apply { mkdirs() }
+         val hev = File(context.applicationInfo.nativeLibraryDir, HEV_BINARY)
+-        val readyFile = File(workDir, READY_FILE)
++        val readyFile = File(workDir, READY_FILE_T2S)
+         val statusFile = File(workDir, STATUS_FILE)
+         val pidFile = File(workDir, "root.pid")
+ 
+@@ -191,7 +243,11 @@ object RootPlugin {
+         if (!installScript()) return false
+ 
+         killStale(pidFile)
+-        runHelper("down ${shellQuote(Process.myUid().toString())}", timeoutSeconds = 8)
++        runHelper(
++            "down ${shellQuote(Process.myUid().toString())} " +
++                shellQuote(workDir.absolutePath),
++            timeoutSeconds = 8
++        )
+ 
+         val mixedPort = options.port.takeIf { it in 1..65535 } ?: DEFAULT_MIXED_PORT
+         if (!waitForLocalPort(mixedPort)) {
+@@ -276,7 +332,7 @@ object RootPlugin {
+         val context = BettboxApplication.getAppContext()
+         val workDir = File(context.filesDir, "root").apply { mkdirs() }
+         val binary = File(context.applicationInfo.nativeLibraryDir, TUN_BINARY)
+-        val readyFile = File(workDir, READY_FILE)
++        val readyFile = File(workDir, READY_FILE_TUN)
+         val statusFile = File(workDir, STATUS_FILE)
+         val goFile = File(workDir, TUN_GO_FILE)
+         val pidFile = File(workDir, TUN_PID_FILE)
+@@ -395,7 +451,7 @@ object RootPlugin {
+         val context = BettboxApplication.getAppContext()
+         val workDir = File(context.filesDir, "root").apply { mkdirs() }
+         val binary = File(context.applicationInfo.nativeLibraryDir, TUN_BINARY)
+-        val readyFile = File(workDir, READY_FILE)
++        val readyFile = File(workDir, READY_FILE_REDIR)
+         val statusFile = File(workDir, STATUS_FILE)
+         val pidFile = File(workDir, REDIR_PID_FILE)
+ 
+@@ -510,7 +566,7 @@ object RootPlugin {
+             Core.stopRedirListener()
+         }
+         pidFile.delete()
+-        File(workDir, READY_FILE).delete()
++        File(workDir, READY_FILE_REDIR).delete()
+         redirMode = false
+     }
+ 
+@@ -587,7 +643,7 @@ object RootPlugin {
+         val pidFile = File(workDir, TUN_PID_FILE)
+         val hadTun = tunMode || tunHelper != null || tunServer != null || pidFile.exists()
+         File(workDir, TUN_GO_FILE).delete()
+-        File(workDir, READY_FILE).delete()
++        File(workDir, READY_FILE_TUN).delete()
+ 
+         val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
+         if (pid != null && pid > 1) {
+@@ -632,10 +688,14 @@ object RootPlugin {
+             }
+         }
+         if (File(TMP_SCRIPT).exists()) {
+-            runHelper("down ${shellQuote(Process.myUid().toString())}", 8)
++            runHelper(
++                "down ${shellQuote(Process.myUid().toString())} " +
++                    shellQuote(workDir.absolutePath),
++                8
++            )
+         }
+         pidFile.delete()
+-        runCatching { File(workDir, READY_FILE).delete() }
++        runCatching { File(workDir, READY_FILE_T2S).delete() }
+     }
+ 
+     private fun captureOutput(child: java.lang.Process, output: StringBuilder) {
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index f311eab..f8cb640 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -683,8 +683,8 @@ data object VpnPlugin {
+ 
+         val canStart = GlobalState.runLock.withLock {
+             if (GlobalState.currentRunState != RunState.START) {
+-                // RootPlugin.stop() suspends; never call it inside the lock.
+-                if (currentOptions.rootMode) scope.launch { RootPlugin.stop() }
++                // Stop without suspending; RootPlugin serializes the cleanup.
++                if (currentOptions.rootMode) RootPlugin.stopAsync()
+                 bettBoxService?.stop()
+                 false
+             } else true
+@@ -739,7 +739,7 @@ data object VpnPlugin {
+             if (GlobalState.currentRunState != RunState.START) {
+                 Core.stopTun()
+                 RootUidResolver.stop()
+-                if (currentOptions.rootMode) scope.launch { RootPlugin.stop() }
++                if (currentOptions.rootMode) RootPlugin.stopAsync()
+                 return@withLock false
+             }
+             scope.launch {
+@@ -854,7 +854,8 @@ data object VpnPlugin {
+         if (options?.rootMode == true || RootPlugin.isRunning()) {
+             // Teardown runs off the main thread; the watchdog in the helper
+             // script also removes the routes if this process is killed.
+-            scope.launch { RootPlugin.stop() }
++            // RootPlugin.start() joins this job before installing new rules.
++            RootPlugin.stopAsync()
+         }
+         Core.stopTun()
+         RootUidResolver.stop()
+@@ -909,7 +910,7 @@ data object VpnPlugin {
+         suspendModule?.uninstall()
+         suspendModule = null
+         if (options?.rootMode == true || RootPlugin.isRunning()) {
+-            scope.launch { RootPlugin.stop() }
++            RootPlugin.stopAsync()
+         }
+         Core.stopTun()
+         RootUidResolver.stop()
+-- 
+2.56.1
+

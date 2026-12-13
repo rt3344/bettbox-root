@@ -1,0 +1,525 @@
+From 0a4633e6d3f044368dc181b3d3796d5e0ce119cf Mon Sep 17 00:00:00 2001
+From: Bettbox Root <root@bettbox.local>
+Date: Sun, 13 Dec 2026 04:10:54 +0000
+Subject: [PATCH] root: close process lookup gaps in TUN and REDIRECT
+
+Some connections still had no process in root mode. The /proc/net dump
+contains TIME_WAIT rows with inode 0 and uid 0 for the same local address
+and port as a live socket; storing them by local tuple could overwrite the
+app UID and turn the connection into an empty name. Unconnected UDP
+sockets (the common QUIC shape) keep 0.0.0.0/:: in the table, so matching
+only the packet source address always missed them.
+
+Parse the local/remote tuple and inode, skip inode 0 rows, prefer a
+nonzero UID on duplicates, and use the full tuple before the local tuple.
+For UDP, fall back to the local port when the socket is bound to the
+wildcard address. Pass the target into RootUidResolver so a reused local
+port can be disambiguated. Wait for the persistent su shell read loop
+before the first query and do not cache failed package lookups; UID 0 is
+reported as root.
+
+The parser is Android-free (RootUidProc) and covered by a kotlinc host
+regression in scripts/test-root-uid.sh.
+---
+ .../appshub/bettbox/plugins/RootUidProc.kt    | 158 ++++++++++++++++++
+ .../bettbox/plugins/RootUidResolver.kt        | 154 +++++++++--------
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  |  23 ++-
+ 3 files changed, 257 insertions(+), 78 deletions(-)
+ create mode 100644 android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidProc.kt
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidProc.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidProc.kt
+new file mode 100644
+index 0000000..3fe9768
+--- /dev/null
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidProc.kt
+@@ -0,0 +1,158 @@
++package com.appshub.bettbox.plugins
++
++import java.net.InetAddress
++
++/**
++ * Pure parser for the /proc/net/{tcp,tcp6,udp,udp6} socket tables used by
++ * [RootUidResolver].
++ *
++ * Kept free of Android imports so scripts/test-root-uid.sh can compile it
++ * with kotlinc and exercise the real parsing/matching code on the host.
++ *
++ * Two properties matter for attribution quality:
++ *  - rows with inode 0 are dead sockets (TIME_WAIT and friends); they carry
++ *    uid 0 and share the local address:port of a live socket, so using them
++ *    would turn an app connection into "no process".
++ *  - an unconnected UDP socket keeps 0.0.0.0/:: in the table even though its
++ *    datagrams carry a concrete source address. Match those by local port.
++ */
++internal object RootUidProc {
++    private const val ANY4 = "0.0.0.0"
++    private const val ANY6 = "0:0:0:0:0:0:0:0"
++
++    /**
++     * Immutable view of one table dump. [exact] is keyed by the full local
++     * and remote tuple, [bySource] by the local tuple, and [wildcard] by the
++     * local port of an any-address row.
++     */
++    class Snapshot(
++        private val exact: Map<String, Int>,
++        private val bySource: Map<String, Int>,
++        private val wildcard: Map<Int, Int>,
++    ) {
++        /**
++         * Returns the owning UID, or -1 when the flow is not in the table.
++         * The full tuple wins; the local tuple covers connected sockets and
++         * EPHEMERAL-port reuse; wildcard is only valid for UDP.
++         */
++        fun lookup(
++            source: InetAddress,
++            sourcePort: Int,
++            target: InetAddress?,
++            targetPort: Int,
++            udp: Boolean,
++        ): Int {
++            val sourceKey = "${hostKey(source)}:$sourcePort"
++            if (target != null && targetPort > 0) {
++                exact["$sourceKey|${hostKey(target)}:$targetPort"]?.let { return it }
++            }
++            bySource[sourceKey]?.let { return it }
++            if (udp) {
++                wildcard[sourcePort]?.let { return it }
++            }
++            return -1
++        }
++    }
++
++    fun parse(lines: Iterable<String>): Snapshot {
++        val exact = HashMap<String, Int>(512)
++        val bySource = HashMap<String, Int>(512)
++        val wildcard = HashMap<Int, Int>(8)
++
++        for (line in lines) {
++            val fields = line.trim().split(WHITESPACE)
++            if (fields.size <= 9) continue
++            val local = parseAddrPort(fields[1]) ?: continue
++            val remote = parseAddrPort(fields[2]) ?: continue
++            val uid = fields[7].toIntOrNull() ?: continue
++            val inode = fields[9].toLongOrNull() ?: continue
++            // TIME_WAIT and other closed rows have no socket behind them.
++            if (inode == 0L) continue
++
++            val sourceKey = "${local.first}:${local.second}"
++            putPreferred(bySource, sourceKey, uid)
++            putPreferred(
++                exact,
++                "$sourceKey|${remote.first}:${remote.second}",
++                uid,
++            )
++            if (local.first == ANY4 || local.first == ANY6) {
++                putPreferred(wildcard, local.second, uid)
++            }
++        }
++        return Snapshot(exact, bySource, wildcard)
++    }
++
++    /**
++     * /proc/net/tcp6 lists dual-stack sockets as IPv4-mapped IPv6, while the
++     * packet source handed over by the core is plain IPv4. Collapse
++     * ::ffff:a.b.c.d to a.b.c.d and strip IPv6 zone ids so both sides match.
++     */
++    private fun hostKey(address: InetAddress): String {
++        val bytes = address.address
++        if (bytes.size == 16 &&
++            bytes[10] == 0xFF.toByte() && bytes[11] == 0xFF.toByte() &&
++            (0 until 10).all { bytes[it] == 0.toByte() }
++        ) {
++            return InetAddress.getByAddress(bytes.copyOfRange(12, 16)).hostAddress
++        }
++        return address.hostAddress.substringBefore('%')
++    }
++
++    private fun parseAddrPort(value: String): Pair<String, Int>? {
++        val colon = value.lastIndexOf(':')
++        if (colon <= 0) return null
++        val ip = hexToText(value.substring(0, colon)) ?: return null
++        val port = value.substring(colon + 1).toIntOrNull(16) ?: return null
++        return ip to port
++    }
++
++    /**
++     * /proc prints each 32-bit word in host byte order, so reverse every
++     * four-byte group (the same rule as platform.QuerySocketUidFromProcFs).
++     */
++    private fun hexToText(hex: String): String? = runCatching {
++        val bytes = when (hex.length) {
++            8 -> {
++                val value = hex.toLong(16)
++                byteArrayOf(
++                    (value and 0xff).toByte(),
++                    ((value shr 8) and 0xff).toByte(),
++                    ((value shr 16) and 0xff).toByte(),
++                    ((value shr 24) and 0xff).toByte(),
++                )
++            }
++            32 -> ByteArray(16) { index ->
++                val chunk = hex.substring((index / 4) * 8, (index / 4) * 8 + 8)
++                val offset = 6 - (index % 4) * 2
++                chunk.substring(offset, offset + 2).toInt(16).toByte()
++            }
++            else -> return null
++        }
++        hostKey(InetAddress.getByAddress(bytes))
++    }.getOrNull()
++
++    private fun putPreferred(
++        map: MutableMap<String, Int>,
++        key: String,
++        uid: Int,
++    ) {
++        val old = map[key]
++        if (old == null || (old == 0 && uid != 0)) {
++            map[key] = uid
++        }
++    }
++
++    private fun putPreferred(
++        map: MutableMap<Int, Int>,
++        key: Int,
++        uid: Int,
++    ) {
++        val old = map[key]
++        if (old == null || (old == 0 && uid != 0)) {
++            map[key] = uid
++        }
++    }
++
++    private val WHITESPACE = Regex("\\s+")
++}
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
+index 009bde0..404057a 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
+@@ -7,11 +7,12 @@ import java.io.BufferedReader
+ import java.io.BufferedWriter
+ import java.io.InputStreamReader
+ import java.io.OutputStreamWriter
+-import java.net.InetAddress
+ import java.net.InetSocketAddress
++import java.util.concurrent.CountDownLatch
+ import java.util.concurrent.LinkedBlockingQueue
+ import java.util.concurrent.TimeUnit
+ import java.util.concurrent.atomic.AtomicBoolean
++import java.util.concurrent.atomic.AtomicLong
+ import kotlin.concurrent.thread
+ 
+ /**
+@@ -31,6 +32,11 @@ import kotlin.concurrent.thread
+  * the two matching /proc files), which costs a few milliseconds per new
+  * connection instead of the ~50 ms of spawning `su` every time.
+  *
++ * The actual table parsing lives in [RootUidProc]: it prefers the full
++ * local/remote tuple, skips dead TIME_WAIT rows (they carry uid 0 and would
++ * hide the live socket), and falls back to the local port for UDP sockets
++ * bound to 0.0.0.0/::.
++ *
+  * TUN2SOCKS, TPROXY and BPF2SOCKS are deliberately excluded: the core only
+  * sees a loopback SOCKS connection from the helper there, not the original
+  * app socket. Those backends attribute the flow themselves and send a
+@@ -38,13 +44,16 @@ import kotlin.concurrent.thread
+  */
+ object RootUidResolver {
+     private const val TAG = "RootUidResolver"
++    private const val SHELL_READY_TIMEOUT_MS = 1_000L
+     private const val QUERY_TIMEOUT_MS = 400L
+     private const val CACHE_VALID_MS = 50L
+     private const val EOF = "\u0000eof"
++    private const val READY = "@@r"
+ 
+     // `su -c` keeps stdin free for requests. The caller's fds are inherited,
+     // so the shell exits when the app process dies and the pipe closes.
+     private val SHELL = """
++        echo '@@r'
+         while IFS= read -r req; do
+           case "${'$'}req" in
+             t) echo '@@s'; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null; echo '@@e';;
+@@ -58,25 +67,29 @@ object RootUidResolver {
+         val process: Process,
+         val writer: BufferedWriter,
+         val queue: LinkedBlockingQueue<String>,
++        val ready: CountDownLatch,
+     )
+ 
+     private val enabled = AtomicBoolean(false)
+     private val lock = Any()
+     private var shell: Shell? = null
++    private val missCount = AtomicLong()
+ 
+-    @Volatile private var tcpCache: Map<String, Int>? = null
++    @Volatile private var tcpCache: RootUidProc.Snapshot? = null
+     @Volatile private var tcpCacheAt = 0L
+-    @Volatile private var udpCache: Map<String, Int>? = null
++    @Volatile private var udpCache: RootUidProc.Snapshot? = null
+     @Volatile private var udpCacheAt = 0L
+ 
+     fun ensureStarted(@Suppress("UNUSED_PARAMETER") context: Context) {
+         if (!enabled.compareAndSet(false, true)) return
+         // Pre-open the root shell so the first connection does not pay the
+-        // su startup cost.
++        // su startup cost. Wait for the read loop as well: otherwise a burst
++        // of connections during startup can time out and stay unattributed.
+         thread(name = "RootUidResolver", isDaemon = true) {
+-            synchronized(lock) {
+-                if (enabled.get()) ensureShell()
++            val sh = synchronized(lock) {
++                if (enabled.get()) ensureShell() else null
+             }
++            sh?.ready?.await(SHELL_READY_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+         }
+     }
+ 
+@@ -87,19 +100,32 @@ object RootUidResolver {
+         udpCache = null
+     }
+ 
+-    /** Returns the owning UID for [source], or -1 when it cannot be resolved. */
+-    fun lookup(source: InetSocketAddress, protocol: Int): Int {
++    /**
++     * Returns the owning UID for [source], or -1 when it cannot be resolved.
++     * [target] is only used to disambiguate a reused local port; it may be
++     * null or unresolved.
++     */
++    fun lookup(
++        source: InetSocketAddress,
++        target: InetSocketAddress?,
++        protocol: Int,
++    ): Int {
+         if (!enabled.get()) return -1
+         val address = source.address ?: return -1
+-        val key = "${hostKey(address)}:${source.port}"
++        val targetAddress = target?.address
++        val targetPort = target?.port ?: 0
+         val isTcp = protocol == 6
++        val udp = !isTcp
+         synchronized(lock) {
+             if (!enabled.get()) return -1
+             val now = SystemClock.elapsedRealtime()
+             val cached = if (isTcp) tcpCache else udpCache
+             val cachedAt = if (isTcp) tcpCacheAt else udpCacheAt
+             if (cached != null && now - cachedAt <= CACHE_VALID_MS) {
+-                cached[key]?.let { return it }
++                val uid = cached.lookup(
++                    address, source.port, targetAddress, targetPort, udp,
++                )
++                if (uid >= 0) return uid
+             }
+             val snapshot = query(if (isTcp) 't' else 'u') ?: return -1
+             if (isTcp) {
+@@ -109,18 +135,33 @@ object RootUidResolver {
+                 udpCache = snapshot
+                 udpCacheAt = SystemClock.elapsedRealtime()
+             }
+-            return snapshot[key] ?: -1
++            val uid = snapshot.lookup(
++                address, source.port, targetAddress, targetPort, udp,
++            )
++            if (uid < 0) {
++                logMiss(if (isTcp) "tcp" else "udp", source, target)
++            }
++            return uid
+         }
+     }
+ 
+-    private fun query(kind: Char): Map<String, Int>? {
++    private fun query(kind: Char): RootUidProc.Snapshot? {
+         val sh = ensureShell() ?: return null
+-        sh.queue.clear()
+         try {
++            if (!sh.ready.await(SHELL_READY_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
++                Log.w(TAG, "root uid shell did not become ready")
++                closeShell()
++                return null
++            }
++            if (!sh.process.isAlive) {
++                closeShell()
++                return null
++            }
++            sh.queue.clear()
+             sh.writer.write(kind.toString())
+             sh.writer.newLine()
+             sh.writer.flush()
+-            val map = HashMap<String, Int>(512)
++            val lines = ArrayList<String>(1024)
+             var started = false
+             val deadline = SystemClock.elapsedRealtime() + QUERY_TIMEOUT_MS
+             while (true) {
+@@ -136,10 +177,8 @@ object RootUidResolver {
+                         return null
+                     }
+                     "@@s" -> started = true
+-                    "@@e" -> return if (started) map else null
+-                    else -> if (started) {
+-                        parseLine(line)?.let { map[it.first] = it.second }
+-                    }
++                    "@@e" -> return if (started) RootUidProc.parse(lines) else null
++                    else -> if (started) lines.add(line)
+                 }
+             }
+         } catch (e: InterruptedException) {
+@@ -151,7 +190,6 @@ object RootUidResolver {
+             closeShell()
+             return null
+         }
+-        return null
+     }
+ 
+     private fun ensureShell(): Shell? {
+@@ -160,17 +198,28 @@ object RootUidResolver {
+         return try {
+             val process = ProcessBuilder("su", "-c", SHELL).start()
+             val queue = LinkedBlockingQueue<String>()
+-            val sh = Shell(process, BufferedWriter(OutputStreamWriter(process.outputStream)), queue)
++            val sh = Shell(
++                process,
++                BufferedWriter(OutputStreamWriter(process.outputStream)),
++                queue,
++                CountDownLatch(1),
++            )
+             shell = sh
+             thread(name = "RootUidResolverIo", isDaemon = true) {
+                 try {
+                     BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+                         while (true) {
+-                            queue.offer(reader.readLine() ?: break)
++                            val line = reader.readLine() ?: break
++                            if (line == READY) {
++                                sh.ready.countDown()
++                            } else {
++                                queue.offer(line)
++                            }
+                         }
+                     }
+                 } catch (_: Throwable) {
+                 } finally {
++                    sh.ready.countDown()
+                     queue.offer(EOF)
+                 }
+             }
+@@ -185,62 +234,21 @@ object RootUidResolver {
+     private fun closeShell() {
+         val sh = shell
+         shell = null
++        sh?.ready?.countDown()
+         runCatching { sh?.writer?.close() }
+         runCatching { sh?.process?.destroy() }
+     }
+ 
+-    /**
+-     * /proc/net/tcp6 lists dual-stack sockets as IPv4-mapped IPv6, while the
+-     * packet source handed over by the core is plain IPv4. Collapse
+-     * ::ffff:a.b.c.d to a.b.c.d and strip IPv6 zone ids so both sides match.
+-     */
+-    private fun hostKey(address: InetAddress): String {
+-        val bytes = address.address
+-        if (bytes.size == 16 &&
+-            bytes[10] == 0xFF.toByte() && bytes[11] == 0xFF.toByte() &&
+-            (0 until 10).all { bytes[it] == 0.toByte() }
+-        ) {
+-            return InetAddress.getByAddress(bytes.copyOfRange(12, 16)).hostAddress
++    private fun logMiss(
++        protocol: String,
++        source: InetSocketAddress,
++        target: InetSocketAddress?,
++    ) {
++        val count = missCount.incrementAndGet()
++        if (count <= 20L || count % 100L == 0L) {
++            val from = "${source.address?.hostAddress}:${source.port}"
++            val to = target?.address?.let { "${it.hostAddress}:${target.port}" } ?: "?"
++            Log.w(TAG, "no uid for $protocol $from -> $to (miss #$count)")
+         }
+-        return address.hostAddress.substringBefore('%')
+     }
+-
+-    private fun parseLine(line: String): Pair<String, Int>? {
+-        val fields = line.trim().split(WHITESPACE)
+-        if (fields.size <= 7) return null
+-        val local = fields[1]
+-        val uid = fields[7].toIntOrNull() ?: return null
+-        val colon = local.lastIndexOf(':')
+-        if (colon <= 0) return null
+-        val ip = hexToText(local.substring(0, colon)) ?: return null
+-        val port = local.substring(colon + 1).toIntOrNull(16) ?: return null
+-        return "$ip:$port" to uid
+-    }
+-
+-    /**
+-     * /proc prints each 32-bit word in host byte order, so reverse every
+-     * four-byte group (the same rule as platform.QuerySocketUidFromProcFs).
+-     */
+-    private fun hexToText(hex: String): String? = runCatching {
+-        val bytes = when (hex.length) {
+-            8 -> {
+-                val value = hex.toLong(16)
+-                byteArrayOf(
+-                    (value and 0xff).toByte(),
+-                    ((value shr 8) and 0xff).toByte(),
+-                    ((value shr 16) and 0xff).toByte(),
+-                    ((value shr 24) and 0xff).toByte(),
+-                )
+-            }
+-            32 -> ByteArray(16) { index ->
+-                val chunk = hex.substring((index / 4) * 8, (index / 4) * 8 + 8)
+-                val offset = 6 - (index % 4) * 2
+-                chunk.substring(offset, offset + 2).toInt(16).toByte()
+-            }
+-            else -> return null
+-        }
+-        hostKey(InetAddress.getByAddress(bytes))
+-    }.getOrNull()
+-
+-    private val WHITESPACE = Regex("\\s+")
+ }
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index ab6100a..c47366a 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -871,7 +871,7 @@ data object VpnPlugin {
+         val rootCapture = options?.rootMode == true &&
+             (rootType == "tun" || rootType == "redir" || rootType == "hybrid")
+         val nextUid = when {
+-            rootCapture -> RootUidResolver.lookup(source, protocol)
++            rootCapture -> RootUidResolver.lookup(source, target, protocol)
+             uid > 0 -> uid
+             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                 connectivity?.getConnectionOwnerUid(protocol, source, target) ?: -1
+@@ -881,15 +881,28 @@ data object VpnPlugin {
+         if (nextUid == -1) {
+             return@runCatching ""
+         }
+-        uidPageNameMap.getOrPut(nextUid) {
+-            BettboxApplication.getAppContext().packageManager?.getPackagesForUid(nextUid)
+-                ?.firstOrNull() ?: ""
+-        }
++        packageNameForUid(nextUid)
+     }.getOrElse {
+         android.util.Log.e("VpnPlugin", "resolverProcess error: ${it.message}")
+         ""
+     }
+ 
++    /**
++     * A failed lookup (socket closed, package manager busy) must not poison
++     * the cache for the whole session; only successful names are stored.
++     * UID 0 connections have no package but are still attributable to root.
++     */
++    private fun packageNameForUid(uid: Int): String {
++        uidPageNameMap[uid]?.takeIf { it.isNotEmpty() }?.let { return it }
++        val name = BettboxApplication.getAppContext().packageManager
++            ?.getPackagesForUid(uid)?.firstOrNull()
++            ?: if (uid == 0) "root" else ""
++        if (name.isNotEmpty()) {
++            uidPageNameMap[uid] = name
++        }
++        return name
++    }
++
+     /**
+      * Capture-layer backend swap used when the user changes ROOT backend
+      * while the proxy is running.
+-- 
+2.56.1
+

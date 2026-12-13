@@ -1,0 +1,455 @@
+diff --git a/src/hev-config.c b/src/hev-config.c
+index 2c2f051..a33567d 100644
+--- a/src/hev-config.c
++++ b/src/hev-config.c
+@@ -15,6 +15,7 @@
+ #include "hev-logger.h"
+ #include "hev-config.h"
+ #include "hev-config-const.h"
++#include "hev-uid.h"
+ 
+ static unsigned int workers;
+ static HevConfigServer srv;
+@@ -89,6 +90,7 @@ hev_config_parse_server (yaml_document_t *doc, yaml_node_t *base,
+     const char *mark = NULL;
+     const char *pipe = NULL;
+     const char *tfso = NULL;
++    const char *uidtf = NULL;
+ 
+     if (!base || YAML_MAPPING_NODE != base->type || !srv)
+         return -1;
+@@ -129,6 +131,8 @@ hev_config_parse_server (yaml_document_t *doc, yaml_node_t *base,
+             mark = value;
+         else if (0 == strcmp (key, "tcp-fastopen"))
+             tfso = value;
++        else if (0 == strcmp (key, "uid-token-file"))
++            uidtf = value;
+     }
+ 
+     if (!port) {
+@@ -171,6 +175,9 @@ hev_config_parse_server (yaml_document_t *doc, yaml_node_t *base,
+     if (tfso)
+         srv->fastopen = (0 == strcasecmp (tfso, "true")) ? 1 : 0;
+ 
++    if (uidtf)
++        strncpy (srv->uid_token_file, uidtf, sizeof (srv->uid_token_file) - 1);
++
+     return 0;
+ }
+ 
+@@ -534,6 +541,13 @@ hev_config_init (const char *config_path)
+ 
+     res = hev_config_parse_doc (&doc);
+     yaml_document_delete (&doc);
++    if ((res == 0) && srv.uid_token_file[0] &&
++        (hev_uid_token_load (srv.uid_token_file, srv.uid_token,
++                             sizeof (srv.uid_token)) < 0)) {
++        fprintf (stderr, "Cannot read %s, UID attribution disabled!\n",
++                 srv.uid_token_file);
++        srv.uid_token[0] = '\0';
++    }
+ 
+ close_fp:
+     fclose (fp);
+diff --git a/src/hev-config.h b/src/hev-config.h
+index 983d40b..09a350b 100644
+--- a/src/hev-config.h
++++ b/src/hev-config.h
+@@ -26,6 +26,8 @@ struct _HevConfigServer
+     unsigned char fastopen;
+     char udp_addr[256];
+     char addr[256];
++    char uid_token_file[256];
++    char uid_token[33];
+ };
+ 
+ struct _HevConfigDNS
+diff --git a/src/hev-socks5-session-tcp.c b/src/hev-socks5-session-tcp.c
+index 55e05d3..416a467 100644
+--- a/src/hev-socks5-session-tcp.c
++++ b/src/hev-socks5-session-tcp.c
+@@ -8,7 +8,9 @@
+  */
+ 
+ #include <string.h>
++#include <stdio.h>
+ #include <unistd.h>
++#include <sys/socket.h>
+ 
+ #include <hev-socks5-tcp.h>
+ #include <hev-socks5-misc.h>
+@@ -17,6 +19,7 @@
+ 
+ #include "hev-config.h"
+ #include "hev-logger.h"
++#include "hev-uid.h"
+ 
+ #include "hev-socks5-session-tcp.h"
+ 
+@@ -74,6 +77,9 @@ int
+ hev_socks5_session_tcp_construct (HevSocks5SessionTCP *self,
+                                   struct sockaddr_in6 *addr, int fd)
+ {
++    HevConfigServer *srv = hev_config_get_socks5_server ();
++    struct sockaddr_storage peer;
++    socklen_t peer_len = sizeof (peer);
+     HevSocks5Addr saddr;
+     int res;
+ 
+@@ -88,6 +94,22 @@ hev_socks5_session_tcp_construct (HevSocks5SessionTCP *self,
+ 
+     self->fd = fd;
+ 
++    /* The accepted transparent socket keeps the app's original source
++     * address as its peer. Attribute this connection when the UID can be
++     * resolved; otherwise connect without a username as before. */
++    if (getpeername (fd, (struct sockaddr *)&peer, &peer_len) == 0) {
++        int uid = hev_uid_lookup ((struct sockaddr *)&peer, IPPROTO_TCP);
++
++        if ((uid >= 0) && srv->uid_token[0]) {
++            snprintf (self->uid_user, sizeof (self->uid_user), "uid:%d:%s",
++                      uid, srv->uid_token);
++            snprintf (self->uid_pass, sizeof (self->uid_pass), "%s",
++                      srv->uid_token);
++            hev_socks5_client_set_auth (HEV_SOCKS5_CLIENT (self),
++                                        self->uid_user, self->uid_pass);
++        }
++    }
++
+     return 0;
+ }
+ 
+diff --git a/src/hev-socks5-session-tcp.h b/src/hev-socks5-session-tcp.h
+index 26a4b4b..6a4a2ad 100644
+--- a/src/hev-socks5-session-tcp.h
++++ b/src/hev-socks5-session-tcp.h
+@@ -32,6 +32,9 @@ struct _HevSocks5SessionTCP
+     HevTask *task;
+     HevListNode node;
+     int fd;
++
++    char uid_user[64];
++    char uid_pass[33];
+ };
+ 
+ struct _HevSocks5SessionTCPClass
+diff --git a/src/hev-socks5-session-udp.c b/src/hev-socks5-session-udp.c
+index 930b653..d2d5d73 100644
+--- a/src/hev-socks5-session-udp.c
++++ b/src/hev-socks5-session-udp.c
+@@ -9,6 +9,7 @@
+ 
+ #define _GNU_SOURCE
+ #include <errno.h>
++#include <stdio.h>
+ #include <string.h>
+ #include <unistd.h>
+ #include <netinet/in.h>
+@@ -28,6 +29,7 @@
+ #include "hev-compiler.h"
+ #include "hev-config-const.h"
+ #include "hev-tsocks-cache.h"
++#include "hev-uid.h"
+ 
+ #include "hev-socks5-session-udp.h"
+ 
+@@ -550,6 +552,19 @@ hev_socks5_session_udp_construct (HevSocks5SessionUDP *self,
+ 
+     memcpy (&self->addr, addr, sizeof (struct sockaddr_in6));
+ 
++    /* UDP associations are keyed by the app's source address, so the first
++     * datagram already carries the UID we need for the CONTROL connection. */
++    int uid = hev_uid_lookup (addr, IPPROTO_UDP);
++
++    if ((uid >= 0) && srv->uid_token[0]) {
++        snprintf (self->uid_user, sizeof (self->uid_user), "uid:%d:%s", uid,
++                  srv->uid_token);
++        snprintf (self->uid_pass, sizeof (self->uid_pass), "%s",
++                  srv->uid_token);
++        hev_socks5_client_set_auth (HEV_SOCKS5_CLIENT (self), self->uid_user,
++                                    self->uid_pass);
++    }
++
+     return 0;
+ }
+ 
+diff --git a/src/hev-socks5-session-udp.h b/src/hev-socks5-session-udp.h
+index d8807d9..a2a73c9 100644
+--- a/src/hev-socks5-session-udp.h
++++ b/src/hev-socks5-session-udp.h
+@@ -39,6 +39,9 @@ struct _HevSocks5SessionUDP
+     unsigned int stream_ts;
+     unsigned int replied : 1;
+     unsigned int established : 1;
++
++    char uid_user[64];
++    char uid_pass[33];
+ };
+ 
+ struct _HevSocks5SessionUDPClass
+diff --git a/src/hev-uid.c b/src/hev-uid.c
+new file mode 100644
+index 0000000..fda7526
+--- /dev/null
++++ b/src/hev-uid.c
+@@ -0,0 +1,217 @@
++/*
++ ============================================================================
++ Name        : hev-uid.c
++ Description : Per-session UID attribution helpers
++ ============================================================================
++ */
++
++#define _GNU_SOURCE
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++#include <arpa/inet.h>
++#include <netinet/in.h>
++#include <sys/socket.h>
++#include <linux/netlink.h>
++#include <linux/sock_diag.h>
++#include <linux/inet_diag.h>
++
++#include "hev-uid.h"
++
++int
++hev_uid_token_load (const char *path, char *out, size_t size)
++{
++    char buf[128];
++    char *start, *end;
++    ssize_t len;
++    int fd;
++
++    if (out && size)
++        out[0] = '\0';
++    if (!path || !path[0] || !out || size < 33)
++        return -1;
++
++    fd = open (path, O_RDONLY | O_CLOEXEC);
++    if (fd < 0)
++        return -1;
++
++    do {
++        len = read (fd, buf, sizeof (buf) - 1);
++    } while ((len < 0) && (errno == EINTR));
++    close (fd);
++
++    if (len <= 0)
++        return -1;
++    buf[len] = '\0';
++
++    start = buf;
++    while ((*start == ' ') || (*start == '\t') || (*start == '\r') ||
++           (*start == '\n'))
++        start++;
++    end = start + strlen (start);
++    while ((end > start) && ((end[-1] == ' ') || (end[-1] == '\t') ||
++                             (end[-1] == '\r') || (end[-1] == '\n')))
++        end--;
++    *end = '\0';
++
++    /* The core compares bytes, so only the exact form it publishes is
++     * accepted here. Refuse anything else instead of sending a token that
++     * would be rejected and silently disable attribution. */
++    if ((size_t)(end - start) != 32)
++        return -1;
++    for (char *p = start; p < end; p++) {
++        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f')))
++            return -1;
++    }
++
++    memcpy (out, start, 33);
++
++    return 0;
++}
++
++static int
++mem_is_zero (const void *data, size_t len)
++{
++    const unsigned char *p = data;
++
++    while (len--) {
++        if (*p++ != 0)
++            return 0;
++    }
++    return 1;
++}
++
++static int
++hev_uid_lookup_netlink (int family, const void *saddr, unsigned int port,
++                        int protocol)
++{
++    struct sockaddr_nl kernel;
++    struct sockaddr_nl local;
++    struct
++    {
++        struct nlmsghdr nlh;
++        struct inet_diag_req_v2 req;
++    } req;
++    char buf[16384];
++    int fd, len, result = -1, wildcard = -1;
++
++    fd = socket (AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
++    if (fd < 0)
++        return -1;
++
++    memset (&local, 0, sizeof (local));
++    local.nl_family = AF_NETLINK;
++    if (bind (fd, (struct sockaddr *)&local, sizeof (local)) < 0)
++        goto done;
++
++    memset (&req, 0, sizeof (req));
++    req.nlh.nlmsg_len = NLMSG_LENGTH (sizeof (req.req));
++    req.nlh.nlmsg_type = SOCK_DIAG_BY_FAMILY;
++    req.nlh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
++    req.nlh.nlmsg_seq = 1;
++    req.req.sdiag_family = family;
++    req.req.sdiag_protocol = protocol;
++    req.req.idiag_states = 0xffffffffU;
++    req.req.id.idiag_sport = htons (port);
++
++    memset (&kernel, 0, sizeof (kernel));
++    kernel.nl_family = AF_NETLINK;
++    if (sendto (fd, &req, req.nlh.nlmsg_len, 0, (struct sockaddr *)&kernel,
++                sizeof (kernel)) < 0)
++        goto done;
++
++    for (;;) {
++        struct nlmsghdr *nlh;
++
++        do {
++            len = recv (fd, buf, sizeof (buf), 0);
++        } while ((len < 0) && (errno == EINTR));
++        if (len <= 0)
++            break;
++
++        for (nlh = (struct nlmsghdr *)buf; NLMSG_OK (nlh, len);
++             nlh = NLMSG_NEXT (nlh, len)) {
++            struct inet_diag_msg *msg;
++            size_t addr_len;
++
++            if (nlh->nlmsg_type == NLMSG_DONE)
++                goto done;
++            if (nlh->nlmsg_type == NLMSG_ERROR)
++                goto done;
++            if (nlh->nlmsg_type != SOCK_DIAG_BY_FAMILY)
++                continue;
++
++            msg = NLMSG_DATA (nlh);
++            if (msg->idiag_family != family)
++                continue;
++            if (msg->id.idiag_sport != htons (port))
++                continue;
++
++            addr_len = (family == AF_INET) ? 4 : 16;
++            if (memcmp (msg->id.idiag_src, saddr, addr_len) != 0) {
++                /* An app that binds UDP to the wildcard address keeps
++                 * 0.0.0.0/:: in netlink while the datagram carries the
++                 * concrete source. Remember the first unconnected wildcard
++                 * candidate; an exact match below still wins. */
++                if ((protocol == IPPROTO_UDP) &&
++                    (msg->id.idiag_dport == 0) &&
++                    mem_is_zero (msg->id.idiag_src, addr_len) &&
++                    (wildcard < 0))
++                    wildcard = (int)msg->idiag_uid;
++                continue;
++            }
++
++            result = (int)msg->idiag_uid;
++            goto done;
++        }
++    }
++
++done:
++    close (fd);
++    return (result >= 0) ? result : wildcard;
++}
++
++int
++hev_uid_lookup (const struct sockaddr *addr, int protocol)
++{
++    const void *mapped = NULL;
++    unsigned int port;
++    const void *saddr;
++    int family, uid;
++
++    if (!addr)
++        return -1;
++
++    family = addr->sa_family;
++    if (family == AF_INET) {
++        const struct sockaddr_in *sin = (const struct sockaddr_in *)addr;
++
++        saddr = &sin->sin_addr;
++        port = ntohs (sin->sin_port);
++    } else if (family == AF_INET6) {
++        const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)addr;
++
++        port = ntohs (sin6->sin6_port);
++        if (IN6_IS_ADDR_V4MAPPED (&sin6->sin6_addr)) {
++            /* The datagram is IPv4 but the owning socket may be a
++             * dual-stack AF_INET6 socket, so try both families. */
++            mapped = &sin6->sin6_addr;
++            family = AF_INET;
++            saddr = &sin6->sin6_addr.s6_addr[12];
++        } else {
++            saddr = &sin6->sin6_addr;
++        }
++    } else {
++        return -1;
++    }
++
++    if (port == 0)
++        return -1;
++
++    uid = hev_uid_lookup_netlink (family, saddr, port, protocol);
++    if ((uid < 0) && mapped)
++        uid = hev_uid_lookup_netlink (AF_INET6, mapped, port, protocol);
++    return uid;
++}
+diff --git a/src/hev-uid.h b/src/hev-uid.h
+new file mode 100644
+index 0000000..f7c7950
+--- /dev/null
++++ b/src/hev-uid.h
+@@ -0,0 +1,37 @@
++/*
++ ============================================================================
++ Name        : hev-uid.h
++ Description : Per-session UID attribution helpers
++ ============================================================================
++ */
++
++#ifndef __HEV_UID_H__
++#define __HEV_UID_H__
++
++#include <stddef.h>
++#include <sys/socket.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/*
++ * Reads a 32 character lowercase hex token from path. Returns 0 on success.
++ * A missing, malformed or unreadable file disables attribution instead of
++ * aborting the proxy: the sessions stay usable, they are just unattributed.
++ */
++int hev_uid_token_load (const char *path, char *out, size_t size);
++
++/*
++ * Looks up the UID owning the local socket identified by addr (a client
++ * source address as reported by getpeername()/recvmsg()) and protocol
++ * (IPPROTO_TCP or IPPROTO_UDP). Returns the UID or -1 when it cannot be
++ * determined. IPv4-mapped IPv6 addresses are looked up as IPv4.
++ */
++int hev_uid_lookup (const struct sockaddr *addr, int protocol);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* __HEV_UID_H__ */

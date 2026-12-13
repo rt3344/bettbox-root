@@ -1,0 +1,121 @@
+From be2e007d8c2345f67846a08def24e6978754ee10 Mon Sep 17 00:00:00 2001
+From: Bettbox Root <root@localhost>
+Date: Sat, 12 Dec 2026 08:40:54 +0000
+Subject: [PATCH] root: detect FCM over 443 by sniffed SNI
+
+---
+ core/connections.go      | 11 +++++++--
+ core/connections_test.go | 52 +++++++++++++++++++++++++---------------
+ 2 files changed, 42 insertions(+), 21 deletions(-)
+
+diff --git a/core/connections.go b/core/connections.go
+index 71ef05b..6649bfa 100644
+--- a/core/connections.go
++++ b/core/connections.go
+@@ -98,8 +98,12 @@ func handleGetConnections() string {
+ 	return string(data)
+ }
+ 
++func isFcmHost(host string) bool {
++	host = strings.ToLower(strings.TrimSuffix(host, "."))
++	return host == "mtalk.google.com" || strings.HasSuffix(host, "-mtalk.google.com")
++}
++
+ func isFcmConnection(metadata *constant.Metadata) bool {
+-	host := strings.ToLower(metadata.Host)
+ 	switch {
+ 	// 5228-5230 are Google's MCS/FCM ports. Backends without fake-IP
+ 	// (BPF2SOCKS, or a TPROXY start before the fake-IP map is warm) only
+@@ -108,7 +112,10 @@ func isFcmConnection(metadata *constant.Metadata) bool {
+ 	case metadata.DstPort >= 5228 && metadata.DstPort <= 5230:
+ 		return true
+ 	case metadata.DstPort == 443:
+-		return host == "mtalk.google.com" || strings.HasSuffix(host, "-mtalk.google.com")
++		// FCM falls back to 443 when the MCS ports are blocked. Without
++		// fake-IP there is no Host, but the TLS sniffer still recovers the
++		// SNI into SniffHost, so check both.
++		return isFcmHost(metadata.Host) || isFcmHost(metadata.SniffHost)
+ 	}
+ 	return false
+ }
+diff --git a/core/connections_test.go b/core/connections_test.go
+index fd4065c..837005f 100644
+--- a/core/connections_test.go
++++ b/core/connections_test.go
+@@ -92,11 +92,14 @@ func TestSummarizeConnections(t *testing.T) {
+ 	// A backend without fake-IP (BPF2SOCKS) reports no host, only the
+ 	// Google MCS port. This must still be recognized as FCM.
+ 	joinFakeTracker(t, &constant.Metadata{NetWork: constant.TCP, DstPort: 5228}, start.Add(-45*time.Minute))
++	// FCM over 443 has no Host without fake-IP either; the TLS sniffer
++	// supplies the SNI, which must also count.
++	joinFakeTracker(t, &constant.Metadata{NetWork: constant.TCP, DstPort: 443, SniffHost: "mtalk.google.com"}, start.Add(-50*time.Minute))
+ 	summary := summarizeConnections()
+-	if summary.Total != 6 || summary.TCP != 5 || summary.UDP != 1 {
++	if summary.Total != 7 || summary.TCP != 6 || summary.UDP != 1 {
+ 		t.Fatalf("summary = %+v", summary)
+ 	}
+-	want := start.Add(-45 * time.Minute).UnixMilli()
++	want := start.Add(-50 * time.Minute).UnixMilli()
+ 	if summary.FcmStart != want {
+ 		t.Fatalf("fcm start = %d, want %d", summary.FcmStart, want)
+ 	}
+@@ -104,28 +107,39 @@ func TestSummarizeConnections(t *testing.T) {
+ 
+ func TestIsFcmConnection(t *testing.T) {
+ 	for _, c := range []struct {
+-		host string
+-		port uint16
+-		want bool
++		host  string
++		sniff string
++		port  uint16
++		want  bool
+ 	}{
+-		{"mtalk.google.com", 5228, true},
+-		{"alt3-mtalk.google.com", 5229, true},
+-		{"mtalk.google.com", 443, true},
+-		{"alt1-mtalk.google.com", 443, true},
+-		{"www.google.com", 443, false},
+-		{"example-mtalk.google.com.evil.com", 443, false},
++		{"mtalk.google.com", "", 5228, true},
++		{"alt3-mtalk.google.com", "", 5229, true},
++		{"mtalk.google.com", "", 443, true},
++		{"alt1-mtalk.google.com", "", 443, true},
++		{"mtalk.google.com.", "", 443, true},
++		{"www.google.com", "", 443, false},
++		{"example-mtalk.google.com.evil.com", "", 443, false},
+ 		// Any destination on the Google MCS ports is FCM, even without a
+ 		// host: backends without fake-IP only expose the real IP.
+-		{"example.com", 5228, true},
+-		{"", 5228, true},
+-		{"", 5229, true},
+-		{"", 5230, true},
+-		{"", 443, false},
+-		{"mtalk.google.com", 80, false},
++		{"example.com", "", 5228, true},
++		{"", "", 5228, true},
++		{"", "", 5229, true},
++		{"", "", 5230, true},
++		{"", "", 443, false},
++		// 443 without a fake-IP Host is identified by the sniffed SNI.
++		{"", "mtalk.google.com", 443, true},
++		{"", "alt2-mtalk.google.com", 443, true},
++		{"", "www.google.com", 443, false},
++		{"", "mtalk.google.com.evil.com", 443, false},
++		{"mtalk.google.com", "", 80, false},
+ 	} {
+-		got := isFcmConnection(&constant.Metadata{Host: c.host, DstPort: c.port})
++		got := isFcmConnection(&constant.Metadata{
++			Host:      c.host,
++			SniffHost: c.sniff,
++			DstPort:   c.port,
++		})
+ 		if got != c.want {
+-			t.Errorf("%s:%d = %v, want %v", c.host, c.port, got, c.want)
++			t.Errorf("%s/%s:%d = %v, want %v", c.host, c.sniff, c.port, got, c.want)
+ 		}
+ 	}
+ }
+-- 
+2.56.1
+

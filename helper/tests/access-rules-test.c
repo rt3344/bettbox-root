@@ -1,0 +1,78 @@
+/*
+ * Host regression for root-mode access control.
+ *
+ * Includes the helper source and drives the real access loader plus the
+ * REDIRECT/TPROXY/TUN rule builders against stub ip/iptables binaries.
+ * scripts/test-root-access.sh supplies $T2S_LOG and checks the argv that
+ * would reach the kernel.
+ */
+#define main root_tun_helper_main
+#include "../root-tun.c"
+#undef main
+
+static int write_file(const char *work, const char *name, const char *data) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/%s", work, name);
+    FILE *file = fopen(path, "w");
+    if (file == NULL) {
+        perror(path);
+        return -1;
+    }
+    fputs(data, file);
+    fclose(file);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    const char *mode = argc > 1 ? argv[1] : "allow";
+
+    char work[] = "/tmp/bettbox-access-XXXXXX";
+    if (mkdtemp(work) == NULL) {
+        perror("mkdtemp");
+        return 1;
+    }
+    snprintf(g_work, sizeof(g_work), "%s", work);
+
+    if (strcmp(mode, "deny") == 0) {
+        if (write_file(work, "access-mode", "deny\n") != 0 ||
+            write_file(work, "access-uids", "10101\n10109\n") != 0 ||
+            write_file(work, "access-ranges",
+                       "1-10100\n10102-10108\n10110-10122\n"
+                       "10124-4294967294\n") != 0) {
+            return 1;
+        }
+    } else if (strcmp(mode, "empty") == 0) {
+        if (write_file(work, "access-mode", "allow\n") != 0 ||
+            write_file(work, "access-uids", "") != 0 ||
+            write_file(work, "access-ranges", "") != 0) {
+            return 1;
+        }
+    } else {
+        if (write_file(work, "access-mode", "allow\n") != 0 ||
+            write_file(work, "access-uids", "10101\n10103\n") != 0 ||
+            write_file(work, "access-ranges",
+                       "10101-10101\n10103-10103\n") != 0) {
+            return 1;
+        }
+    }
+
+    load_access_config("10123");
+
+    if (strcmp(mode, "empty") != 0) {
+        install_capture_rules(4);
+        install_capture_rules(6);
+    }
+    install_redir_rules("7892", "10123", "127.0.0.1:15353", true);
+    install_tproxy_rules("10123", "7895", "127.0.0.1:15353", "[::1]:15353",
+                         true, true);
+
+    char bpf[PATH_MAX];
+    snprintf(bpf, sizeof(bpf), "%s/bpf.json", work);
+    write_bpf_config(bpf, 7890, 7891, "/tmp/bpf", "10123", "token", true);
+
+    /* Cleanup must consume the count written by load_access_config. */
+    cleanup_access_prefs();
+
+    printf("%s\n", bpf);
+    return 0;
+}

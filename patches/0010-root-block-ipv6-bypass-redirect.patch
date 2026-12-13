@@ -1,0 +1,52 @@
+From 5b9aa6865327fe82e69e806f0eb4b0080f6d0e38 Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 06:00:25 +0000
+Subject: [PATCH] root: block IPv6 bypass in REDIRECT mode
+
+The REDIRECT nat chain only covers IPv4 and the redir listener binds
+127.0.0.1, so IPv6 traffic bypasses the proxy completely: pages load
+directly and never appear in the connections page. The helper now
+installs a filter OUTPUT guard that exempts the app/root/loopback/
+link-local/ULA/multicast and rejects other IPv6 TCP, QUIC (UDP 443) and
+DNS (UDP 53), so clients fall back to IPv4/TCP where the nat chain can
+see them. Other IPv6 UDP is left alone to keep IMS/VoLTE working.
+
+Log the guard counters and the device global IPv6 addresses six seconds
+after start so a report can distinguish "guard missing" from "no IPv6
+on this network".
+---
+ .../com/appshub/bettbox/plugins/RootPlugin.kt | 21 +++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index 1821615..af7ba95 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -636,6 +636,27 @@ object RootPlugin {
+             if (quic.isNotBlank()) {
+                 ServicePlugin.appWarn(TAG, "Root REDIRECT QUIC counters: $quic")
+             }
++            // IPv6 never reaches the IPv4 nat chain, and the redir listener
++            // binds 127.0.0.1 only. The helper now rejects non-exempt IPv6
++            // TCP/QUIC/DNS so browsers fall back to IPv4; if that guard is
++            // missing, pages load directly and never appear in the
++            // connections page. Log the guard counters and the device's
++            // global IPv6 addresses so a report can tell "guard missing"
++            // from "this network has no IPv6".
++            val redir6 = runSuCapture(
++                "ip6tables -t filter -L BETTBOX_REDIR6 -n -v 2>&1 | head -14",
++                6
++            ).replace('\n', ' ').take(900)
++            if (redir6.isNotBlank()) {
++                ServicePlugin.appWarn(TAG, "Root REDIRECT IPv6 counters: $redir6")
++            }
++            val ipv6 = runSuCapture(
++                "ip -6 addr show scope global 2>&1 | head -8",
++                6
++            ).replace('\n', ' ').take(600)
++            if (ipv6.isNotBlank()) {
++                ServicePlugin.appWarn(TAG, "Root REDIRECT IPv6 addrs: $ipv6")
++            }
+         }.apply { isDaemon = true }.start()
+     }
+ 

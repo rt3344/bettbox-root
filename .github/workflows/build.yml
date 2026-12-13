@@ -1,0 +1,170 @@
+name: Build ROOT APK
+
+on:
+  schedule:
+    # Daily check for a new upstream Bettbox release.
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Upstream tag (empty = latest release)'
+        required: false
+        type: string
+      root_rev:
+        description: 'Root revision for this tag (default 1; bump to rebuild the same tag)'
+        required: false
+        default: '1'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-root-apk
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.upstream.outputs.tag }}
+      version: ${{ steps.upstream.outputs.version }}
+      root_rev: ${{ steps.upstream.outputs.root_rev }}
+      release_tag: ${{ steps.upstream.outputs.release_tag }}
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - name: Resolve upstream tag
+        id: upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_ROOT_REV: ${{ inputs.root_rev }}
+        run: |
+          tag="${INPUT_TAG:-}"
+          if [ -z "$tag" ]; then
+            tag=$(gh api repos/appshubcc/Bettbox/releases/latest --jq .tag_name)
+          fi
+          [ -n "$tag" ] || { echo "cannot resolve upstream tag" >&2; exit 1; }
+          root_rev="${INPUT_ROOT_REV:-1}"
+          case "$root_rev" in
+            ''|*[!0-9]*|0) echo "invalid root_rev: $root_rev" >&2; exit 1 ;;
+          esac
+          if [ "$root_rev" = "1" ]; then
+            release_tag="root-$tag"
+          else
+            release_tag="root-$tag-r$root_rev"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "root_rev=$root_rev" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether this upstream tag was already built
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${{ steps.upstream.outputs.release_tag }}" >/dev/null 2>&1; then
+            echo "${{ steps.upstream.outputs.release_tag }} already exists; skipping"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK and build tools
+        run: |
+          yes | sdkmanager --install \
+            "ndk;28.2.13676358" \
+            "cmake;3.22.1" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" >/dev/null
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+
+      - name: Host UID/token regression tests
+        run: |
+          bash scripts/test-hev-tproxy.sh
+          bash scripts/test-hev-tunnel.sh
+          bash scripts/test-root-dns6.sh
+
+      - name: Cache Gradle and Go modules
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: root-build-${{ runner.os }}-${{ hashFiles('patches/**', 'scripts/**') }}
+          restore-keys: |
+            root-build-${{ runner.os }}-
+
+      - name: Build
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          ROOT_REV: ${{ needs.check.outputs.root_rev }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          export ANDROID_NDK="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
+          git config --global user.name "BettboxRoot CI"
+          git config --global user.email "bettbox-root@users.noreply.github.com"
+          scripts/build.sh
+
+      - name: Root UID parser regression
+        run: bash scripts/test-root-uid.sh
+
+      - name: TUN2SOCKS DNS rule regression
+        run: bash scripts/test-tun2socks-dns.sh
+
+      - name: Root access-control regression
+        run: bash scripts/test-root-access.sh
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.check.outputs.tag }}
+          VERSION: ${{ needs.check.outputs.version }}
+          ROOT_REV: ${{ needs.check.outputs.root_rev }}
+          RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
+        run: |
+          {
+            echo "自动跟随上游 Bettbox ${TAG} 构建的 ROOT 变体。"
+            echo
+            echo "- 包名: com.appshub.bettbox.root，可与官方版共存"
+            echo "- 版本: ${VERSION}-root.${ROOT_REV}（versionCode = 上游 + ${ROOT_REV}）"
+            echo "- 后端: TUN (ROOT) / TUN2SOCKS（默认 TUN(ROOT)）"
+            echo "- 需要 root（su）；默认仍走 VpnService"
+            echo "- 仅 arm64-v8a"
+            echo
+            echo "构建补丁与已知限制见仓库根目录 README 与 patch 中的 ROOT-MODE.md。"
+          } > release-notes.md
+          gh release create "$RELEASE_TAG" dist/*.apk dist/*.sha256 \
+            --title "ROOT ${VERSION}-root.${ROOT_REV} (TUN(ROOT))" \
+            --notes-file release-notes.md

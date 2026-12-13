@@ -1,0 +1,39 @@
+From edc0f57a057c05c024208b43f715cbd1d384026a Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 07:10:23 +0000
+Subject: [PATCH] root: fix TUN2SOCKS uid range check under mksh
+
+---
+ android/app/src/main/assets/root/tun2socks.sh | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
+index 4026b01..b7e279b 100644
+--- a/android/app/src/main/assets/root/tun2socks.sh
++++ b/android/app/src/main/assets/root/tun2socks.sh
+@@ -190,10 +190,20 @@ do_up() {
+   # (endless reconnect storm). Exclude those UIDs from the capture rule
+   # itself and let netd's rules (pref 10000+) route them on the physical
+   # network.
++  # Android's /system/bin/sh is mksh, whose arithmetic is signed 32-bit even
++  # on arm64. Comparing against 4294967294 wrapped the right-hand side to -2
++  # and rejected every app uid (root.10 logged "invalid app uid: 10403").
++  # Validate the uid itself against limits that fit in 31 bits; the kernel
++  # uidrange below keeps its own 4294967294 string, which iproute2 parses as
++  # an unsigned 32-bit value.
++  case "$BB_UID" in
++    ''|*[!0-9]*) fail "invalid app uid: $BB_UID" ;;
++  esac
++  if [ "$BB_UID" -lt 2 ] || [ "$BB_UID" -gt 2147483646 ]; then
++    fail "invalid app uid: $BB_UID"
++  fi
+   uid_lo=$((BB_UID - 1))
+   uid_hi=$((BB_UID + 1))
+-  [ "$uid_lo" -ge 1 ] || fail "invalid app uid: $BB_UID"
+-  [ "$uid_hi" -le 4294967294 ] || fail "invalid app uid: $BB_UID"
+ 
+   # Private ranges and multicast must keep using the physical network.
+   for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 \
+-- 
+2.56.1
+

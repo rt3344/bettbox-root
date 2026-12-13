@@ -1,0 +1,348 @@
+From d473ade11dfabaf226033ee007b2d9b8166dfcf4 Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 17:43:25 +0000
+Subject: [PATCH] root: make fake-IP work in every root backend
+
+- TUN2SOCKS: DNAT :53 to the core DNS listener; hev forwards DNS as
+  ordinary SOCKS UDP, so fake-IP was never applied in this backend.
+- DNS listener: move the default :1053 port to :15353 on Android and
+  create a loopback listener when dns.listen is absent. The stock app
+  (or a stale core) holding :1053 made the REDIRECT/TUN2SOCKS hijack hit
+  the wrong resolver.
+- REDIRECT/TUN2SOCKS: only install the :53 hijack when the core DNS
+  listener actually bound; a closed port would black-hole DNS.
+- TUN(ROOT): hijack IPv6 :53 to fdfe:dcba:9876::2 as well, for networks
+  that hand out IPv6 DNS servers (no VpnService to advertise a DNS).
+- Use a unique TUN interface name per start so a helper that is still
+  tearing down cannot make the next start fail with EBUSY.
+---
+ android/app/src/main/assets/root/tun2socks.sh | 55 ++++++++++++++++++-
+ .../com/appshub/bettbox/plugins/RootPlugin.kt | 42 ++++++++++++--
+ core/Clash.Meta/dns/server.go                 |  8 +++
+ core/lib_android.go                           |  5 +-
+ core/patch.go                                 | 20 ++++++-
+ core/patch_test.go                            |  6 +-
+ core/state/state.go                           |  1 +
+ core/tun/tun.go                               |  6 ++
+ 8 files changed, 132 insertions(+), 11 deletions(-)
+
+diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
+index 77d97b8..431d0a7 100644
+--- a/android/app/src/main/assets/root/tun2socks.sh
++++ b/android/app/src/main/assets/root/tun2socks.sh
+@@ -6,7 +6,7 @@
+ # control files (ready/status/pid) live in the app's files directory.
+ #
+ # Modes:
+-#   run <port> <tun> <mtu> <ipv4> <ipv6> <appUid> <appPid> <workDir> <hevPath>
++#   run <port> <tun> <mtu> <ipv4> <ipv6> <appUid> <appPid> <workDir> <hevPath> [dnsListen]
+ #       Start hev-socks5-tunnel and keep the policy routing in sync.
+ #   up <tun> <index>
+ #       Called by hev after the tunnel device is configured.
+@@ -32,6 +32,8 @@ BB_WORK=""
+ BB_UID=""
+ BB_V6=""
+ BB_TUN=""
++BB_DNS=""
++DNS_CHAIN="BETTBOX_T2S_DNS"
+ 
+ log() {
+   [ -n "$BB_WORK" ] || return 0
+@@ -61,7 +63,53 @@ delete_rules() {
+   done
+ }
+ 
++remove_dns_rules() {
++  iptables -t nat -D OUTPUT -j "$DNS_CHAIN" 2>/dev/null
++  iptables -t nat -F "$DNS_CHAIN" 2>/dev/null
++  iptables -t nat -X "$DNS_CHAIN" 2>/dev/null
++}
++
++install_dns_rules() {
++  [ -n "$BB_DNS" ] || {
++    log "no DNS listen address; fake-IP is not available in TUN2SOCKS"
++    return 0
++  }
++
++  host=${BB_DNS%:*}
++  port=${BB_DNS##*:}
++  case "$host" in
++    ""|"0.0.0.0"|"::"|"[::]") host=127.0.0.1 ;;
++    *:*) log "DNS listen is IPv6 ($BB_DNS); skipping :53 hijack"; return 0 ;;
++  esac
++  case "$port" in
++    ''|*[!0-9]*) log "invalid DNS listen port: $BB_DNS"; return 0 ;;
++  esac
++  if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
++    log "invalid DNS listen port: $BB_DNS"
++    return 0
++  fi
++
++  remove_dns_rules
++  iptables -t nat -N "$DNS_CHAIN" 2>/dev/null ||
++    log "cannot create DNS chain; fake-IP is not available in TUN2SOCKS"
++  iptables -t nat -C OUTPUT -j "$DNS_CHAIN" 2>/dev/null ||
++    iptables -t nat -A OUTPUT -j "$DNS_CHAIN" 2>/dev/null
++  iptables -t nat -A "$DNS_CHAIN" -m owner --uid-owner "$BB_UID" \
++    -j RETURN 2>/dev/null
++  iptables -t nat -A "$DNS_CHAIN" -m owner --uid-owner 0 -j RETURN 2>/dev/null
++  iptables -t nat -A "$DNS_CHAIN" -d 127.0.0.0/8 -j RETURN 2>/dev/null
++  if iptables -t nat -A "$DNS_CHAIN" -p udp --dport 53 \
++      -j DNAT --to-destination "$host:$port" 2>/dev/null &&
++    iptables -t nat -A "$DNS_CHAIN" -p tcp --dport 53 \
++      -j DNAT --to-destination "$host:$port" 2>/dev/null; then
++    log "DNS :53 redirected to $host:$port (fake-IP enabled)"
++  else
++    log "cannot install DNS redirect rules; fake-IP is not available"
++  fi
++}
++
+ do_down() {
++  remove_dns_rules
+   [ -n "$BB_UID" ] || return 0
+   delete_rules "$PREF_TUN4" 4
+   delete_rules "$PREF_TUN4_HI" 4
+@@ -137,6 +185,8 @@ do_up() {
+       lookup "$TABLE" 2>/dev/null
+   fi
+ 
++  install_dns_rules
++
+   : > "$BB_WORK/root.ready"
+   log "ready on $BB_TUN"
+ }
+@@ -151,8 +201,9 @@ do_run() {
+   app_pid="$7"
+   BB_WORK="$8"
+   hev="$9"
++  BB_DNS="${10:-}"
+ 
+-  export BB_WORK BB_UID BB_V6 BB_TUN
++  export BB_WORK BB_UID BB_V6 BB_TUN BB_DNS
+ 
+   [ -x "$hev" ] || fail "hev helper is not executable: $hev"
+   [ -n "$BB_UID" ] || fail "missing app uid"
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index ba8fe53..70087bd 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -40,9 +40,9 @@ object RootPlugin {
+     private const val TUN_TMP_BINARY = "/data/local/tmp/bettbox-root-tun"
+     private const val DEFAULT_MIXED_PORT = 7890
+     private const val DEFAULT_REDIR_PORT = 7894
+-    private const val DEFAULT_TUN_NAME = "bettbox0"
+     private const val DEFAULT_IPV4 = "198.51.100.1/30"
+     private const val DEFAULT_DNS = "198.51.100.2"
++    private const val DEFAULT_DNS6 = "fdfe:dcba:9876::2"
+     private const val READY_TIMEOUT_MS = 25_000L
+     private const val TUN_READY_TIMEOUT_MS = 25_000L
+     private const val TUN_ACTIVATE_TIMEOUT_MS = 10_000L
+@@ -204,11 +204,18 @@ object RootPlugin {
+         val ipv4 = options.ipv4Address.substringBefore('/').ifBlank { "198.18.0.1" }
+         val ipv6 = options.ipv6Address.substringBefore('/').trim()
+         val mtu = options.mtu.takeIf { it in 1280..65535 } ?: 8500
++        // A unique name avoids TUNSETIFF EBUSY when a helper from an earlier
++        // stop is still tearing down.
++        val tunName = uniqueTunName("bbt2s")
++        // TUN2SOCKS has no core TUN reader, so the core never sees the DNS
++        // packets. The script DNATs :53 to the core's DNS listener instead;
++        // that is what makes fake-IP work in this backend.
++        val dns = waitForDnsListen()
+         val command = buildString {
+             append(shellQuote(TMP_SCRIPT))
+             append(" run ")
+             append(shellQuote(mixedPort.toString()))
+-            append(' ').append(shellQuote(DEFAULT_TUN_NAME))
++            append(' ').append(shellQuote(tunName))
+             append(' ').append(shellQuote(mtu.toString()))
+             append(' ').append(shellQuote(ipv4))
+             append(' ').append(shellQuote(ipv6))
+@@ -216,7 +223,9 @@ object RootPlugin {
+             append(' ').append(shellQuote(Process.myPid().toString()))
+             append(' ').append(shellQuote(workDir.absolutePath))
+             append(' ').append(shellQuote(hev.absolutePath))
++            append(' ').append(shellQuote(dns))
+         }
++        Log.i(TAG, "Root TUN2SOCKS DNS listener: ${dns.ifBlank { "(none)" }}")
+ 
+         Log.i(TAG, "Starting root TUN2SOCKS: $command")
+         val child = try {
+@@ -300,6 +309,10 @@ object RootPlugin {
+         val mtu = options.mtu.takeIf { it in 1280..65535 } ?: 9000
+         val dns = options.dnsServerAddress.substringBefore(',').trim()
+             .ifBlank { DEFAULT_DNS }
++        val dns6 = if (ipv6.isNotBlank()) DEFAULT_DNS6 else "-"
++        // A unique name avoids TUNSETIFF EBUSY when a helper from an earlier
++        // stop is still tearing down.
++        val tunName = uniqueTunName("bbtun")
+         val uid = Process.myUid().toString()
+         val pid = Process.myPid().toString()
+ 
+@@ -307,7 +320,7 @@ object RootPlugin {
+             append(shellQuote(TUN_TMP_BINARY))
+             append(" run ")
+             append(shellQuote(serverName))
+-            append(' ').append(shellQuote(DEFAULT_TUN_NAME))
++            append(' ').append(shellQuote(tunName))
+             append(' ').append(shellQuote(ipv4))
+             append(' ').append(shellQuote(mtu.toString()))
+             append(' ').append(shellQuote(uid))
+@@ -315,6 +328,7 @@ object RootPlugin {
+             append(' ').append(shellQuote(workDir.absolutePath))
+             append(' ').append(shellQuote(dns))
+             append(' ').append(shellQuote(ipv6.ifBlank { "-" }))
++            append(' ').append(shellQuote(dns6))
+         }
+ 
+         Log.i(TAG, "Starting root TUN: $command")
+@@ -412,7 +426,7 @@ object RootPlugin {
+             )
+             return false
+         }
+-        val dns = runCatching { Core.getDnsListen() }.getOrDefault("")
++        val dns = waitForDnsListen()
+         val uid = Process.myUid().toString()
+         val pid = Process.myPid().toString()
+ 
+@@ -687,6 +701,26 @@ object RootPlugin {
+     private fun shellQuote(value: String): String =
+         "'" + value.replace("'", "'\\''") + "'"
+ 
++    /** Linux limits interface names to IFNAMSIZ-1 (15) bytes. */
++    private fun uniqueTunName(prefix: String): String =
++        prefix + (System.nanoTime() and 0xffffff).toString(16)
++
++    /**
++     * The core starts its DNS listener asynchronously after the config is
++     * applied. The :53 DNAT must point at a port that is actually bound (a
++     * closed port would black-hole DNS), so wait briefly before installing it.
++     */
++    private fun waitForDnsListen(timeoutMs: Long = 3_000L): String {
++        val deadline = System.currentTimeMillis() + timeoutMs
++        while (System.currentTimeMillis() < deadline) {
++            val dns = runCatching { Core.getDnsListen() }.getOrDefault("")
++            if (dns.isNotBlank()) return dns
++            Thread.sleep(100)
++        }
++        ServicePlugin.appWarn(TAG, "Core DNS listener is not ready; :53 hijack skipped")
++        return ""
++    }
++
+     /**
+      * The root helper redirects every non-exempt UID into the tunnel. If the
+      * in-process core has not bound its mixed port yet, that would black-hole
+diff --git a/core/Clash.Meta/dns/server.go b/core/Clash.Meta/dns/server.go
+index d476c29..546cc16 100644
+--- a/core/Clash.Meta/dns/server.go
++++ b/core/Clash.Meta/dns/server.go
+@@ -61,6 +61,14 @@ func (s *Server) SetService(service resolver.Service) {
+ 	s.service = service
+ }
+ 
++// IsServerRunning reports whether at least one DNS listener bound
++// successfully. The root REDIRECT/TUN2SOCKS helpers use this before
++// installing a :53 DNAT: pointing DNS at a port that failed to bind would
++// black-hole every lookup instead of merely falling back to real-IP DNS.
++func IsServerRunning() bool {
++	return server != nil && (server.udpServer != nil || server.tcpServer != nil)
++}
++
+ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Service) {
+ 	if addr == address && service != nil {
+ 		server.SetService(service)
+diff --git a/core/lib_android.go b/core/lib_android.go
+index d30779a..d2a415f 100644
+--- a/core/lib_android.go
++++ b/core/lib_android.go
+@@ -155,7 +155,10 @@ func handleStopRedir() {
+ func handleGetDnsListen() string {
+ 	tunLock.Lock()
+ 	defer tunLock.Unlock()
+-	if currentConfig == nil || currentConfig.DNS == nil {
++	if currentConfig == nil || currentConfig.DNS == nil || !currentConfig.DNS.Enable {
++		return ""
++	}
++	if !dns.IsServerRunning() {
+ 		return ""
+ 	}
+ 	return currentConfig.DNS.Listen
+diff --git a/core/patch.go b/core/patch.go
+index 37e0d09..e6c5e8e 100644
+--- a/core/patch.go
++++ b/core/patch.go
+@@ -360,7 +360,25 @@ func patchDns(raw *config.RawConfig, params *PatchParams, defaults *config.RawCo
+ 	}
+ 	listen := raw.DNS.Listen
+ 	if strings.HasSuffix(listen, ":53") {
+-		raw.DNS.Listen = strings.ReplaceAll(listen, ":53", ":10053")
++		listen = strings.ReplaceAll(listen, ":53", ":10053")
++		raw.DNS.Listen = listen
++	}
++	// The stock Bettbox APK also listens on :1053. It is common to keep the
++	// original app installed next to the root build (or to leave a stale core
++	// behind), in which case the root core cannot bind its DNS listener and
++	// the REDIRECT/TUN2SOCKS :53 hijack silently reaches the wrong resolver,
++	// so fake-IP stops working. Move the root line's default listener to a
++	// private port; an explicitly configured non-default listen is preserved.
++	if listen == "" && raw.DNS.Enable {
++		// REDIRECT/TUN2SOCKS hijack :53 into this listener. A profile that
++		// omits dns.listen would otherwise leave fake-IP unreachable even
++		// though the DNS module is enabled.
++		listen = "127.0.0.1:15353"
++		raw.DNS.Listen = listen
++	}
++	if listen == "0.0.0.0:1053" || listen == "127.0.0.1:1053" {
++		listen = strings.Replace(listen, ":1053", ":15353", 1)
++		raw.DNS.Listen = listen
+ 	}
+ 	noProviders := raw.ProxyProvider == nil && raw.RuleProvider == nil
+ 	hasLocalNameserver := false
+diff --git a/core/patch_test.go b/core/patch_test.go
+index 8c8bfb1..b9e46f1 100644
+--- a/core/patch_test.go
++++ b/core/patch_test.go
+@@ -259,9 +259,9 @@ func TestApplyPatchAndroidDns(t *testing.T) {
+ 		listen string
+ 	}{
+ 		{"dns: {enable: true, listen: '0.0.0.0:53'}", "127.0.0.1:10053"},
+-		{"dns: {enable: true, listen: '0.0.0.0:1053'}", "127.0.0.1:1053"},
+-		{"dns: {enable: true, listen: '0.0.0.0:53', proxy-server-nameserver: ['127.0.0.1:5353']}", "127.0.0.1:53"},
+-		{"dns: {enable: true, listen: '0.0.0.0:1053', proxy-server-nameserver: ['127.0.0.1:5353']}\nrule-providers: {}", "127.0.0.1:1053"},
++		{"dns: {enable: true, listen: '0.0.0.0:1053'}", "127.0.0.1:15353"},
++		{"dns: {enable: true, listen: '0.0.0.0:53', proxy-server-nameserver: ['127.0.0.1:5353']}", "127.0.0.1:10053"},
++		{"dns: {enable: true, listen: '0.0.0.0:1053', proxy-server-nameserver: ['127.0.0.1:5353']}\nrule-providers: {}", "127.0.0.1:15353"},
+ 	}
+ 	for _, item := range cases {
+ 		rawCfg := parsePatchProfile(t, item.dns+"\nntp: {enable: true, write-to-system: true}\n")
+diff --git a/core/state/state.go b/core/state/state.go
+index 31d56ca..690de42 100644
+--- a/core/state/state.go
++++ b/core/state/state.go
+@@ -8,6 +8,7 @@ import (
+ var DefaultIpv4Address = "198.51.100.1/30"
+ var DefaultDnsAddress = "198.51.100.2"
+ var DefaultIpv6Address = "fdfe:dcba:9876::1/126"
++var DefaultDnsAddress6 = "fdfe:dcba:9876::2"
+ 
+ type AndroidVpnOptions struct {
+ 	Enable                bool           `json:"enable"`
+diff --git a/core/tun/tun.go b/core/tun/tun.go
+index d8c61ac..56d27bb 100644
+--- a/core/tun/tun.go
++++ b/core/tun/tun.go
+@@ -44,6 +44,12 @@ func Start(fd int, device string, stack constant.TUNStack, disableIcmpForwarding
+ 
+ 	var dnsHijack []string
+ 	dnsHijack = append(dnsHijack, net.JoinHostPort(state.GetDnsServerAddress(), "53"))
++	if ipv6Enabled {
++		// Root TUN has no VpnService to advertise a DNS server, so the helper
++		// DNATs IPv6 :53 to this address as well. Without it, networks that
++		// hand out IPv6 DNS servers bypass fake-IP entirely.
++		dnsHijack = append(dnsHijack, net.JoinHostPort(state.DefaultDnsAddress6, "53"))
++	}
+ 
+ 	validMtu := mtu
+ 	if validMtu < 1280 || validMtu > 65535 {
+-- 
+2.56.1
+

@@ -1,0 +1,37 @@
+From 7a50a2c7cf8f02884d1740e8a948eb9578d04ef4 Mon Sep 17 00:00:00 2001
+From: bettbox <bettbox@local>
+Date: Sat, 12 Dec 2026 09:38:24 +0000
+Subject: [PATCH] root: attribute hybrid TCP connections to the originating app
+
+---
+ .../kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt  | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index e6c3cc2..6311621 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -860,14 +860,14 @@ data object VpnPlugin {
+         uid: Int,
+     ): String = runCatching {
+         // In root capture this process is not the active VpnService, so
+-        // getConnectionOwnerUid() throws SecurityException. REDIRECT and TUN
+-        // keep the original client tuple, so resolve it from the root
+-        // /proc/net map instead. TUN2SOCKS, TPROXY and BPF2SOCKS relay the
+-        // connection through a local socket owned by the helper, so none of
+-        // them can be attributed to the originating app.
++        // getConnectionOwnerUid() throws SecurityException. TUN, REDIRECT and
++        // the hybrid TCP half keep the original client tuple, so resolve it
++        // from the root /proc/net map instead. TUN2SOCKS, TPROXY and
++        // BPF2SOCKS relay the connection through a local socket owned by the
++        // helper, so none of them can be attributed to the originating app.
+         val rootType = options?.rootModeType ?: "tun2socks"
+         val rootCapture = options?.rootMode == true &&
+-            (rootType == "tun" || rootType == "redir")
++            (rootType == "tun" || rootType == "redir" || rootType == "hybrid")
+         val nextUid = when {
+             rootCapture -> RootUidResolver.lookup(source, protocol)
+             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+-- 
+2.56.1
+

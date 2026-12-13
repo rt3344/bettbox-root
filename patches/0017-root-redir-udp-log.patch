@@ -1,0 +1,35 @@
+From 437f38f323f0374c4f8ee8ac4936433a9c8fa618 Mon Sep 17 00:00:00 2001
+From: Bettbox Root <root@localhost>
+Date: Sat, 12 Dec 2026 09:04:41 +0000
+Subject: [PATCH] root: stop reporting expected redir UDP EPERM as a failure
+
+---
+ core/Clash.Meta/listener/listener.go | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/core/Clash.Meta/listener/listener.go b/core/Clash.Meta/listener/listener.go
+index 3a0a8aa..6175eb3 100644
+--- a/core/Clash.Meta/listener/listener.go
++++ b/core/Clash.Meta/listener/listener.go
+@@ -235,9 +235,15 @@ func ReCreateRedir(port int, tunnel C.Tunnel) {
+ 		return
+ 	}
+ 
+-	redirUDPListener, err = tproxy.NewUDP(addr, tunnel)
+-	if err != nil {
+-		log.Warnln("Failed to start Redir UDP Listener: %s", err)
++	// The transparent UDP listener needs CAP_NET_ADMIN/CAP_NET_RAW. Root
++	// TUN/REDIRECT runs the core as the app uid, so this always fails with
++	// EPERM even though TCP REDIRECT is healthy. Keep the failure out of
++	// `err`: the deferred logger above must only report a dead TCP redir.
++	udpListener, udpErr := tproxy.NewUDP(addr, tunnel)
++	if udpErr != nil {
++		log.Warnln("Redir UDP listener unavailable (transparent UDP needs CAP_NET_ADMIN; TCP redir keeps working): %s", udpErr)
++	} else {
++		redirUDPListener = udpListener
+ 	}
+ 
+ 	log.Infoln("Redirect proxy listening at: %s", redirListener.Address())
+-- 
+2.56.1
+

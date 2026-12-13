@@ -1,0 +1,207 @@
+From 7cefd3ab3e0d5a8b86f337918ce890e6442c304d Mon Sep 17 00:00:00 2001
+From: Bettbox Root <root@bettbox.local>
+Date: Sat, 12 Dec 2026 10:11:29 +0000
+Subject: [PATCH] root: attribute BPF2SOCKS TCP connections to the originating
+ app
+
+bpf2socks relays every flow through the core's SOCKS5 port, so the core
+only saw a loopback connection owned by the root helper and UID /
+PROCESS-NAME rules matched the helper instead of the app.
+
+The bridge can authenticate as "uid:<n>" now (socksUidAuth in its config,
+written by the root helper). The SOCKS5 listener keeps ordinary user/password
+auth, but on loopback it also accepts that username so the bridge is not
+blocked when the user configured authentication. inbound.WithInUser turns the
+username into metadata.Uid for loopback connections only, and the Android
+package resolver uses that UID when the core asks for a process name, which
+makes PROCESS-NAME rules work again. UDP sessions send the same username in
+ASSOCIATE; per-datagram attribution stays a separate problem.
+---
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  |  8 ++++--
+ core/Clash.Meta/adapter/inbound/addition.go   |  9 ++++++
+ core/Clash.Meta/component/auth/auth.go        | 24 ++++++++++++++++
+ core/Clash.Meta/listener/socks/tcp.go         | 28 +++++++++++++++++++
+ core/lib_android.go                           | 17 +++++++++--
+ 5 files changed, 80 insertions(+), 6 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index 6311621..d3a4b6e 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -862,14 +862,16 @@ data object VpnPlugin {
+         // In root capture this process is not the active VpnService, so
+         // getConnectionOwnerUid() throws SecurityException. TUN, REDIRECT and
+         // the hybrid TCP half keep the original client tuple, so resolve it
+-        // from the root /proc/net map instead. TUN2SOCKS, TPROXY and
+-        // BPF2SOCKS relay the connection through a local socket owned by the
+-        // helper, so none of them can be attributed to the originating app.
++        // from the root /proc/net map instead. TUN2SOCKS and TPROXY relay
++        // through a socket owned by the helper and cannot be attributed.
++        // BPF2SOCKS relays TCP with a "uid:<n>" SOCKS5 username, which the
++        // core turns into metadata.Uid and passes back as the uid hint.
+         val rootType = options?.rootModeType ?: "tun2socks"
+         val rootCapture = options?.rootMode == true &&
+             (rootType == "tun" || rootType == "redir" || rootType == "hybrid")
+         val nextUid = when {
+             rootCapture -> RootUidResolver.lookup(source, protocol)
++            uid > 0 -> uid
+             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                 connectivity?.getConnectionOwnerUid(protocol, source, target) ?: -1
+             }
+diff --git a/core/Clash.Meta/adapter/inbound/addition.go b/core/Clash.Meta/adapter/inbound/addition.go
+index 894910a..16c7bc0 100644
+--- a/core/Clash.Meta/adapter/inbound/addition.go
++++ b/core/Clash.Meta/adapter/inbound/addition.go
+@@ -3,6 +3,7 @@ package inbound
+ import (
+ 	"net"
+ 
++	"github.com/metacubex/mihomo/component/auth"
+ 	C "github.com/metacubex/mihomo/constant"
+ )
+ 
+@@ -23,6 +24,14 @@ func WithInName(name string) Addition {
+ func WithInUser(user string) Addition {
+ 	return func(metadata *C.Metadata) {
+ 		metadata.InUser = user
++		// Only a loopback client may assert a UID: the root relay bridge runs
++		// on 127.0.0.1, while a LAN client must not spoof attribution.
++		if !metadata.InIP.IsValid() || !metadata.InIP.IsLoopback() {
++			return
++		}
++		if uid, ok := auth.UidUser(user); ok {
++			metadata.Uid = uid
++		}
+ 	}
+ }
+ 
+diff --git a/core/Clash.Meta/component/auth/auth.go b/core/Clash.Meta/component/auth/auth.go
+index 11078a0..64a3ad4 100644
+--- a/core/Clash.Meta/component/auth/auth.go
++++ b/core/Clash.Meta/component/auth/auth.go
+@@ -1,5 +1,10 @@
+ package auth
+ 
++import (
++	"strconv"
++	"strings"
++)
++
+ type Authenticator interface {
+ 	Verify(user string, pass string) bool
+ 	Users() []string
+@@ -49,3 +54,22 @@ type alwaysValid struct{}
+ func (alwaysValid) Verify(string, string) bool { return true }
+ 
+ func (alwaysValid) Users() []string { return nil }
++
++// UidUserPrefix marks the SOCKS5 username that carries the originating
++// Android UID instead of a real account name. Root relay helpers (bpf2socks)
++// use it so the core can keep UID rules working after the SOCKS5 hop.
++const UidUserPrefix = "uid:"
++
++// UidUser parses a "uid:<n>" username. The UID must be a positive decimal
++// 32-bit value; everything else is treated as an ordinary account name.
++func UidUser(user string) (uint32, bool) {
++	if !strings.HasPrefix(user, UidUserPrefix) {
++		return 0, false
++	}
++	value := user[len(UidUserPrefix):]
++	uid, err := strconv.ParseUint(value, 10, 32)
++	if err != nil || uid == 0 {
++		return 0, false
++	}
++	return uint32(uid), true
++}
+diff --git a/core/Clash.Meta/listener/socks/tcp.go b/core/Clash.Meta/listener/socks/tcp.go
+index 9323919..013d9ba 100644
+--- a/core/Clash.Meta/listener/socks/tcp.go
++++ b/core/Clash.Meta/listener/socks/tcp.go
+@@ -177,8 +177,36 @@ func HandleSocks4(conn net.Conn, tunnel C.Tunnel, store auth.AuthStore, addition
+ 	tunnel.HandleTCPConn(inbound.NewSocket(socks5.ParseAddr(addr), conn, C.SOCKS4, additions...))
+ }
+ 
++// localUidAuthenticator accepts the root relay bridge's "uid:<n>" username on
++// loopback even when the user configured authentication: the bridge cannot
++// know those credentials. Real credentials still verify first, and the
++// wrapper is never installed for non-loopback peers.
++type localUidAuthenticator struct{ inner auth.Authenticator }
++
++func (a localUidAuthenticator) Verify(user, pass string) bool {
++	if a.inner.Verify(user, pass) {
++		return true
++	}
++	_, ok := auth.UidUser(user)
++	return ok
++}
++
++func (a localUidAuthenticator) Users() []string { return a.inner.Users() }
++
++func isLoopbackRemote(addr net.Addr) bool {
++	host, _, err := net.SplitHostPort(addr.String())
++	if err != nil {
++		return false
++	}
++	ip := net.ParseIP(host)
++	return ip != nil && ip.IsLoopback()
++}
++
+ func HandleSocks5(conn net.Conn, tunnel C.Tunnel, store auth.AuthStore, additions ...inbound.Addition) {
+ 	authenticator := store.Authenticator()
++	if authenticator != nil && isLoopbackRemote(conn.RemoteAddr()) {
++		authenticator = localUidAuthenticator{inner: authenticator}
++	}
+ 	target, command, user, err := socks5.ServerHandshake(conn, authenticator)
+ 	if err != nil {
+ 		conn.Close()
+diff --git a/core/lib_android.go b/core/lib_android.go
+index 1198f02..4c666de 100644
+--- a/core/lib_android.go
++++ b/core/lib_android.go
+@@ -69,6 +69,13 @@ func (t *TunHandler) handleProtect(fd int) {
+ }
+ 
+ func (t *TunHandler) handleResolveProcess(source, target net.Addr) string {
++	return t.handleResolveProcessWithUid(source, target, -1)
++}
++
++// handleResolveProcessWithUid lets inbounds that already know the originating
++// UID (the bpf2socks SOCKS5 bridge) skip the /proc/net socket lookup. A
++// negative hint keeps the historical behaviour.
++func (t *TunHandler) handleResolveProcessWithUid(source, target net.Addr, uidHint int) string {
+ 	_ = t.limit.Acquire(context.Background(), 1)
+ 	defer t.limit.Release(1)
+ 
+@@ -79,14 +86,14 @@ func (t *TunHandler) handleResolveProcess(source, target net.Addr) string {
+ 		return ""
+ 	}
+ 	var protocol int
+-	uid := -1
++	uid := uidHint
+ 	switch source.Network() {
+ 	case "udp", "udp4", "udp6":
+ 		protocol = syscall.IPPROTO_UDP
+ 	case "tcp", "tcp4", "tcp6":
+ 		protocol = syscall.IPPROTO_TCP
+ 	}
+-	if version < 29 {
++	if uid <= 0 && version < 29 {
+ 		uid = platform.QuerySocketUidFromProcFs(source, target)
+ 	}
+ 	return ResolveProcess(cb, protocol, source.String(), target.String(), uid)
+@@ -245,7 +252,11 @@ func initTunHook() {
+ 		if handler == nil {
+ 			return "", errors.New("tun is closed")
+ 		}
+-		return handler.handleResolveProcess(src, dst), nil
++		uidHint := -1
++		if metadata.Uid != 0 {
++			uidHint = int(metadata.Uid)
++		}
++		return handler.handleResolveProcessWithUid(src, dst, uidHint), nil
+ 	}
+ }
+ 
+-- 
+2.56.1
+

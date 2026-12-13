@@ -1,0 +1,414 @@
+From 12a10dc60b09d866c97130575e0024edbc04b18f Mon Sep 17 00:00:00 2001
+From: Bettbox Root <root@bettbox.local>
+Date: Sat, 12 Dec 2026 11:04:40 +0000
+Subject: [PATCH] root: authenticate BPF2SOCKS UID claims with a per-run token
+
+bpf2socks relays every flow through the core SOCKS5 port and used a
+"uid:<n>" username to restore per-app attribution. The core trusted that
+username from any loopback client, so another local app could spoof a UID
+(or use it to bypass configured SOCKS authentication).
+
+The root helper now writes a 128-bit random token to
+<files>/root/socks-uid-token before starting bpf2socks and passes it in
+socksUidToken. bpf2socks sends "uid:<n>:<token>". The SOCKS listener reads
+the app-private token file, requires an exact match before rewriting the
+username to "uid:<n>", and rejects unauthenticated uid claims. Without the
+file the legacy form still works for older helper/core pairs; a malformed
+file fails closed.
+
+The token never reaches metadata or the connections UI, and the loopback
+authenticator no longer accepts "uid:<n>" with an arbitrary password while
+a token is published.
+---
+ core/Clash.Meta/component/auth/auth.go        |  18 +++
+ .../component/auth/uid_token_test.go          |  26 ++++
+ core/Clash.Meta/listener/socks/tcp.go         |  18 ++-
+ core/Clash.Meta/listener/socks/uid_token.go   | 134 ++++++++++++++++++
+ .../listener/socks/uid_token_test.go          | 129 +++++++++++++++++
+ 5 files changed, 319 insertions(+), 6 deletions(-)
+ create mode 100644 core/Clash.Meta/component/auth/uid_token_test.go
+ create mode 100644 core/Clash.Meta/listener/socks/uid_token.go
+ create mode 100644 core/Clash.Meta/listener/socks/uid_token_test.go
+
+diff --git a/core/Clash.Meta/component/auth/auth.go b/core/Clash.Meta/component/auth/auth.go
+index 64a3ad4..b5ceb91 100644
+--- a/core/Clash.Meta/component/auth/auth.go
++++ b/core/Clash.Meta/component/auth/auth.go
+@@ -73,3 +73,21 @@ func UidUser(user string) (uint32, bool) {
+ 	}
+ 	return uint32(uid), true
+ }
++
++// UidUserToken parses the authenticated "uid:<n>:<token>" username emitted by
++// the root bpf2socks bridge when a per-run token is configured. The legacy
++// "uid:<n>" form is deliberately rejected so callers can require proof.
++func UidUserToken(user string) (uint32, string, bool) {
++	if !strings.HasPrefix(user, UidUserPrefix) {
++		return 0, "", false
++	}
++	value, token, ok := strings.Cut(user[len(UidUserPrefix):], ":")
++	if !ok || token == "" {
++		return 0, "", false
++	}
++	uid, err := strconv.ParseUint(value, 10, 32)
++	if err != nil || uid == 0 {
++		return 0, "", false
++	}
++	return uint32(uid), token, true
++}
+diff --git a/core/Clash.Meta/component/auth/uid_token_test.go b/core/Clash.Meta/component/auth/uid_token_test.go
+new file mode 100644
+index 0000000..c140e2a
+--- /dev/null
++++ b/core/Clash.Meta/component/auth/uid_token_test.go
+@@ -0,0 +1,26 @@
++package auth
++
++import "testing"
++
++func TestUidUserToken(t *testing.T) {
++	token := "00112233445566778899aabbccddeeff"
++	uid, gotToken, ok := UidUserToken("uid:10123:" + token)
++	if !ok || uid != 10123 || gotToken != token {
++		t.Fatalf("UidUserToken=%d,%q,%v", uid, gotToken, ok)
++	}
++}
++
++func TestUidUserTokenRejectsLegacyAndMalformed(t *testing.T) {
++	for _, user := range []string{
++		"uid:10123",
++		"uid:10123:",
++		"uid:0:00112233445566778899aabbccddeeff",
++		"uid::00112233445566778899aabbccddeeff",
++		"uid:abc:00112233445566778899aabbccddeeff",
++		"alice:00112233445566778899aabbccddeeff",
++	} {
++		if uid, token, ok := UidUserToken(user); ok {
++			t.Fatalf("%q parsed as uid=%d token=%q", user, uid, token)
++		}
++	}
++}
+diff --git a/core/Clash.Meta/listener/socks/tcp.go b/core/Clash.Meta/listener/socks/tcp.go
+index 6287bb7..d5edc69 100644
+--- a/core/Clash.Meta/listener/socks/tcp.go
++++ b/core/Clash.Meta/listener/socks/tcp.go
+@@ -173,22 +173,25 @@ func HandleSocks4(conn net.Conn, tunnel C.Tunnel, store auth.AuthStore, addition
+ 		conn.Close()
+ 		return
+ 	}
++	if isLoopbackRemote(conn.RemoteAddr()) {
++		user = sanitizeUidUser(user)
++	}
+ 	additions = append(additions, inbound.WithInUser(user))
+ 	tunnel.HandleTCPConn(inbound.NewSocket(socks5.ParseAddr(addr), conn, C.SOCKS4, additions...))
+ }
+ 
+-// localUidAuthenticator accepts the root relay bridge's "uid:<n>" username on
+-// loopback even when the user configured authentication: the bridge cannot
+-// know those credentials. Real credentials still verify first, and the
+-// wrapper is never installed for non-loopback peers.
++// localUidAuthenticator accepts the root relay bridge's token-bearing
++// "uid:<n>:<token>" username on loopback even when the user configured
++// authentication: the bridge has the per-run token, not those credentials.
++// Real credentials still verify first, and the wrapper is never installed for
++// non-loopback peers.
+ type localUidAuthenticator struct{ inner auth.Authenticator }
+ 
+ func (a localUidAuthenticator) Verify(user, pass string) bool {
+ 	if a.inner.Verify(user, pass) {
+ 		return true
+ 	}
+-	_, ok := auth.UidUser(user)
+-	return ok
++	return validUidUserToken(user)
+ }
+ 
+ func (a localUidAuthenticator) Users() []string { return a.inner.Users() }
+@@ -212,6 +215,9 @@ func HandleSocks5(conn net.Conn, tunnel C.Tunnel, store auth.AuthStore, addition
+ 		conn.Close()
+ 		return
+ 	}
++	if isLoopbackRemote(conn.RemoteAddr()) {
++		user = sanitizeUidUser(user)
++	}
+ 	if command == socks5.CmdUDPAssociate {
+ 		unregister := registerUDPAssociate(target, conn.RemoteAddr(), user)
+ 		defer unregister()
+diff --git a/core/Clash.Meta/listener/socks/uid_token.go b/core/Clash.Meta/listener/socks/uid_token.go
+new file mode 100644
+index 0000000..43ba9c6
+--- /dev/null
++++ b/core/Clash.Meta/listener/socks/uid_token.go
+@@ -0,0 +1,134 @@
++package socks
++
++import (
++	"crypto/subtle"
++	"os"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/metacubex/mihomo/component/auth"
++	C "github.com/metacubex/mihomo/constant"
++)
++
++// The root bpf2socks helper writes a fresh token into the app work directory
++// on every start. bpf2socks carries it in the SOCKS5 username as
++// "uid:<n>:<token>"; only a matching claim may set metadata.Uid. The file is
++// app-private, so another local app cannot read it and spoof attribution.
++const (
++	uidTokenFile = "socks-uid-token"
++	uidTokenLen  = 32
++)
++
++var uidTokenCache struct {
++	sync.Mutex
++	path    string
++	present bool
++	modTime time.Time
++	size    int64
++	token   string
++}
++
++func uidTokenPath() string {
++	home := C.Path.HomeDir()
++	if home == "" {
++		return ""
++	}
++	return filepath.Join(home, "root", uidTokenFile)
++}
++
++// localUidToken reports the current token and whether the helper has
++// published one. A missing file keeps the legacy "uid:<n>" behaviour for
++// older helper/core pairs; once the file exists, a malformed or unreadable
++// token disables UID claims rather than falling back to the spoofable form.
++func localUidToken() (string, bool) {
++	path := uidTokenPath()
++	if path == "" {
++		return "", false
++	}
++	info, err := os.Stat(path)
++	if err != nil || !info.Mode().IsRegular() {
++		uidTokenCache.Lock()
++		uidTokenCache.path = ""
++		uidTokenCache.present = false
++		uidTokenCache.token = ""
++		uidTokenCache.Unlock()
++		return "", false
++	}
++
++	uidTokenCache.Lock()
++	defer uidTokenCache.Unlock()
++	if uidTokenCache.path == path && uidTokenCache.present &&
++		uidTokenCache.modTime.Equal(info.ModTime()) && uidTokenCache.size == info.Size() {
++		return uidTokenCache.token, true
++	}
++
++	token := ""
++	data, err := os.ReadFile(path)
++	if err == nil {
++		token = strings.TrimSpace(string(data))
++		if len(token) != uidTokenLen || strings.Trim(token, "0123456789abcdef") != "" {
++			token = ""
++		}
++	}
++	uidTokenCache.path = path
++	uidTokenCache.present = true
++	uidTokenCache.modTime = info.ModTime()
++	uidTokenCache.size = info.Size()
++	uidTokenCache.token = token
++	return token, true
++}
++
++// validUidUserToken reports whether a loopback SOCKS client may use this
++// username. Without a published token the legacy "uid:<n>" form is accepted;
++// once a token exists, only the exact token-bearing form is valid. This also
++// closes the old loopback auth bypass where any "uid:" username with any
++// password was accepted when the user configured SOCKS authentication.
++func validUidUserToken(user string) bool {
++	if !strings.HasPrefix(user, auth.UidUserPrefix) {
++		return false
++	}
++	token, present := localUidToken()
++	if !present {
++		_, ok := auth.UidUser(user)
++		return ok
++	}
++	if token == "" {
++		return false
++	}
++	_, claimed, ok := auth.UidUserToken(user)
++	return ok && subtle.ConstantTimeCompare([]byte(claimed), []byte(token)) == 1
++}
++
++// sanitizeUidUser validates a token-bearing UID claim and rewrites it to the
++// legacy "uid:<n>" form for the inbound additions, so the token never reaches
++// metadata or the connections UI.
++func sanitizeUidUser(user string) string {
++	if !strings.HasPrefix(user, auth.UidUserPrefix) {
++		return user
++	}
++	token, present := localUidToken()
++	if !present {
++		return user
++	}
++	if token == "" {
++		return ""
++	}
++	uid, claimed, ok := auth.UidUserToken(user)
++	if !ok || subtle.ConstantTimeCompare([]byte(claimed), []byte(token)) != 1 {
++		return ""
++	}
++	return auth.UidUserPrefix + strconv.FormatUint(uint64(uid), 10)
++}
++
++func resetUidTokenCache() {
++	uidTokenCache.Lock()
++	uidTokenCache.path = ""
++	uidTokenCache.present = false
++	uidTokenCache.modTime = time.Time{}
++	uidTokenCache.size = 0
++	uidTokenCache.token = ""
++	uidTokenCache.Unlock()
++}
+diff --git a/core/Clash.Meta/listener/socks/uid_token_test.go b/core/Clash.Meta/listener/socks/uid_token_test.go
+new file mode 100644
+index 0000000..03d97b1
+--- /dev/null
++++ b/core/Clash.Meta/listener/socks/uid_token_test.go
+@@ -0,0 +1,129 @@
++package socks
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++
++	C "github.com/metacubex/mihomo/constant"
++)
++
++const testUidToken = "00112233445566778899aabbccddeeff"
++
++func useUidTokenHome(t *testing.T) string {
++	t.Helper()
++	home := t.TempDir()
++	previous := C.Path.HomeDir()
++	C.SetHomeDir(home)
++	resetUidTokenCache()
++	t.Cleanup(func() {
++		C.SetHomeDir(previous)
++		resetUidTokenCache()
++	})
++	return home
++}
++
++func writeUidToken(t *testing.T, home, token string) {
++	t.Helper()
++	root := filepath.Join(home, "root")
++	if err := os.MkdirAll(root, 0o700); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(root, uidTokenFile), []byte(token+"\n"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestSanitizeUidUserWithoutTokenKeepsLegacy(t *testing.T) {
++	useUidTokenHome(t)
++	if got := sanitizeUidUser("uid:10123"); got != "uid:10123" {
++		t.Fatalf("legacy claim without a token file got %q", got)
++	}
++}
++
++func TestSanitizeUidUserRequiresMatchingToken(t *testing.T) {
++	home := useUidTokenHome(t)
++	writeUidToken(t, home, testUidToken)
++
++	if got := sanitizeUidUser("uid:10123:" + testUidToken); got != "uid:10123" {
++		t.Fatalf("valid claim got %q", got)
++	}
++	for _, user := range []string{
++		"uid:10123",
++		"uid:10123:ffffffffffffffffffffffffffffffff",
++		"uid:0:" + testUidToken,
++		"uid:10123:" + testUidToken + "0",
++	} {
++		if got := sanitizeUidUser(user); got != "" {
++			t.Fatalf("invalid claim %q got %q", user, got)
++		}
++	}
++	if got := sanitizeUidUser("alice"); got != "alice" {
++		t.Fatalf("ordinary username got %q", got)
++	}
++}
++
++func TestSanitizeUidUserMalformedTokenFailsClosed(t *testing.T) {
++	home := useUidTokenHome(t)
++	writeUidToken(t, home, "not-a-token")
++	if got := sanitizeUidUser("uid:10123:" + testUidToken); got != "" {
++		t.Fatalf("claim with a malformed token file got %q", got)
++	}
++	if got := sanitizeUidUser("uid:10123"); got != "" {
++		t.Fatalf("legacy claim with a malformed token file got %q", got)
++	}
++}
++
++type rejectAll struct{}
++
++func (rejectAll) Verify(string, string) bool { return false }
++func (rejectAll) Users() []string            { return nil }
++
++func TestLocalUidAuthenticatorRequiresToken(t *testing.T) {
++	home := useUidTokenHome(t)
++	writeUidToken(t, home, testUidToken)
++	a := localUidAuthenticator{inner: rejectAll{}}
++	if a.Verify("uid:10123", "anything") {
++		t.Fatal("legacy uid claim bypassed configured authentication")
++	}
++	if !a.Verify("uid:10123:"+testUidToken, "anything") {
++		t.Fatal("token-bearing uid claim was rejected")
++	}
++	if a.Verify("uid:10123:ffffffffffffffffffffffffffffffff", "anything") {
++		t.Fatal("wrong token was accepted")
++	}
++}
++
++func TestLocalUidAuthenticatorKeepsLegacyWithoutToken(t *testing.T) {
++	useUidTokenHome(t)
++	a := localUidAuthenticator{inner: rejectAll{}}
++	if !a.Verify("uid:10123", "anything") {
++		t.Fatal("legacy uid claim without a token file was rejected")
++	}
++	if a.Verify("alice", "anything") {
++		t.Fatal("ordinary user bypassed configured authentication")
++	}
++}
++
++func TestSanitizeUidUserReloadsChangedToken(t *testing.T) {
++	home := useUidTokenHome(t)
++	writeUidToken(t, home, testUidToken)
++	if got := sanitizeUidUser("uid:10123:" + testUidToken); got != "uid:10123" {
++		t.Fatalf("first token got %q", got)
++	}
++
++	next := "ffeeddccbbaa99887766554433221100"
++	writeUidToken(t, home, next)
++	// Make sure the cached stat differs even on a coarse filesystem clock.
++	future := time.Now().Add(2 * time.Second)
++	if err := os.Chtimes(filepath.Join(home, "root", uidTokenFile), future, future); err != nil {
++		t.Fatal(err)
++	}
++	if got := sanitizeUidUser("uid:10123:" + testUidToken); got != "" {
++		t.Fatalf("stale token still accepted: %q", got)
++	}
++	if got := sanitizeUidUser("uid:10123:" + next); got != "uid:10123" {
++		t.Fatalf("new token got %q", got)
++	}
++}
+-- 
+2.56.1
+

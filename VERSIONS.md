@@ -1,0 +1,56 @@
+# 版本记录
+
+上游基线：appshubcc/Bettbox v1.20.4（`5ddc7f0`），上游 versionCode
+`2026120901`。
+
+## 规则
+
+- 每条交付对应 `root.N`（N 从 1 递增），APK versionName 为
+  `1.20.4-root.N`，versionCode 为上游 + N（root.28 实测 `2026120929`）。
+- 从 root.28 起每次交付：提交源码后打 annotated tag `root.N`，tag message
+  记录 versionCode 与全量/slim 产物的 sha256。
+- `work/` 与 `dist/` 是可重建的构建缓存与产物，不进入 git。
+- root.1–root.28 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
+  对应小节；导入前的真实代码提交历史见 `history/`。
+
+## 补丁栈索引
+
+| # | 补丁 | 内容 |
+|---|------|------|
+| 0001 | `0001-root-root-mode-patch-stack.patch` | root: ROOT mode patch stack (TUN(ROOT) + TUN2SOCKS + REDIRECT) |
+| 0002 | `0002-root-fakeip-dns-hijack.patch` | root: make fake-IP work in every root backend |
+| 0003 | `0003-root-resolve-process-owner.patch` | root: resolve process owner for root capture |
+| 0004 | `0004-root-backend-lifecycle.patch` | root: serialize backends and fix hev hooks |
+| 0005 | `0005-root-t2s-explicit-up.patch` | root: make TUN2SOCKS rule setup observable and resilient |
+| 0006 | `0006-root-hot-switch-backend.patch` | root: hot-swap capture backend without restarting the core |
+| 0007 | `0007-root-t2s-interface-detect.patch` | root: detect TUN2SOCKS interface without sysfs |
+| 0008 | `0008-root-connections-history-default.patch` | root: show connection history by default |
+| 0009 | `0009-root-verify-quic-reject-rule.patch` | root: verify QUIC reject rule at startup |
+| 0010 | `0010-root-block-ipv6-bypass-redirect.patch` | root: block IPv6 bypass in REDIRECT mode |
+| 0011 | `0011-root-fix-t2s-uid-mksh.patch` | root: fix TUN2SOCKS uid range check under mksh |
+| 0012 | `0012-root-tproxy-bpf2socks.patch` | root: add TPROXY and BPF2SOCKS capture backends |
+| 0013 | `0013-root-hot-switch-tip.patch` | root: suppress restart tip after live backend swap |
+| 0014 | `0014-root-fcm-port-detect.patch` | root: detect FCM by Google MCS ports without fake-IP |
+| 0015 | `0015-root-fcm-tests.patch` | root: cover hostless FCM detection in tests |
+| 0016 | `0016-root-fcm-sni.patch` | root: detect FCM over 443 by sniffed SNI |
+| 0017 | `0017-root-redir-udp-log.patch` | root: stop reporting expected redir UDP EPERM as a failure |
+| 0018 | `0018-root-tun-routing-diag.patch` | root: dump TUN routing and default network changes |
+| 0019 | `0019-root-hybrid-backend.patch` | root: add REDIRECT+TPROXY hybrid capture backend |
+| 0020 | `0020-root-hybrid-uid-resolver.patch` | root: attribute hybrid TCP connections to the originating app |
+| 0021 | `0021-root-bpf2socks-uid-auth.patch` | root: attribute BPF2SOCKS TCP connections to the originating app |
+| 0022 | `0022-root-bpf2socks-udp-attribution.patch` | root: attribute BPF2SOCKS UDP datagrams to the originating app |
+| 0023 | `0023-root-bpf2socks-uid-token.patch` | root: authenticate BPF2SOCKS UID claims with a per-run token |
+| 0024 | `0024-root-t2s-uid-attribution.patch` | root: attribute TUN2SOCKS sessions to the originating app |
+| 0025 | `0025-root-t2s-ipv6-dns.patch` | root: hijack IPv6 DNS in TUN2SOCKS |
+| 0026 | `0026-root-tproxy-ipv6-dns.patch` | root: hijack IPv6 DNS in TPROXY and hybrid |
+| 0027 | `0027-root-uid-lookup-gaps.patch` | root: close process lookup gaps in TUN and REDIRECT |
+| 0028 | `0028-root-access-control.patch` | root: honor per-app access control in every backend |
+
+## 最近交付
+
+root.28（2026-12-13），tag `root.28`：
+
+- full `Bettbox-1.20.4-root.28-arm64-v8a.apk`，55,161,176 B，sha256
+  `5f35aa638a19ed4fb5d56ca5586e6b467ed5fdc844419c70ab48bcaa75afd8a4`
+- slim `Bettbox-1.20.4-root.28-arm64-v8a-slim.apk`，50,755,329 B，sha256
+  `3add307874941806876b47672beb1c477a6f35df954971aacd77254bdb7acb1d`

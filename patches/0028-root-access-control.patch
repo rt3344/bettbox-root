@@ -1,0 +1,502 @@
+From aba8f28b55198e51944d026c2289b1a817f8d972 Mon Sep 17 00:00:00 2001
+From: BettboxRoot <bettbox-root@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 04:41:20 +0000
+Subject: [PATCH] root: honor per-app access control in every backend
+
+---
+ android/app/src/main/assets/root/tun2socks.sh | 156 ++++++++++++++----
+ .../com/appshub/bettbox/plugins/RootAccess.kt | 117 +++++++++++++
+ .../bettbox/plugins/RootAccessRanges.kt       | 100 +++++++++++
+ .../com/appshub/bettbox/plugins/RootPlugin.kt |  15 ++
+ 4 files changed, 359 insertions(+), 29 deletions(-)
+ create mode 100644 android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootAccess.kt
+ create mode 100644 android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootAccessRanges.kt
+
+diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
+index 6f869db..e3024c2 100644
+--- a/android/app/src/main/assets/root/tun2socks.sh
++++ b/android/app/src/main/assets/root/tun2socks.sh
+@@ -29,7 +29,10 @@ PREF_TUN4=8810
+ PREF_TUN4_HI=8811
+ PREF_TUN6=8812
+ PREF_TUN6_HI=8813
++PREF_ACCESS_BASE=8900
++MAX_ACCESS_RANGES=1024
+ FWMARK=0x2020
++ACCESS_RANGES=""
+ 
+ # Filled by `run` and exported so the hev hooks (and the watchdog) can use them.
+ # Keep inherited values: hev invokes the post-up hook as a plain
+@@ -76,6 +79,81 @@ delete_rules() {
+   done
+ }
+ 
++# The app writes the capture UID ranges selected in the access-control page.
++# An absent file means an older build (or a direct helper invocation): keep the
++# historical "all UIDs except the app" behaviour. An empty file is meaningful:
++# whitelist mode with no selected app captures nothing.
++prepare_access_ranges() {
++  [ -n "$BB_WORK" ] || return 1
++  if [ -z "$ACCESS_RANGES" ]; then
++    ACCESS_RANGES="$BB_WORK/access-ranges"
++  fi
++  if [ ! -f "$ACCESS_RANGES" ]; then
++    ACCESS_RANGES="$BB_WORK/access-ranges.default"
++    case "$BB_UID" in
++      ''|*[!0-9]*) return 1 ;;
++    esac
++    {
++      printf '1-%s\n' "$((BB_UID - 1))"
++      printf '%s-4294967294\n' "$((BB_UID + 1))"
++    } > "$ACCESS_RANGES" || return 1
++  fi
++  return 0
++}
++
++# Delete exactly the preferences the previous run recorded. The count is
++# written before the first `ip rule add`, so a failed start still cleans up.
++delete_access_rules() {
++  [ -n "$BB_WORK" ] || return 0
++  prefs_file="$BB_WORK/access-prefs"
++  [ -f "$prefs_file" ] || return 0
++  count=$(cat "$prefs_file" 2>/dev/null)
++  case "$count" in
++    ''|*[!0-9]*) count=0 ;;
++  esac
++  [ "$count" -gt "$MAX_ACCESS_RANGES" ] && count=$MAX_ACCESS_RANGES
++  i=0
++  while [ "$i" -lt "$count" ]; do
++    pref=$((PREF_ACCESS_BASE + i))
++    ip rule del pref "$pref" 2>/dev/null
++    ip -6 rule del pref "$pref" 2>/dev/null
++    i=$((i + 1))
++  done
++  rm -f "$prefs_file"
++}
++
++install_access_rules() {
++  family="$1"
++  prepare_access_ranges || return 1
++  index=0
++  while IFS= read -r range; do
++    [ -n "$range" ] || continue
++    case "$range" in
++      *[!0-9-]*) log "invalid access range ignored: $range"; continue ;;
++    esac
++    [ "$index" -lt "$MAX_ACCESS_RANGES" ] ||
++      fail "too many access ranges (max $MAX_ACCESS_RANGES)"
++    pref=$((PREF_ACCESS_BASE + index))
++    if [ "$family" = 6 ]; then
++      ip -6 rule add pref "$pref" iif lo uidrange "$range" \
++        lookup "$TABLE" 2>/dev/null || return 1
++    else
++      ip rule add pref "$pref" iif lo uidrange "$range" \
++        lookup "$TABLE" 2>/dev/null || return 1
++    fi
++    index=$((index + 1))
++    # IPv4 always runs first and records the maximum count. A partial IPv6
++    # failure must not lower it, or cleanup would leave IPv4 rules behind.
++    if [ "$family" = 4 ]; then
++      printf '%s\n' "$index" > "$BB_WORK/access-prefs"
++    fi
++  done < "$ACCESS_RANGES"
++  # An empty whitelist must still record zero so cleanup cannot mistake the
++  # previous run's rules for the current ones.
++  [ -f "$BB_WORK/access-prefs" ] || printf '0\n' > "$BB_WORK/access-prefs"
++  return 0
++}
++
+ # Parse "host:port" or "[v6]:port" into dns_host/dns_port. The bracketed
+ # form is what the core returns for its IPv6 loopback relay.
+ parse_dns_listen() {
+@@ -109,6 +187,40 @@ remove_dns_rules() {
+   remove_dns_rules_v6
+ }
+ 
++# DNAT :53 only for the UIDs selected by access control. The VPN path lets
++# `addAllowedApplication`/`addDisallowedApplication` decide whose DNS is
++# captured; root capture has to apply the same list to the nat chain.
++install_dns_ranges() {
++  family="$1"
++  chain="$2"
++  target="$3"
++  prepare_access_ranges || return 1
++  count=0
++  while IFS= read -r range; do
++    [ -n "$range" ] || continue
++    case "$range" in
++      *[!0-9-]*) log "invalid access range ignored for DNS: $range"; continue ;;
++    esac
++    if [ "$family" = 6 ]; then
++      ip6tables -w 2 -t nat -A "$chain" -p udp --dport 53 \
++        -m owner --uid-owner "$range" -j DNAT \
++        --to-destination "$target" 2>/dev/null || return 1
++      ip6tables -w 2 -t nat -A "$chain" -p tcp --dport 53 \
++        -m owner --uid-owner "$range" -j DNAT \
++        --to-destination "$target" 2>/dev/null || return 1
++    else
++      iptables -w 2 -t nat -A "$chain" -p udp --dport 53 \
++        -m owner --uid-owner "$range" -j DNAT \
++        --to-destination "$target" 2>/dev/null || return 1
++      iptables -w 2 -t nat -A "$chain" -p tcp --dport 53 \
++        -m owner --uid-owner "$range" -j DNAT \
++        --to-destination "$target" 2>/dev/null || return 1
++    fi
++    count=$((count + 1))
++  done < "$ACCESS_RANGES"
++  [ "$count" -gt 0 ]
++}
++
+ install_dns_rules() {
+   if [ -z "$BB_DNS" ]; then
+     log "no DNS listen address; fake-IP is not available in TUN2SOCKS"
+@@ -131,13 +243,10 @@ install_dns_rules() {
+         iptables -w 2 -t nat -A "$DNS_CHAIN" -m owner --uid-owner 0 \
+           -j RETURN 2>/dev/null
+         iptables -w 2 -t nat -A "$DNS_CHAIN" -d 127.0.0.0/8 -j RETURN 2>/dev/null
+-        if iptables -w 2 -t nat -A "$DNS_CHAIN" -p udp --dport 53 \
+-            -j DNAT --to-destination "$dns_host:$dns_port" 2>/dev/null &&
+-          iptables -w 2 -t nat -A "$DNS_CHAIN" -p tcp --dport 53 \
+-            -j DNAT --to-destination "$dns_host:$dns_port" 2>/dev/null; then
++        if install_dns_ranges 4 "$DNS_CHAIN" "$dns_host:$dns_port"; then
+           log "DNS :53 redirected to $dns_host:$dns_port (fake-IP enabled)"
+         else
+-          log "cannot install DNS redirect rules; fake-IP is not available"
++          log "cannot install DNS redirect rules (access list empty or iptables rejected them)"
+         fi
+         ;;
+     esac
+@@ -168,13 +277,10 @@ install_dns_rules() {
+   ip6tables -w 2 -t nat -A "$DNS_CHAIN6" -m owner --uid-owner 0 \
+     -j RETURN 2>/dev/null
+   ip6tables -w 2 -t nat -A "$DNS_CHAIN6" -d ::1/128 -j RETURN 2>/dev/null
+-  if ip6tables -w 2 -t nat -A "$DNS_CHAIN6" -p udp --dport 53 \
+-      -j DNAT --to-destination "[$dns_host]:$dns_port" 2>/dev/null &&
+-    ip6tables -w 2 -t nat -A "$DNS_CHAIN6" -p tcp --dport 53 \
+-      -j DNAT --to-destination "[$dns_host]:$dns_port" 2>/dev/null; then
++  if install_dns_ranges 6 "$DNS_CHAIN6" "[$dns_host]:$dns_port"; then
+     log "IPv6 DNS :53 redirected to [$dns_host]:$dns_port (fake-IP enabled)"
+   else
+-    log "cannot install IPv6 DNS redirect rules; IPv6 fake-IP is not available"
++    log "cannot install IPv6 DNS redirect rules (access list empty or ip6tables rejected them)"
+   fi
+ }
+ 
+@@ -186,6 +292,8 @@ owns_run() {
+ 
+ _cleanup_rules() {
+   remove_dns_rules
++  delete_access_rules
++  [ -n "$BB_WORK" ] && rm -f "$BB_WORK/access-ranges.default"
+   [ -n "$BB_UID" ] || return 0
+   delete_rules "$PREF_TUN4" 4
+   delete_rules "$PREF_TUN4_HI" 4
+@@ -261,8 +369,6 @@ do_up() {
+   if [ "$BB_UID" -lt 2 ] || [ "$BB_UID" -gt 2147483646 ]; then
+     fail "invalid app uid: $BB_UID"
+   fi
+-  uid_lo=$((BB_UID - 1))
+-  uid_hi=$((BB_UID + 1))
+ 
+   # Private ranges and multicast must keep using the physical network.
+   for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 \
+@@ -277,35 +383,27 @@ do_up() {
+     fail "cannot install IPv4 default route on $BB_TUN"
+ 
+   # Only locally generated traffic belongs in the tunnel. Forwarded traffic
+-  # (USB/wifi tethering) must keep its normal path. Split the UID range so
+-  # the app UID and root skip the tunnel rule entirely.
++  # (USB/wifi tethering) must keep its normal path. The app writes the capture
++  # UID ranges selected in access control; the app UID and root are always
++  # excluded by the Kotlin range builder.
+   # `up` can be retried (slow link, app-side fallback); never stack duplicate
+   # preferences or the second add fails with EEXIST.
+   delete_rules "$PREF_TUN4" 4
+   delete_rules "$PREF_TUN4_HI" 4
+-  ip rule add pref "$PREF_TUN4" iif lo uidrange "1-$uid_lo" \
+-    lookup "$TABLE" 2>/dev/null ||
+-    fail "cannot install IPv4 policy rules (uidrange)"
+-  ip rule add pref "$PREF_TUN4_HI" iif lo uidrange "$uid_hi-4294967294" \
+-    lookup "$TABLE" 2>/dev/null ||
+-    fail "cannot install IPv4 policy rules (uidrange)"
+-
+   delete_rules "$PREF_TUN6" 6
+   delete_rules "$PREF_TUN6_HI" 6
++  ACCESS_RANGES="$BB_WORK/access-ranges"
++  delete_access_rules
++  install_access_rules 4 ||
++    fail "cannot install IPv4 policy rules (uidrange)"
+   if [ -n "$BB_V6" ]; then
+     ip -6 route replace default dev "$BB_TUN" table "$TABLE" 2>/dev/null &&
+-      ip -6 rule add pref "$PREF_TUN6" iif lo uidrange "1-$uid_lo" \
+-        lookup "$TABLE" 2>/dev/null &&
+-      ip -6 rule add pref "$PREF_TUN6_HI" iif lo uidrange "$uid_hi-4294967294" \
+-        lookup "$TABLE" 2>/dev/null ||
++      install_access_rules 6 ||
+       log "IPv6 routing not installed"
+   else
+     # Never leak IPv6 around the tunnel when IPv6 is disabled for capture.
+     ip -6 route replace unreachable default table "$TABLE" 2>/dev/null
+-    ip -6 rule add pref "$PREF_TUN6" iif lo uidrange "1-$uid_lo" \
+-      lookup "$TABLE" 2>/dev/null
+-    ip -6 rule add pref "$PREF_TUN6_HI" iif lo uidrange "$uid_hi-4294967294" \
+-      lookup "$TABLE" 2>/dev/null
++    install_access_rules 6 || log "IPv6 access rules not installed"
+   fi
+ 
+   install_dns_rules
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootAccess.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootAccess.kt
+new file mode 100644
+index 0000000..abaf65d
+--- /dev/null
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootAccess.kt
+@@ -0,0 +1,117 @@
++package com.appshub.bettbox.plugins
++
++import android.content.Context
++import android.content.pm.PackageManager
++import android.util.Log
++import com.appshub.bettbox.models.AccessControl
++import com.appshub.bettbox.models.AccessControlMode
++import java.io.File
++
++/**
++ * Root-mode access control.
++ *
++ * The stock VPN path maps the package lists with
++ * `addAllowedApplication`/`addDisallowedApplication`. Root capture bypasses
++ * VpnService, so the same selection has to be expressed as UID ranges and
++ * handed to the root helper:
++ *
++ *  - access-mode: `all`, `allow` or `deny`
++ *  - access-uids: one decimal UID per line (bpf2socks policy)
++ *  - access-ranges: one `start-end` line per captured UID range
++ *
++ * The helper writes access-prefs (the number of `ip rule` preferences it
++ * installed) so cleanup can remove exactly the rules of the previous run.
++ */
++internal object RootAccess {
++    private const val TAG = "RootAccess"
++    const val FILE_MODE = "access-mode"
++    const val FILE_UIDS = "access-uids"
++    const val FILE_RANGES = "access-ranges"
++
++    private const val MAX_UIDS = 8192
++    private const val MAX_RANGES = 1024
++
++    data class Spec(
++        val mode: RootAccessRanges.Mode,
++        val uids: List<Long>,
++        val ranges: List<LongRange>,
++    )
++
++    fun build(
++        context: Context,
++        accessControl: AccessControl,
++        appUid: Long,
++    ): Spec {
++        val mode = when {
++            !accessControl.enable -> RootAccessRanges.Mode.ALL
++            accessControl.mode == AccessControlMode.acceptSelected ->
++                RootAccessRanges.Mode.ALLOW
++            else -> RootAccessRanges.Mode.DENY
++        }
++        val packages = when (mode) {
++            RootAccessRanges.Mode.ALLOW -> accessControl.acceptList
++            RootAccessRanges.Mode.DENY -> accessControl.rejectList
++            RootAccessRanges.Mode.ALL -> emptyList()
++        }
++        val uids = resolveUids(context, packages)
++            .filter { it != appUid && it in RootAccessRanges.MIN_UID..RootAccessRanges.MAX_UID }
++            .distinct()
++            .sorted()
++        val ranges = RootAccessRanges.capture(mode, uids, appUid)
++        if (uids.size > MAX_UIDS || ranges.size > MAX_RANGES) {
++            Log.w(
++                TAG,
++                "access list too large: uids=${uids.size} ranges=${ranges.size}; " +
++                    "limited to $MAX_UIDS uids and $MAX_RANGES ranges",
++            )
++        }
++        return Spec(mode, uids.take(MAX_UIDS), ranges.take(MAX_RANGES))
++    }
++
++    fun write(workDir: File, spec: Spec) {
++        workDir.mkdirs()
++        // Write the list and ranges before the mode. If the process dies
++        // half-way, a missing mode keeps the historical "capture all except
++        // the app" default instead of an allow list whose ranges are absent.
++        File(workDir, FILE_UIDS).writeText(
++            spec.uids.joinToString("\n")
++        )
++        File(workDir, FILE_RANGES).writeText(
++            spec.ranges.joinToString("\n") { RootAccessRanges.format(it) }
++        )
++        File(workDir, FILE_MODE).writeText(spec.mode.name.lowercase())
++        Log.i(
++            TAG,
++            "root access control: mode=${spec.mode.name.lowercase()} " +
++                "uids=${spec.uids.size} ranges=${spec.ranges.size}",
++        )
++    }
++
++    private fun resolveUids(
++        context: Context,
++        packages: Collection<String>,
++    ): List<Long> {
++        if (packages.isEmpty()) return emptyList()
++        val pm = runCatching { context.packageManager }.getOrNull()
++            ?: return emptyList()
++        val out = LinkedHashSet<Long>()
++        var missing = 0
++        for (name in packages) {
++            if (name.isBlank()) continue
++            val uid = runCatching {
++                pm.getPackageUid(name, 0)
++            }.getOrElse { e ->
++                if (e !is PackageManager.NameNotFoundException) {
++                    Log.w(TAG, "cannot resolve $name: ${e.message}")
++                }
++                missing++
++                -1
++            }
++            if (uid > 0) out.add(uid.toLong())
++        }
++        if (missing > 0) {
++            Log.w(TAG, "$missing selected package(s) have no UID; check the access list")
++        }
++        return out.sorted()
++    }
++}
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootAccessRanges.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootAccessRanges.kt
+new file mode 100644
+index 0000000..1e02149
+--- /dev/null
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootAccessRanges.kt
+@@ -0,0 +1,100 @@
++package com.appshub.bettbox.plugins
++
++/**
++ * Pure UID range arithmetic for root-mode access control.
++ *
++ * The root capture backends work with kernel UID ranges: `ip rule uidrange`
++ * for TUN/TUN2SOCKS and `-m owner --uid-owner a-b` for REDIRECT/TPROXY. The
++ * app stores the selected package names; this object turns them into the
++ * contiguous ranges that should be captured.
++ *
++ * Kept free of Android imports so scripts/test-root-access.sh can compile it
++ * with kotlinc and exercise the real range logic on the host.
++ */
++internal object RootAccessRanges {
++    const val MIN_UID = 1L
++    const val MAX_UID = 4_294_967_294L
++
++    /** Matches bpf2socks' policy modes. */
++    enum class Mode(val policyMode: Int) {
++        DENY(0),
++        ALLOW(1),
++        ALL(2),
++    }
++
++    /**
++     * Returns the UID ranges that must be redirected into the proxy.
++     *
++     * [uids] is the selected list (allow mode) or the rejected list (deny
++     * mode). The app's own UID is always excluded: its core dials must stay
++     * on the physical network or they loop back into the tunnel.
++     */
++    fun capture(
++        mode: Mode,
++        uids: Iterable<Long>,
++        appUid: Long,
++    ): List<LongRange> {
++        val selected = uids
++            .asSequence()
++            .filter { it in MIN_UID..MAX_UID }
++            .toSet()
++        val excluded = when (mode) {
++            Mode.ALL -> setOf(appUid)
++            Mode.ALLOW -> selected + appUid
++            Mode.DENY -> selected + appUid
++        }
++        return when (mode) {
++            Mode.ALLOW -> merge(selected - appUid)
++            Mode.ALL, Mode.DENY -> complement(excluded)
++        }
++    }
++
++    /** Sorts, de-duplicates and merges adjacent UIDs into ranges. */
++    fun merge(uids: Iterable<Long>): List<LongRange> {
++        val sorted = uids
++            .asSequence()
++            .filter { it in MIN_UID..MAX_UID }
++            .distinct()
++            .sorted()
++            .toList()
++        if (sorted.isEmpty()) return emptyList()
++
++        val out = ArrayList<LongRange>()
++        var start = sorted[0]
++        var end = start
++        for (uid in sorted.drop(1)) {
++            if (uid == end + 1) {
++                end = uid
++            } else {
++                out.add(start..end)
++                start = uid
++                end = uid
++            }
++        }
++        out.add(start..end)
++        return out
++    }
++
++    /** Returns [MIN_UID]..[MAX_UID] minus [excluded]. */
++    fun complement(excluded: Iterable<Long>): List<LongRange> {
++        val sorted = excluded
++            .asSequence()
++            .filter { it in MIN_UID..MAX_UID }
++            .distinct()
++            .sorted()
++            .toList()
++        if (sorted.isEmpty()) return listOf(MIN_UID..MAX_UID)
++
++        val out = ArrayList<LongRange>()
++        var start = MIN_UID
++        for (uid in sorted) {
++            if (uid < start) continue
++            if (uid > start) out.add(start..(uid - 1))
++            start = uid + 1
++        }
++        if (start <= MAX_UID) out.add(start..MAX_UID)
++        return out
++    }
++
++    fun format(range: LongRange): String = "${range.first}-${range.last}"
++}
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index ee974d2..b74c1ef 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -211,6 +211,21 @@ object RootPlugin {
+     private suspend fun startLocked(options: VpnOptions): Boolean {
+         stopInternal(blocking = true)
+ 
++        // The access list is captured in the same app-private directory the
++        // helper reads. Write it after the old rules are gone: cleanup uses
++        // access-prefs from the previous run, which the new helper only
++        // overwrites once it starts installing its own rules.
++        val workDir = File(BettboxApplication.getAppContext().filesDir, "root")
++            .apply { mkdirs() }
++        RootAccess.write(
++            workDir,
++            RootAccess.build(
++                BettboxApplication.getAppContext(),
++                options.accessControl,
++                Process.myUid().toLong(),
++            ),
++        )
++
+         return when (options.rootModeType ?: "tun2socks") {
+             "tun" -> startTun(options)
+             "redir" -> startRedir(options)

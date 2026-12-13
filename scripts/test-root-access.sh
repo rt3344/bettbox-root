@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Host regression for ROOT-mode per-app access control.
+#
+# Two halves:
+#   1. RootAccessRanges.kt (pure Kotlin) is compiled with kotlinc and checked
+#      for allow/deny/all range arithmetic.
+#   2. helper/tests/access-rules-test.c includes helper/root-tun.c and drives
+#      the real rule builders against stub ip/iptables binaries.
+#
+# No device, root or network is needed. The Kotlin half runs against a
+# patched checkout (BETTBOX_SRC, work/Bettbox-*, or the CI build tree).
+set -euo pipefail
+
+REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+RANGES_REL=android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootAccessRanges.kt
+KOTLIN_TEST=$REPO_DIR/scripts/tests/RootAccessRangesTest.kt
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+fail() {
+  echo "FAIL [$1]: $2" >&2
+  [ -f "$TMP/log" ] && { echo "--- stub log ---" >&2; cat "$TMP/log" >&2; }
+  exit 1
+}
+
+has() {
+  grep -Fqx -- "$2" "$TMP/log" || fail "$1" "missing: $2"
+}
+
+has_fragment() {
+  grep -Fq -- "$2" "$TMP/log" || fail "$1" "missing fragment: $2"
+}
+
+has_not_fragment() {
+  if grep -Fq -- "$2" "$TMP/log"; then
+    fail "$1" "unexpected fragment: $2"
+  fi
+}
+
+json_has() {
+  grep -Fq -- "$2" "$BPF_JSON" || fail "$1" "missing in bpf config: $2"
+}
+
+# ---------------------------------------------------------------- Kotlin half
+if command -v kotlinc >/dev/null 2>&1; then
+  SRC=${BETTBOX_SRC:-}
+  if [ -z "$SRC" ]; then
+    for candidate in "$REPO_DIR"/work/Bettbox-* "$REPO_DIR"/work/*/Bettbox-*; do
+      if [ -f "$candidate/$RANGES_REL" ]; then
+        SRC=$candidate
+        break
+      fi
+    done
+  fi
+  if [ -z "$SRC" ] || [ ! -f "$SRC/$RANGES_REL" ]; then
+    echo "test-root-access: patched source tree not found (run scripts/build.sh or set BETTBOX_SRC)" >&2
+    exit 1
+  fi
+  kotlinc -include-runtime -d "$TMP/access-ranges-test.jar" \
+    "$SRC/$RANGES_REL" "$KOTLIN_TEST"
+  java -jar "$TMP/access-ranges-test.jar"
+else
+  echo "test-root-access: kotlinc not found; skipping Kotlin range regression" >&2
+fi
+
+# ------------------------------------------------------------------ C half
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/ip" <<'EOF'
+#!/bin/sh
+printf 'ip %s\n' "$*" >> "$T2S_LOG"
+exit 0
+EOF
+cat > "$TMP/bin/iptables" <<'EOF'
+#!/bin/sh
+printf '%s %s\n' "$(basename "$0")" "$*" >> "$T2S_LOG"
+# Report every -C probe as "not present" so the builder adds its rule.
+case " $* " in
+  *" -C "*) exit 1 ;;
+esac
+exit 0
+EOF
+chmod +x "$TMP/bin/ip" "$TMP/bin/iptables"
+ln -s iptables "$TMP/bin/ip6tables"
+
+command -v cc >/dev/null || {
+  echo "test-root-access: cc is required" >&2
+  exit 1
+}
+cc -O0 "-DIP_PATH=\"$TMP/bin/ip\"" \
+  -o "$TMP/access-test" "$REPO_DIR/helper/tests/access-rules-test.c" \
+  2> "$TMP/cc.log" || {
+  cat "$TMP/cc.log" >&2
+  echo "test-root-access: compile failed" >&2
+  exit 1
+}
+
+run_mode() {
+  : > "$TMP/log"
+  T2S_LOG="$TMP/log" PATH="$TMP/bin:$PATH" \
+    "$TMP/access-test" "$1" > "$TMP/bpf-path" 2>/dev/null
+  BPF_JSON=$(tail -n1 "$TMP/bpf-path")
+  [ -f "$BPF_JSON" ] || fail "$1" "bpf config not written"
+}
+
+# ------------------------------------------------------------ allow mode
+run_mode allow
+has allow "ip rule add pref 8900 iif lo uidrange 10101-10101 lookup 100"
+has allow "ip rule add pref 8901 iif lo uidrange 10103-10103 lookup 100"
+has allow "ip -6 rule add pref 8900 iif lo uidrange 10101-10101 lookup 100"
+has allow "ip -6 rule add pref 8901 iif lo uidrange 10103-10103 lookup 100"
+has allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+has allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10103-10103 -j REDIRECT --to-ports 7892"
+has allow "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 127.0.0.1:15353"
+has allow "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 443 -m owner --uid-owner 10103-10103 -j REJECT"
+has allow "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
+has allow "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10103-10103 -j MARK --set-mark 0x4b42"
+has allow "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
+has allow "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10103-10103 -j DNAT --to-destination [::1]:15353"
+has_not_fragment allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -j REDIRECT"
+has_not_fragment allow "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp -j MARK"
+has_not_fragment allow "-p udp --dport 53 -j DNAT --to-destination 127.0.0.1:15353"
+has allow "ip rule del pref 8900"
+has allow "ip rule del pref 8901"
+has allow "ip -6 rule del pref 8901"
+json_has allow '"mode": 1'
+json_has allow '"uids": [10101, 10103]'
+json_has allow '"bypassUids": [10123]'
+
+# ------------------------------------------------------------- deny mode
+run_mode deny
+has deny "ip rule add pref 8900 iif lo uidrange 1-10100 lookup 100"
+has deny "ip rule add pref 8903 iif lo uidrange 10124-4294967294 lookup 100"
+has deny "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10110-10122 -j REDIRECT --to-ports 7892"
+has deny "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10124-4294967294 -j MARK --set-mark 0x4b42"
+has_not_fragment deny '--uid-owner 10122-10124'
+has deny "ip rule del pref 8903"
+json_has deny '"mode": 0'
+json_has deny '"uids": [10101, 10109]'
+json_has deny '"bypassUids": [10123]'
+
+# ------------------------------------------- allow mode, empty selection
+run_mode empty
+if grep -Fq -- "uidrange" "$TMP/log"; then
+  fail empty "empty whitelist installed a capture rule"
+fi
+has_not_fragment empty "-j REDIRECT --to-ports 7892"
+has_not_fragment empty "-j DNAT --to-destination"
+has_not_fragment empty "-j MARK --set-mark"
+has_not_fragment empty "rule del pref 890"
+json_has empty '"mode": 1'
+json_has empty '"uids": []'
+json_has empty '"bypassUids": [10123]'
+
+echo "test-root-access: all checks passed"
