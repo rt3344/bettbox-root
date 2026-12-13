@@ -63,6 +63,12 @@ if [ ! -d "$SRC/.git" ]; then
 fi
 
 cd "$SRC"
+# The root helper is compiled with $ANDROID_NDK below, while Gradle compiles
+# every other native library with its own ndkVersion. A mismatched helper is
+# what shipped as root.32 (NDK 27, 4 KB LOAD alignment) and broke TUN(ROOT) on
+# 16 KB-page devices, so refuse to build with a different toolchain.
+"$REPO_DIR/scripts/check-ndk-match.sh" android
+
 # The marker records the hash of the patch stack that is applied. A reused
 # WORK tree can be on an older root revision; applying only "when the marker
 # is missing" silently builds the old code under a new ROOT_REV. Compare the

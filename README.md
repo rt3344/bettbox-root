@@ -133,6 +133,7 @@ scripts/test-root-dns6.sh    TPROXY/hybrid IPv6 DNS DNAT 规则主机回归（�
 scripts/test-root-access.sh  ROOT 按应用分流的 UID 区间与规则生成主机回归（构建后运行，需 kotlinc）
 scripts/test-root-capture-policy.sh  ROOT 后端回退与访问控制热重载决策主机回归（构建后运行，需 kotlinc）
 scripts/test-root-uid.sh     RootUidResolver /proc/net 解析与匹配主机回归（构建后运行，需 kotlinc）
+scripts/test-ndk-match.sh    ANDROID_NDK 与 Gradle ndkVersion 一致性校验的主机回归（无需设备）
 .github/workflows/       每日检查上游 release，自动构建并发布
 upstream-base            补丁栈对应的上游提交
 ```
@@ -145,6 +146,11 @@ Go（`setup.dart` 构建核心用）。
 ```bash
 export JAVA_HOME=/path/to/jdk21
 export ANDROID_NDK=/path/to/android-sdk/ndk/28.2.13676358
+
+# build.sh 要求 ANDROID_NDK 与 app/build.gradle.kts 的 ndkVersion 一致：
+# root helper 由 ANDROID_NDK 编译，其余原生库由 Gradle 的 NDK 编译；
+# NDK 27 默认按 4 KB 页链接，16 KB 页设备会拒绝执行 helper（root.32 回归）。
+# 确需混用时设 ALLOW_NDK_MISMATCH=1，构建末尾的 16 KB 对齐门禁仍会执行。
 
 # 构建指定上游版本
 TAG=v1.20.4 scripts/build.sh
