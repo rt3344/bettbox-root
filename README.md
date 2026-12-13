@@ -210,7 +210,8 @@ ABI、v2 签名、`zipalign -P 16 4`、每个 arm64 库的 16 KB ELF 对齐、
 root helper 是否存在，`--slim` 额外检查 Telegram 的 50 MiB 上限。
 `build.sh` 在复制 full 产物前自动运行同一份清单（不含体积上限），
 `slim-apk.sh` 在重签后对 slim 产物自动运行 `--slim` 清单；两处
-校验失败都会中止构建，产物不会落盘。
+校验失败都会中止构建，产物不会落盘。两个脚本都会在 APK 旁写入
+同名的 `.sha256` sidecar（内容为相对文件名），重跑时覆盖旧值。
 
 ## 主机测试
 

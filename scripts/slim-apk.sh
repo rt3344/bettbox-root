@@ -88,6 +88,13 @@ size=$(stat -c %s "$work/signed.apk")
 mkdir -p "$(dirname "$OUT")"
 cp "$work/signed.apk" "$OUT"
 
+# Write the checksum next to the APK in the same shape as build.sh does for
+# the full build (relative file name), so a re-run cannot leave a stale
+# sidecar from the previous output.
+out_dir=$(cd "$(dirname "$OUT")" && pwd)
+out_name=$(basename "$OUT")
+(cd "$out_dir" && sha256sum "$out_name" > "$out_name.sha256")
+
 echo "wrote $OUT ($size bytes)"
 "$APKSIGNER" verify --print-certs "$OUT" 2>/dev/null | sed -n 's/.*certificate SHA-256 digest: /cert sha256: /p'
-sha256sum "$OUT"
+cat "$OUT.sha256"
