@@ -10,7 +10,7 @@
 - 从 root.28 起每次交付：提交源码后打 annotated tag `root.N`，tag message
   记录 versionCode 与全量/slim 产物的 sha256。
 - `work/` 与 `dist/` 是可重建的构建缓存与产物，不进入 git。
-- root.1–root.44 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
+- root.1–root.45 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
   对应小节；导入前的真实代码提交历史见 `history/`。
 
 ## 补丁栈索引
@@ -66,6 +66,7 @@
 | 0047 | `0047-root-capture-watchdog.patch` | root: recover from a dead capture helper |
 | 0048 | `0048-root-smart-stop-no-wake.patch` | root: keep smart auto-stop suspended on mode changes |
 | 0049 | `0049-root-smart-stop-clock.patch` | root: clear the Dart clock when smart auto-stop suspends |
+| 0050 | `0050-root-profile-node-count.patch` | root: show parsed node count on profile cards |
 
 `vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
 由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，
@@ -149,6 +150,17 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.46（2026-12-13），tag `root.46`：
+
+- 新增 0050：配置页每条订阅卡片显示该配置解析出的节点数。bundle 使用
+  合并报告里的计数；普通配置通过 core 的 snippet 解析统计内联节点，
+  按配置缓存并在更新后刷新（上游 #746）。
+- full `Bettbox-1.20.4-root.46-arm64-v8a.apk`，50719746 B，sha256
+  `b51650decccc1d8c899e139343c0efddda7589e132b46a466309bcb527fd9c6d`
+- slim `Bettbox-1.20.4-root.46-arm64-v8a-slim.apk`，50771713 B，sha256
+  `331c9aeb95ee2b1f708498cfc85edd4e0dab19f0ca654c13e76f21d43cad472e`
+- versionCode `2026120947`，cert SHA-256 `857b5056…1278b9`
 
 root.45（2026-12-13），tag `root.45`：
 

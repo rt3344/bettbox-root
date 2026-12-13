@@ -2246,6 +2246,52 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.46 — 配置卡片显示节点数（2026-12-13）
+
+上游 issue #746：配置页的单条订阅卡片只显示流量与更新时间，无法一眼
+比较各订阅的节点规模，需要点进代理页才能看到；合并配置卡片已经显示
+合并后的节点数。
+
+实现（`0050`）：
+
+- `profileNodeCountProvider` 按配置 ID 懒加载节点数：bundle 直接返回
+  `bundle.report.proxies`，普通配置调用 core 的 `getProfileSnippet`，
+  与 override 编辑页共用同一条 snippet 解析路径，统计内联 `proxies`
+  数量，不引入新的原生接口；core 尚未初始化时先返回 null，初始化完成
+  后自动重新统计。
+- provider 以 `lastUpdateDate` 与 bundle 报告为缓存键：卡片滚动、切换
+  页面或重复构建不会反复解析同一订阅；配置更新后自动重新统计。解析
+  失败（文件缺失、core 未就绪等）返回 null，卡片保持原样，不显示 0。
+- `ProfileItem` 底部文案追加本地化的「N 个节点」，bundle 卡片保持原有
+  「合并 X 个配置 · Y 个节点」不变；同时清理空片段，缺更新时间时不再
+  留下多余的分隔符。
+
+验证（2026-12-13）：
+
+- 补丁栈 0001–0050 在干净树 `git am` 通过；`build_runner` 重新生成
+  4 个 `lib/models/generated/*` 与 `lib/providers/generated/config.g.dart`
+  后，`flutter analyze` 无错误。
+- 新增 `test/views/profiles/profile_item_node_count_test.dart`（3 项）：
+  节点数展示、无更新时间时的分隔符、未知节点数不显示占位。
+- 十三个主机回归全部通过：`test-root-access`、`test-root-dns6`、
+  `test-root-capture-policy`（54 项）、`test-rule-batching`、
+  `test-stale-listener`、`test-root-uid`、`test-tether-clients`、
+  `test-tun2socks-batch`、`test-tun2socks-dns`、`test-hev-tunnel`、
+  `test-hev-tproxy`、`test-hev-tproxy-shape`、`test-ndk-match`
+  （21 项，NDK 28.2.13676358）。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok，versionName
+  `1.20.4-root.46`，versionCode `2026120947`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign
+  `-P 16 4` 通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.46-arm64-v8a.apk`，50719746 字节，
+  sha256 `b51650decccc1d8c899e139343c0efddda7589e132b46a466309bcb527fd9c6d`。
+- slim（安装用）: `Bettbox-1.20.4-root.46-arm64-v8a-slim.apk`，
+  50771713 字节，sha256
+  `331c9aeb95ee2b1f708498cfc85edd4e0dab19f0ca654c13e76f21d43cad472e`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- bot5 于 2026-12-13 20:35 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
+
 ## root.45 — 智能关停不再被模式切换唤醒，并清除运行时钟（2026-12-13）
 
 上游 issue #738：开启智能启停后，进入匹配网络会挂起内核；此时切换

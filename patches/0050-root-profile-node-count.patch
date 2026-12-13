@@ -1,0 +1,235 @@
+From 53f85ed10de018c61734c36e3846b9dc164d4e1e Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 20:16:59 +0000
+Subject: [PATCH 50/50] root: show parsed node count on profile cards
+
+Upstream issue #746 asks for each subscription card to show how many
+proxies it parses to, like FlClash, so profiles can be compared without
+opening the proxy page.
+
+Bundle cards already print the merged proxy count from their report.
+Other cards ask the core for the same config snippet the override editor
+uses and display the number of inline proxies; the result is cached per
+profile and refreshed when the profile is updated. Cards whose count is
+unknown keep the previous bottom line.
+
+Also drop empty bottom-line fragments so a missing update time does not
+leave a dangling separator next to the new count.
+---
+ lib/providers/config.dart                     | 36 ++++++++++
+ lib/views/profiles/profiles.dart              | 26 ++++++--
+ .../profile_item_node_count_test.dart         | 65 +++++++++++++++++++
+ 3 files changed, 122 insertions(+), 5 deletions(-)
+ create mode 100644 test/views/profiles/profile_item_node_count_test.dart
+
+diff --git a/lib/providers/config.dart b/lib/providers/config.dart
+index c93e7104..a64f4e1d 100644
+--- a/lib/providers/config.dart
++++ b/lib/providers/config.dart
+@@ -3,8 +3,11 @@ import 'dart:async';
+ import 'package:bett_box/common/common.dart';
+ import 'package:bett_box/models/models.dart';
+ import 'package:bett_box/state.dart';
++import 'package:riverpod/riverpod.dart';
+ import 'package:riverpod_annotation/riverpod_annotation.dart';
+ 
++import 'app.dart';
++
+ part 'generated/config.g.dart';
+ 
+ @riverpod
+@@ -151,6 +154,39 @@ class Profiles extends _$Profiles with AutoDisposeNotifierMixin {
+   }
+ }
+ 
++/// Number of proxies a profile parses to, shown on its card.
++///
++/// Bundles already carry the merged proxy count in their report, so they do
++/// not need the core. Other profiles are parsed through the same snippet path
++/// the override editor uses; the result is cached until the profile's
++/// last-update timestamp or bundle report changes, so scrolling or switching
++/// pages never re-parses the same subscription.
++@Riverpod(keepAlive: true)
++Future<int?> profileNodeCount(Ref ref, String profileId) async {
++  final isInit = ref.watch(initProvider);
++  if (!isInit) return null;
++  final token = ref.watch(
++    profilesProvider.select((profiles) {
++      final profile = profiles.getProfile(profileId);
++      if (profile == null) return null;
++      return (
++        lastUpdate: profile.lastUpdateDate?.microsecondsSinceEpoch,
++        bundleProxies: profile.bundle?.report.proxies,
++        isBundle: profile.bundle != null,
++      );
++    }),
++  );
++  if (token == null) return null;
++  if (token.isBundle) return token.bundleProxies;
++  try {
++    final snippet = await globalState.getProfileSnippet(profileId);
++    final proxies = snippet['proxies'];
++    return proxies is List ? proxies.length : null;
++  } catch (_) {
++    return null;
++  }
++}
++
+ @riverpod
+ class CurrentProfileId extends _$CurrentProfileId
+     with AutoDisposeNotifierMixin {
+diff --git a/lib/views/profiles/profiles.dart b/lib/views/profiles/profiles.dart
+index 2163b5e7..b3d1024c 100644
+--- a/lib/views/profiles/profiles.dart
++++ b/lib/views/profiles/profiles.dart
+@@ -143,9 +143,11 @@ class _ProfilesViewState extends ConsumerState<ProfilesView>
+     bool nested = false,
+     bool? expanded,
+   }) {
++    final nodeCount = ref.watch(profileNodeCountProvider(profile.id)).value;
+     return ProfileItem(
+       key: Key(profile.id),
+       profile: profile,
++      nodeCount: nodeCount,
+       nested: nested,
+       expanded: expanded,
+       onToggleExpanded: expanded == null
+@@ -600,6 +602,7 @@ class _ProfileFold extends StatelessWidget {
+ 
+ class ProfileItem extends StatelessWidget {
+   final Profile profile;
++  final int? nodeCount;
+   final String? groupValue;
+   final String? mergedInto;
+   final bool nested;
+@@ -612,6 +615,7 @@ class ProfileItem extends StatelessWidget {
+     required this.profile,
+     required this.groupValue,
+     required this.onChanged,
++    this.nodeCount,
+     this.mergedInto,
+     this.nested = false,
+     this.expanded,
+@@ -764,6 +768,7 @@ class ProfileItem extends StatelessWidget {
+       return Text(
+         [
+           text,
++          if (nodeCount != null) appLocalizations.bundleProxies(nodeCount!),
+           if (!nested)
+             if (mergedInto != null) appLocalizations.merged,
+         ].join(' · '),
+@@ -1148,9 +1153,11 @@ class ProfileItem extends StatelessWidget {
+   ) {
+     final shown = usages.topByUsage(3);
+     final more = usages.length - shown.length;
++    final usageText = ProfileUsage.of(profile)?.usageText;
++    final updated = profile.lastUpdateDate?.lastUpdateTimeDesc;
+     final bottomText = [
+-      ?ProfileUsage.of(profile)?.usageText,
+-      profile.lastUpdateDate?.lastUpdateTimeDesc ?? '',
++      if (usageText != null && usageText.isNotEmpty) usageText,
++      if (updated != null && updated.isNotEmpty) updated,
+       if (more > 0) '+$more',
+     ].join(' · ');
+     return Column(
+@@ -1204,14 +1211,23 @@ class ProfileItem extends StatelessWidget {
+ 
+     String bottomText;
+     if (hasUsageBar) {
+-      bottomText = '${_getTrafficText(subscriptionInfo)} · $updateTimeText';
++      bottomText = [
++        _getTrafficText(subscriptionInfo),
++        if (updateTimeText.isNotEmpty) updateTimeText,
++      ].join(' · ');
+     } else if (profile.type == ProfileType.url) {
+       final trafficText = subscriptionInfo != null
+           ? _getTrafficText(subscriptionInfo)
+           : 'Unlimited';
+-      bottomText = '$trafficText · $updateTimeText';
++      bottomText = [
++        trafficText,
++        if (updateTimeText.isNotEmpty) updateTimeText,
++      ].join(' · ');
+     } else {
+-      bottomText = '${appLocalizations.lastEdit} · $updateTimeText';
++      bottomText = [
++        appLocalizations.lastEdit,
++        if (updateTimeText.isNotEmpty) updateTimeText,
++      ].join(' · ');
+     }
+ 
+     return Column(
+diff --git a/test/views/profiles/profile_item_node_count_test.dart b/test/views/profiles/profile_item_node_count_test.dart
+new file mode 100644
+index 00000000..36c4473f
+--- /dev/null
++++ b/test/views/profiles/profile_item_node_count_test.dart
+@@ -0,0 +1,65 @@
++import 'package:bett_box/common/common.dart';
++import 'package:bett_box/models/models.dart';
++import 'package:bett_box/l10n/l10n.dart';
++import 'package:bett_box/views/profiles/profiles.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++void main() {
++  Future<void> pumpProfileItem(
++    WidgetTester tester, {
++    required Profile profile,
++    required int? nodeCount,
++  }) async {
++    await tester.pumpWidget(
++      MaterialApp(
++        localizationsDelegates: const [AppLocalizations.delegate],
++        home: Scaffold(
++          body: ProfileItem(
++            profile: profile,
++            nodeCount: nodeCount,
++            groupValue: null,
++            onChanged: (_) {},
++          ),
++        ),
++      ),
++    );
++    await tester.pumpAndSettle();
++  }
++
++  testWidgets('配置卡片显示解析出的节点数', (tester) async {
++    final profile = Profile.normal(
++      label: 'demo',
++      url: 'https://example.com',
++    ).copyWith(
++      lastUpdateDate: DateTime(2026, 12, 13),
++      subscriptionInfo: const SubscriptionInfo(total: 100, download: 10),
++    );
++    await pumpProfileItem(tester, profile: profile, nodeCount: 396);
++    expect(
++      find.textContaining(appLocalizations.bundleProxies(396)),
++      findsOneWidget,
++    );
++  });
++
++  testWidgets('没有更新时间时不会留下空分隔符', (tester) async {
++    final profile = Profile.normal(
++      label: 'demo',
++      url: 'https://example.com',
++    );
++    await pumpProfileItem(tester, profile: profile, nodeCount: 396);
++    expect(
++      find.text('Unlimited · ${appLocalizations.bundleProxies(396)}'),
++      findsOneWidget,
++    );
++  });
++
++  testWidgets('节点数未知时不显示占位文本', (tester) async {
++    final profile = Profile.normal(
++      label: 'demo',
++      url: 'https://example.com',
++    );
++    await pumpProfileItem(tester, profile: profile, nodeCount: null);
++    expect(find.text('Unlimited'), findsOneWidget);
++  });
++}
+-- 
+2.56.1
+
