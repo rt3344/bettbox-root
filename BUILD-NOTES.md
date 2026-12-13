@@ -2171,6 +2171,77 @@ App UID，原有规则完全覆盖不到。
   versionCode `2026120939`。
 - bot5 outbox 于 2026-12-13 11:42:09 UTC 接受两文件。
 
-待办：设备日志显示后端切换仍需 15–23 秒，因为每个 UID 段各起一个
-`iptables`/`ip` 进程；root.39 将改为 `iptables-restore` + `ip -batch`
-批量写入。
+## root.39 — 后端切换提速（2026-12-13）
+
+设备日志（root.36，2026-12-13 19:01–19:04）显示每次切换后端耗时
+15–23 秒。热点客户端扫描与陈旧监听器修复（root.38）不改变这段耗时：
+真正的原因是规则安装/清理对每个 UID 段各起一个进程。
+
+- REDIRECT：每个 UID 段 4 条 `iptables`（DNS UDP/TCP、TCP 重定向、
+  QUIC REJECT），IPv6 防护再加 3 条；设备日志里
+  `redir rules installed` 与上一条 `quic rules installed` 相差约 7 秒。
+- TUN：每个 UID 段一条 `ip rule add`，v4+v6 共约 200 个进程，
+  `activate()` 因此多等约 7 秒。
+- TPROXY/hybrid：每个 UID 段 v4/v6 各 2 条 `MARK` 规则。
+- 清理：`cleanup_access_prefs` 对每个 UID 段分别执行 v4/v6 的
+  `ip rule del`，停止旧后端时又花约 10 秒。
+
+实现（`helper/root-tun.c` 与
+`patches/0039-root-tun2socks-rule-batching.patch`）：
+
+- 新增 `iptables-restore --noflush` 批量写入：每个表一次进程，
+  `COMMIT` 前整表事务提交；链的创建、清空、挂接和内核校验仍用原来的
+  单条命令。
+- 新增 `ip -batch` 批量写入 capture 规则；清理用 `ip -force -batch`
+  忽略已不存在的 pref。
+- 平台缺少 restore 工具或拒绝参数时，自动按行拆分回退到旧的单条
+  执行，功能不受影响，只是恢复旧速度。
+- 24 个 UID 段的回归：TUN 只发 1 个 `ip` 进程；REDIRECT 的逐段规则
+  只占 2 个 v4 restore + 1 个 v6 restore，直接 `iptables` 调用保持在
+  固定开销（创建/挂接/校验）。
+- 新增 `helper/tests/rule-batch-test.c` 与
+  `scripts/test-rule-batching.sh`，用 PATH 中的桩程序验证批量文件内容、
+  调用次数和强制清理；`test-stale-listener`、`test-tether-clients`、
+  `test-root-access` 继续通过。
+
+TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
+`patches/0039-root-tun2socks-rule-batching.patch`：
+
+- `install_access_rules` / `delete_access_rules` 把全部 UID 段写入一个
+  文件，v4/v6 各一次 `ip -batch`；清理加 `-force` 忽略已不存在的 pref。
+- `install_dns_ranges` 生成 `*nat ... COMMIT` 文件，v4/v6 各一次
+  `iptables-restore -w 2 --noflush`，不再为每段起两个 `iptables`。
+- restore 工具缺失或拒绝参数时逐行回退到原命令；`ip -batch` 失败时也
+  逐行重放，功能不受影响。
+- 主机回归新增 `scripts/test-tun2socks-batch.sh`（24 段：1 次 `ip`、
+  1 次 restore、强制清理与两条回退路径）；`test-tun2socks-dns.sh` 的桩
+  补上 restore 工具并断言批量路径，同时修正为优先选用 `work/Bettbox-*`，
+  避免误测 `work/redir` 下的旧副本。
+
+验证：
+
+- 九个主机回归全部通过：`test-rule-batching`、`test-tun2socks-batch`、
+  `test-tun2socks-dns`、`test-root-access`、`test-stale-listener`、
+  `test-tether-clients`、`test-root-capture-policy`、`test-root-uid`、
+  `test-root-dns6`。
+- 补丁栈 39/39 重放通过（逐补丁 `git apply --check` + 实际应用）。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok、v2 签名、16 KB ELF
+  对齐、仅 `arm64-v8a`；APK 内 `assets/root/tun2socks.sh` 已含批量路径，
+  helper sha256 `270594abdbdd94abfdc6215735ca794b05774f6cc17d1f3219479f30422728c8`。
+- slim 通过同一 `verify-apk --slim` 门槛（v2+v3 签名、16 KB 对齐、
+  ≤50 MiB）。
+
+交付 APK（2026-12-13，full + slim 已发送）：
+
+- full: `Bettbox-1.20.4-root.39-arm64-v8a.apk`, 50,785,094 字节,
+  sha256 `0753dc50a9db4e4e77f4ade216aefe366136c8996333aa44d8d7b1656267148b`；
+  v2 签名, cert SHA-256 `857b5056…1278b9`。
+- slim（安装用）: `Bettbox-1.20.4-root.39-arm64-v8a-slim.apk`,
+  50,837,249 字节, sha256 `23d6eb0006b59436de874e5dd4c2854dd685400c21ad576ecf0b0cada1865d54`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，native-code 仅 `arm64-v8a`。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.39`,
+  versionCode `2026120940`。
+- bot5 单文件发送：slim 于 2026-12-13 12:41:07 UTC 发送成功，full 于
+  12:41:51 UTC 发送成功。两个 ~50 MiB APK 不能合并成相册
+  （`sendMediaGroup` 总大小超限会返回 413），必须逐个
+  `sendDocument`。

@@ -10,7 +10,7 @@
 - 从 root.28 起每次交付：提交源码后打 annotated tag `root.N`，tag message
   记录 versionCode 与全量/slim 产物的 sha256。
 - `work/` 与 `dist/` 是可重建的构建缓存与产物，不进入 git。
-- root.1–root.38 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
+- root.1–root.39 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
   对应小节；导入前的真实代码提交历史见 `history/`。
 
 ## 补丁栈索引
@@ -55,6 +55,7 @@
 | 0036 | `0036-root-tether-mac-filter.patch` | root: add optional MAC filter for tether capture |
 | 0037 | `0037-root-tether-client-scan.patch` | root: add tether client scan for MAC filter |
 | 0038 | `0038-root-stale-tproxy-recovery.patch` | root: reap stale TPROXY listeners before binding |
+| 0039 | `0039-root-tun2socks-rule-batching.patch` | root: batch TUN2SOCKS rule installation |
 
 root.33 不含新补丁，只修复 helper 的 16KB 页对齐并在构建时校验全部
 arm64 原生库。
@@ -95,7 +96,35 @@ helper 启动前还会扫描 `/proc` 按可执行文件路径回收无 pid 文�
 安装 helper 改为先写临时文件再 rename，避免覆盖运行中二进制时的
 ETXTBSY。状态文件失败时日志会附带 helper 尾部，便于下次定位。
 
+root.39 不新增后端，只把规则安装批量化：helper 用
+`iptables-restore --noflush` 与 `ip -batch` 一次写入每个 UID 段；
+TUN2SOCKS 的 shell 脚本（新增 0039）用同样的 `ip -batch` /
+`iptables-restore` 处理策略路由与 DNS DNAT，清理用 `ip -force -batch`。
+每个表/地址族从数百个进程降到 1 个；平台缺少 restore 工具或拒绝参数时
+按行回退到旧路径。设备日志中后端切换的 15–23 秒主要来自这里。
+
 ## 最近交付
+
+root.39（2026-12-13），tag `root.39`：
+
+- 新增 0039：TUN2SOCKS 的策略路由与 DNS DNAT 改为 `ip -batch` /
+  `iptables-restore` 批量写入；helper 同步批量化，后端切换不再随访问
+  控制列表长度线性变慢，保留逐行回退。
+- full `Bettbox-1.20.4-root.39-arm64-v8a.apk`，50,785,094 B，sha256
+  `0753dc50a9db4e4e77f4ade216aefe366136c8996333aa44d8d7b1656267148b`
+- slim `Bettbox-1.20.4-root.39-arm64-v8a-slim.apk`，50,837,249 B，sha256
+  `23d6eb0006b59436de874e5dd4c2854dd685400c21ad576ecf0b0cada1865d54`
+- versionCode `2026120940`，cert SHA-256 `857b5056…1278b9`
+
+root.38（2026-12-13），tag `root.38`：
+
+- 新增 0037：MAC 过滤支持扫描热点/USB/蓝牙客户端并点选；0038 修复
+  TPROXY/hybrid/tether 的陈旧监听器回收。
+- full `Bettbox-1.20.4-root.38-arm64-v8a.apk`，50,780,646 B，sha256
+  `86cd36b9db286832f032c5173f62e525d4ad340bd2e9d79d26f8b4b861db0870`
+- slim `Bettbox-1.20.4-root.38-arm64-v8a-slim.apk`，50,833,153 B，sha256
+  `87b73796e81ac795f4105ebc0b98458ccf0b300290bd8e77c74db479c7729c91`
+- versionCode `2026120939`，cert SHA-256 `857b5056…1278b9`
 
 root.37（2026-12-13），tag `root.37`：
 

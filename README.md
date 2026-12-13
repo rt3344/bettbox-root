@@ -151,6 +151,9 @@ App 自身 UID 和 root 始终绕过捕获，避免核心自己的 dial 回环�
   Quick Settings tile 使用同一名称。
 - **重启提示**：仅后端类型变化触发的热切换不再提示「重启 VPN」；
   ROOT 模式开关本身仍提示重启。
+- **后端切换速度**：root.39 起规则安装与清理改为批量写入，每个 UID 段
+  不再各起一个 `ip`/`iptables` 进程；设备日志中 15–23 秒的切换不再随
+  访问控制列表长度线性增长。
 
 其余补丁只影响 ROOT 捕获、按应用归属、DNS/QUIC 处理和诊断日志，不改变
 未开启 ROOT 时的行为。
@@ -200,12 +203,14 @@ scripts/build-hev-tunnel.sh  从固定提交重建 hev-socks5-tunnel 二进制�
 scripts/test-hev-tproxy.sh    准备打过补丁的 hev TPROXY 树并运行 UID/令牌主机测试
 scripts/test-hev-tunnel.sh    准备打过补丁的 hev TUN2SOCKS 树并运行 UID/令牌主机测试
 scripts/test-tun2socks-dns.sh TUN2SOCKS IPv4/IPv6 DNS NAT 规则主机回归（无需 root）
+scripts/test-tun2socks-batch.sh TUN2SOCKS `ip -batch` / restore 批量规则与回退主机回归（构建后运行）
 scripts/test-root-dns6.sh    TPROXY/hybrid IPv6 DNS DNAT 规则主机回归（无需 root）
 scripts/test-root-access.sh  ROOT 按应用分流的 UID 区间与规则生成主机回归（构建后运行，需 kotlinc）
 scripts/test-root-capture-policy.sh  ROOT 后端回退与访问控制热重载决策主机回归（构建后运行，需 kotlinc）
 scripts/test-root-uid.sh     RootUidResolver /proc/net 解析与匹配主机回归（构建后运行，需 kotlinc）
 scripts/test-tether-clients.sh  热点客户端 `ip neigh` 解析主机回归（构建后运行，需 kotlinc）
 scripts/test-stale-listener.sh  陈旧 TPROXY 监听器回收（pid 文件 + /proc 扫描）主机回归
+scripts/test-rule-batching.sh  `iptables-restore` / `ip -batch` 批量规则写入主机回归
 scripts/test-ndk-match.sh    ANDROID_NDK 与 Gradle ndkVersion 一致性校验的主机回归（无需设备）
 .github/workflows/       每日检查上游 release，自动构建并发布
 upstream-base            补丁栈对应的上游提交

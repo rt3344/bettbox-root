@@ -52,9 +52,15 @@
 #define PATH_MAX 4096
 #endif
 
-/* Tests point this at a stub; the device always uses the platform binary. */
+/* Tests point these at stubs; the device always uses the platform binaries. */
 #ifndef IP_PATH
 #define IP_PATH "/system/bin/ip"
+#endif
+#ifndef IPTABLES_RESTORE_PATH
+#define IPTABLES_RESTORE_PATH "/system/bin/iptables-restore"
+#endif
+#ifndef IP6TABLES_RESTORE_PATH
+#define IP6TABLES_RESTORE_PATH "/system/bin/ip6tables-restore"
 #endif
 
 #define TABLE "100"
@@ -476,6 +482,217 @@ static int run_iptables(int family, const char *const *args) {
     return runv(argv[0], argv);
 }
 
+/*
+ * Per-UID rules are the bulk of every backend: a typical access list has
+ * ~100 ranges, and installing one iptables/ip process per rule took 15-25
+ * seconds. Batch them into `iptables-restore` / `ip -batch` so a backend
+ * switch is one process per table instead of hundreds.
+ *
+ * `iptables-restore --noflush` is transactional per COMMIT; the explicit
+ * chain create/flush/hook calls stay in `run_iptables`. If a platform lacks
+ * the restore helper or rejects an option, the same file is replayed one
+ * rule at a time, which is the old (slow but compatible) behaviour.
+ */
+struct batch_file {
+    FILE *file;
+    char path[PATH_MAX];
+};
+
+static bool batch_open(struct batch_file *batch, const char *tag) {
+    memset(batch, 0, sizeof(*batch));
+    snprintf(batch->path, sizeof(batch->path), "%s/%s.%d", g_work, tag,
+             (int) getpid());
+    batch->file = fopen(batch->path, "w");
+    if (batch->file == NULL) {
+        batch->path[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
+static void batch_add(struct batch_file *batch, const char *const *args) {
+    if (batch->file == NULL) {
+        return;
+    }
+    for (size_t i = 0; args[i] != NULL; i++) {
+        fprintf(batch->file, "%s%s", i == 0 ? "" : " ", args[i]);
+    }
+    fputc('\n', batch->file);
+}
+
+static bool batch_flush(struct batch_file *batch) {
+    if (batch->file == NULL) {
+        return false;
+    }
+    bool ok = fflush(batch->file) == 0;
+    fclose(batch->file);
+    batch->file = NULL;
+    return ok;
+}
+
+static void batch_discard(struct batch_file *batch) {
+    if (batch->file != NULL) {
+        fclose(batch->file);
+        batch->file = NULL;
+    }
+    if (batch->path[0] != '\0') {
+        unlink(batch->path);
+        batch->path[0] = '\0';
+    }
+}
+
+static size_t split_line(char *line, const char *argv[], size_t max_args) {
+    size_t count = 0;
+    char *save = NULL;
+    for (char *token = strtok_r(line, " \t", &save);
+         token != NULL && count + 1 < max_args;
+         token = strtok_r(NULL, " \t", &save)) {
+        argv[count++] = token;
+    }
+    argv[count] = NULL;
+    return count;
+}
+
+static void trim_line(char *line) {
+    size_t length = strlen(line);
+    while (length > 0 &&
+           (line[length - 1] == '\n' || line[length - 1] == '\r' ||
+            line[length - 1] == ' ' || line[length - 1] == '\t')) {
+        line[--length] = '\0';
+    }
+}
+
+/* Replays a batch file without the platform helper. */
+static int run_ip_file(int family, const char *path, bool force) {
+    FILE *file = fopen(path, "r");
+    if (file == NULL) {
+        return -1;
+    }
+    char line[512];
+    int code = 0;
+    while (fgets(line, sizeof(line), file) != NULL) {
+        trim_line(line);
+        if (line[0] == '\0') {
+            continue;
+        }
+        const char *argv[32];
+        if (split_line(line, argv, 32) == 0) {
+            continue;
+        }
+        if (run_ip(family, argv) != 0 && !force) {
+            code = -1;
+        }
+    }
+    fclose(file);
+    return code;
+}
+
+static int run_iptables_file(int family, const char *path,
+                             const char *table) {
+    FILE *file = fopen(path, "r");
+    if (file == NULL) {
+        return -1;
+    }
+    char line[512];
+    int code = 0;
+    while (fgets(line, sizeof(line), file) != NULL) {
+        trim_line(line);
+        if (line[0] == '\0' || line[0] == '*' || line[0] == ':' ||
+            strcmp(line, "COMMIT") == 0) {
+            continue;
+        }
+        const char *tokens[64];
+        size_t count = split_line(line, tokens, 64);
+        if (count == 0) {
+            continue;
+        }
+        const char *argv[66];
+        argv[0] = "-t";
+        argv[1] = table;
+        for (size_t i = 0; i < count; i++) {
+            argv[2 + i] = tokens[i];
+        }
+        argv[count + 2] = NULL;
+        if (run_iptables(family, argv) != 0) {
+            code = -1;
+        }
+    }
+    fclose(file);
+    return code;
+}
+
+static int run_ip_batch_file(struct batch_file *batch, int family,
+                             bool force) {
+    if (!batch_flush(batch)) {
+        batch_discard(batch);
+        return -1;
+    }
+    const char *argv[8];
+    int n = 0;
+    argv[n++] = IP_PATH;
+    if (family == 6) {
+        argv[n++] = "-6";
+    }
+    if (force) {
+        argv[n++] = "-force";
+    }
+    argv[n++] = "-batch";
+    argv[n++] = batch->path;
+    argv[n] = NULL;
+    int code = runv(IP_PATH, argv);
+    if (code != 0) {
+        code = run_ip_file(family, batch->path, force);
+    }
+    batch_discard(batch);
+    return force ? 0 : code;
+}
+
+static const char *iptables_restore_path(int family) {
+    static const char *v4_paths[] = {
+        IPTABLES_RESTORE_PATH, "/vendor/bin/iptables-restore",
+        "/system/xbin/iptables-restore", NULL,
+    };
+    static const char *v6_paths[] = {
+        IP6TABLES_RESTORE_PATH, "/vendor/bin/ip6tables-restore",
+        "/system/xbin/ip6tables-restore", NULL,
+    };
+    const char *const *paths = family == 6 ? v6_paths : v4_paths;
+    for (int i = 0; paths[i] != NULL; i++) {
+        if (access(paths[i], X_OK) == 0) {
+            return paths[i];
+        }
+    }
+    return family == 6 ? "ip6tables-restore" : "iptables-restore";
+}
+
+static int run_iptables_batch(struct batch_file *batch, int family,
+                              const char *table) {
+    if (batch->file == NULL) {
+        batch_discard(batch);
+        return -1;
+    }
+    fputs("COMMIT\n", batch->file);
+    if (!batch_flush(batch)) {
+        batch_discard(batch);
+        return -1;
+    }
+    const char *restore = iptables_restore_path(family);
+    const char *argv[8];
+    int n = 0;
+    argv[n++] = restore;
+    argv[n++] = "-w";
+    argv[n++] = "2";
+    argv[n++] = "--noflush";
+    argv[n++] = batch->path;
+    argv[n] = NULL;
+    int code = runv(restore, argv);
+    if (code != 0) {
+        code = run_iptables_file(family, batch->path, table);
+    }
+    batch_discard(batch);
+    return code;
+}
+
 static void delete_pref(int family, const char *pref) {
     const char *args[] = {"rule", "del", "pref", pref, NULL};
     for (int i = 0; i < 32; i++) {
@@ -505,12 +722,23 @@ static size_t read_access_pref_count(void) {
 
 static void cleanup_access_prefs(void) {
     size_t count = read_access_pref_count();
-    for (size_t i = 0; i < count; i++) {
-        char pref[32];
-        snprintf(pref, sizeof(pref), "%d", PREF_ACCESS_BASE + (int) i);
-        const char *args[] = {"rule", "del", "pref", pref, NULL};
-        run_ip(4, args);
-        run_ip(6, args);
+    for (int family = 4; count > 0 && family <= 6; family += 2) {
+        struct batch_file batch;
+        bool batched = batch_open(&batch, "ip-cleanup");
+        for (size_t i = 0; i < count; i++) {
+            char pref[32];
+            snprintf(pref, sizeof(pref), "%d", PREF_ACCESS_BASE + (int) i);
+            const char *args[] = {"rule", "del", "pref", pref, NULL};
+            if (batched) {
+                batch_add(&batch, args);
+            } else {
+                run_ip(family, args);
+            }
+        }
+        if (batched) {
+            /* A missing pref makes `ip rule del` fail; that is expected. */
+            run_ip_batch_file(&batch, family, true);
+        }
     }
     char path[PATH_MAX];
     access_path("access-prefs", path, sizeof(path));
@@ -1403,22 +1631,33 @@ static void install_dns_chain(int family, const char *uid, const char *dns) {
     }
 
     bool ok = true;
+    struct batch_file batch;
+    bool batched = batch_open(&batch, "iptables-dns");
+    if (batched) {
+        fprintf(batch.file, "*nat\n");
+    }
     for (size_t i = 0; i < g_access_range_count; i++) {
         char range[64];
         snprintf(range, sizeof(range), "%llu-%llu",
                  g_access_ranges[i].start, g_access_ranges[i].end);
-        const char *udp[] = {"-t", "nat", "-A", CHAIN_NAME, "-p", "udp",
+        const char *udp[] = {"-A", CHAIN_NAME, "-p", "udp",
                              "--dport", "53", "-m", "owner", "--uid-owner",
                              range, "-j", "DNAT", "--to-destination", dns,
                              NULL};
-        const char *tcp[] = {"-t", "nat", "-A", CHAIN_NAME, "-p", "tcp",
+        const char *tcp[] = {"-A", CHAIN_NAME, "-p", "tcp",
                              "--dport", "53", "-m", "owner", "--uid-owner",
                              range, "-j", "DNAT", "--to-destination", dns,
                              NULL};
-        if (run_iptables(family, udp) != 0 ||
-            run_iptables(family, tcp) != 0) {
+        if (batched) {
+            batch_add(&batch, udp);
+            batch_add(&batch, tcp);
+        } else if (run_iptables(family, udp) != 0 ||
+                   run_iptables(family, tcp) != 0) {
             ok = false;
         }
+    }
+    if (batched && run_iptables_batch(&batch, family, "nat") != 0) {
+        ok = false;
     }
     if (ok) {
         log_msg("dns chain installed (family=%d dns=%s ranges=%zu)", family,
@@ -1427,13 +1666,6 @@ static void install_dns_chain(int family, const char *uid, const char *dns) {
         log_msg("cannot install all DNS redirect rules (family=%d dns=%s)",
                 family, dns);
     }
-}
-
-static bool add_capture_rule(int family, const char *pref,
-                             const char *range) {
-    const char *args[] = {"rule", "add", "pref", pref, "iif", "lo",
-                          "uidrange", range, "lookup", TABLE, NULL};
-    return run_ip(family, args) == 0;
 }
 
 /*
@@ -1463,17 +1695,28 @@ static bool install_capture_rules(int family) {
         return true;
     }
     bool ok = true;
+    struct batch_file batch;
+    bool batched = batch_open(&batch, "ip-rules");
     for (size_t i = 0; i < g_access_range_count; i++) {
         char range[64];
         char pref[32];
         snprintf(range, sizeof(range), "%llu-%llu",
                  g_access_ranges[i].start, g_access_ranges[i].end);
         snprintf(pref, sizeof(pref), "%d", PREF_ACCESS_BASE + (int) i);
-        if (!add_capture_rule(family, pref, range)) {
+        const char *args[] = {"rule", "add", "pref", pref, "iif", "lo",
+                              "uidrange", range, "lookup", TABLE, NULL};
+        if (batched) {
+            batch_add(&batch, args);
+        } else if (run_ip(family, args) != 0) {
             log_msg("cannot add capture rule family=%d range=%s", family,
                     range);
             ok = false;
         }
+    }
+    if (batched && run_ip_batch_file(&batch, family, false) != 0) {
+        log_msg("cannot install %s capture rules (family=%d)",
+                TABLE, family);
+        ok = false;
     }
     return ok;
 }
@@ -1780,26 +2023,39 @@ static bool install_redir_ipv6_guard(const char *uid) {
         run_iptables(6, mcast_return) != 0) {
         ok = false;
     }
+    struct batch_file guard_batch;
+    bool guard_batched = batch_open(&guard_batch, "iptables-guard");
+    if (guard_batched) {
+        fprintf(guard_batch.file, "*filter\n");
+    }
     for (size_t i = 0; i < g_access_range_count; i++) {
         char range[64];
         snprintf(range, sizeof(range), "%llu-%llu",
                  g_access_ranges[i].start, g_access_ranges[i].end);
-        const char *tcp_reject[] = {"-t", "filter", "-A", REDIR6_CHAIN, "-p",
+        const char *tcp_reject[] = {"-A", REDIR6_CHAIN, "-p",
                                     "tcp", "-m", "owner", "--uid-owner",
                                     range, "-j", "REJECT", NULL};
-        const char *quic_reject[] = {"-t", "filter", "-A", REDIR6_CHAIN,
+        const char *quic_reject[] = {"-A", REDIR6_CHAIN,
                                      "-p", "udp", "--dport", "443", "-m",
                                      "owner", "--uid-owner", range, "-j",
                                      "REJECT", NULL};
-        const char *dns_reject[] = {"-t", "filter", "-A", REDIR6_CHAIN, "-p",
+        const char *dns_reject[] = {"-A", REDIR6_CHAIN, "-p",
                                     "udp", "--dport", "53", "-m", "owner",
                                     "--uid-owner", range, "-j", "REJECT",
                                     NULL};
-        if (run_iptables(6, tcp_reject) != 0 ||
-            run_iptables(6, quic_reject) != 0 ||
-            run_iptables(6, dns_reject) != 0) {
+        if (guard_batched) {
+            batch_add(&guard_batch, tcp_reject);
+            batch_add(&guard_batch, quic_reject);
+            batch_add(&guard_batch, dns_reject);
+        } else if (run_iptables(6, tcp_reject) != 0 ||
+                   run_iptables(6, quic_reject) != 0 ||
+                   run_iptables(6, dns_reject) != 0) {
             ok = false;
         }
+    }
+    if (guard_batched &&
+        run_iptables_batch(&guard_batch, 6, "filter") != 0) {
+        ok = false;
     }
 
     /* Verify against the kernel, same as the IPv4 chains. */
@@ -1863,6 +2119,12 @@ static bool install_redir_rules(const char *port, const char *uid,
     }
     run_iptables(4, loop_return);
 
+    struct batch_file nat_batch;
+    bool nat_batched = batch_open(&nat_batch, "iptables-redir");
+    if (nat_batched) {
+        fprintf(nat_batch.file, "*nat\n");
+    }
+
     char dns[128] = {0};
     if (dns_destination(dns_listen, dns, sizeof(dns))) {
         if (g_access_range_count == 0) {
@@ -1873,17 +2135,21 @@ static bool install_redir_rules(const char *port, const char *uid,
             char range[64];
             snprintf(range, sizeof(range), "%llu-%llu",
                      g_access_ranges[i].start, g_access_ranges[i].end);
-            const char *udp[] = {"-t", "nat", "-A", REDIR_CHAIN, "-p", "udp",
+            const char *udp[] = {"-A", REDIR_CHAIN, "-p", "udp",
                                  "--dport", "53", "-m", "owner",
                                  "--uid-owner", range, "-j", "DNAT",
                                  "--to-destination", dns, NULL};
-            const char *tcp[] = {"-t", "nat", "-A", REDIR_CHAIN, "-p", "tcp",
+            const char *tcp[] = {"-A", REDIR_CHAIN, "-p", "tcp",
                                  "--dport", "53", "-m", "owner",
                                  "--uid-owner", range, "-j", "DNAT",
                                  "--to-destination", dns, NULL};
             /* DNS hijack is a connectivity nicety, not a reason to leave the
              * device with a half-installed TCP redirect. Report it loudly. */
-            if (run_iptables(4, udp) != 0 || run_iptables(4, tcp) != 0) {
+            if (nat_batched) {
+                batch_add(&nat_batch, udp);
+                batch_add(&nat_batch, tcp);
+            } else if (run_iptables(4, udp) != 0 ||
+                       run_iptables(4, tcp) != 0) {
                 dns_ok = false;
             }
         }
@@ -1902,16 +2168,22 @@ static bool install_redir_rules(const char *port, const char *uid,
             char range[64];
             snprintf(range, sizeof(range), "%llu-%llu",
                      g_access_ranges[i].start, g_access_ranges[i].end);
-            const char *tcp_redirect[] = {"-t", "nat", "-A", REDIR_CHAIN,
+            const char *tcp_redirect[] = {"-A", REDIR_CHAIN,
                                           "-p", "tcp", "-m", "owner",
                                           "--uid-owner", range, "-j",
                                           "REDIRECT", "--to-ports", port,
                                           NULL};
-            if (run_iptables(4, tcp_redirect) != 0) {
+            if (nat_batched) {
+                batch_add(&nat_batch, tcp_redirect);
+            } else if (run_iptables(4, tcp_redirect) != 0) {
                 log_msg("cannot install TCP redirect rule for %s", range);
                 ok = false;
             }
         }
+    }
+    if (nat_batched && run_iptables_batch(&nat_batch, 4, "nat") != 0) {
+        log_msg("cannot install REDIRECT rules");
+        ok = false;
     }
 
     /* UDP 443 (QUIC) and the IPv6 fallback guard belong to pure REDIRECT.
@@ -1942,17 +2214,28 @@ static bool install_redir_rules(const char *port, const char *uid,
             run_iptables(4, quic_loop) != 0) {
             quic_ok = false;
         }
+        struct batch_file quic_batch;
+        bool quic_batched = batch_open(&quic_batch, "iptables-quic");
+        if (quic_batched) {
+            fprintf(quic_batch.file, "*filter\n");
+        }
         for (size_t i = 0; i < g_access_range_count; i++) {
             char range[64];
             snprintf(range, sizeof(range), "%llu-%llu",
                      g_access_ranges[i].start, g_access_ranges[i].end);
-            const char *quic_reject[] = {"-t", "filter", "-A", QUIC_CHAIN,
+            const char *quic_reject[] = {"-A", QUIC_CHAIN,
                                          "-p", "udp", "--dport", "443", "-m",
                                          "owner", "--uid-owner", range, "-j",
                                          "REJECT", NULL};
-            if (run_iptables(4, quic_reject) != 0) {
+            if (quic_batched) {
+                batch_add(&quic_batch, quic_reject);
+            } else if (run_iptables(4, quic_reject) != 0) {
                 quic_ok = false;
             }
+        }
+        if (quic_batched &&
+            run_iptables_batch(&quic_batch, 4, "filter") != 0) {
+            quic_ok = false;
         }
 
         /* The REDIRECT counters only cover the nat chain. Verify the filter
@@ -2347,26 +2630,39 @@ static bool install_tproxy_rules(const char *uid, const char *port,
     if (g_access_range_count == 0) {
         log_msg("access control: no UIDs for IPv4 TPROXY");
     }
+    struct batch_file v4_batch;
+    bool v4_batched = batch_open(&v4_batch, "iptables-tproxy4");
+    if (v4_batched) {
+        fprintf(v4_batch.file, "*mangle\n");
+    }
     for (size_t i = 0; i < g_access_range_count; i++) {
         char range[64];
         snprintf(range, sizeof(range), "%llu-%llu", g_access_ranges[i].start,
                  g_access_ranges[i].end);
         if (v4_tcp) {
-            const char *tcp_mark[] = {"-t", "mangle", "-A", TPROXY_CHAIN,
+            const char *tcp_mark[] = {"-A", TPROXY_CHAIN,
                                       "-p", "tcp", "-m", "owner",
                                       "--uid-owner", range, "-j", "MARK",
                                       "--set-mark", TPROXY_MARK, NULL};
-            if (run_iptables(4, tcp_mark) != 0) {
+            if (v4_batched) {
+                batch_add(&v4_batch, tcp_mark);
+            } else if (run_iptables(4, tcp_mark) != 0) {
                 ok = false;
             }
         }
-        const char *udp_mark[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p",
+        const char *udp_mark[] = {"-A", TPROXY_CHAIN, "-p",
                                   "udp", "-m", "owner", "--uid-owner", range,
                                   "-j", "MARK", "--set-mark", TPROXY_MARK,
                                   NULL};
-        if (run_iptables(4, udp_mark) != 0) {
+        if (v4_batched) {
+            batch_add(&v4_batch, udp_mark);
+        } else if (run_iptables(4, udp_mark) != 0) {
             ok = false;
         }
+    }
+    if (v4_batched &&
+        run_iptables_batch(&v4_batch, 4, "mangle") != 0) {
+        ok = false;
     }
 
     /* IPv6 must be captured too; otherwise it repeats the REDIRECT IPv6
@@ -2408,22 +2704,34 @@ static bool install_tproxy_rules(const char *uid, const char *port,
     if (g_access_range_count == 0) {
         log_msg("access control: no UIDs for IPv6 TPROXY");
     }
+    struct batch_file v6_batch;
+    bool v6_batched = batch_open(&v6_batch, "iptables-tproxy6");
+    if (v6_batched) {
+        fprintf(v6_batch.file, "*mangle\n");
+    }
     for (size_t i = 0; i < g_access_range_count; i++) {
         char range[64];
         snprintf(range, sizeof(range), "%llu-%llu", g_access_ranges[i].start,
                  g_access_ranges[i].end);
-        const char *tcp_mark6[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p",
+        const char *tcp_mark6[] = {"-A", TPROXY_CHAIN, "-p",
                                    "tcp", "-m", "owner", "--uid-owner", range,
                                    "-j", "MARK", "--set-mark", TPROXY_MARK,
                                    NULL};
-        const char *udp_mark6[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p",
+        const char *udp_mark6[] = {"-A", TPROXY_CHAIN, "-p",
                                    "udp", "-m", "owner", "--uid-owner", range,
                                    "-j", "MARK", "--set-mark", TPROXY_MARK,
                                    NULL};
-        if (run_iptables(6, tcp_mark6) != 0 ||
-            run_iptables(6, udp_mark6) != 0) {
+        if (v6_batched) {
+            batch_add(&v6_batch, tcp_mark6);
+            batch_add(&v6_batch, udp_mark6);
+        } else if (run_iptables(6, tcp_mark6) != 0 ||
+                   run_iptables(6, udp_mark6) != 0) {
             ok = false;
         }
+    }
+    if (v6_batched &&
+        run_iptables_batch(&v6_batch, 6, "mangle") != 0) {
+        ok = false;
     }
 
     /* Marked local packets are routed to the loopback table, where the

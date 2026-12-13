@@ -68,6 +68,19 @@ mkdir -p "$TMP/bin"
 cat > "$TMP/bin/ip" <<'EOF'
 #!/bin/sh
 printf 'ip %s\n' "$*" >> "$T2S_LOG"
+# Expand -batch so assertions keep seeing the individual rule lines.
+case " $* " in
+  *" -batch "*)
+    family=""
+    case " $* " in
+      *" -6 "*) family="-6 " ;;
+    esac
+    for last; do :; done
+    while IFS= read -r line; do
+      [ -n "$line" ] && printf 'ip %s%s\n' "$family" "$line" >> "$T2S_LOG"
+    done < "$last"
+    ;;
+esac
 exit 0
 EOF
 cat > "$TMP/bin/iptables" <<'EOF'
@@ -79,8 +92,26 @@ case " $* " in
 esac
 exit 0
 EOF
-chmod +x "$TMP/bin/ip" "$TMP/bin/iptables"
+cat > "$TMP/bin/iptables-restore" <<'EOF'
+#!/bin/sh
+# Replay the restore file as the equivalent single iptables commands so the
+# access-rule assertions stay independent of the batching strategy.
+name=$(basename "$0")
+name=${name%-restore}
+table=""
+for last; do :; done
+while IFS= read -r line; do
+  case "$line" in
+    \**) table=${line#\*} ;;
+    COMMIT) ;;
+    *) printf '%s -w 2 -t %s %s\n' "$name" "$table" "$line" >> "$T2S_LOG" ;;
+  esac
+done < "$last"
+exit 0
+EOF
+chmod +x "$TMP/bin/ip" "$TMP/bin/iptables" "$TMP/bin/iptables-restore"
 ln -s iptables "$TMP/bin/ip6tables"
+ln -s iptables-restore "$TMP/bin/ip6tables-restore"
 
 command -v cc >/dev/null || {
   echo "test-root-access: cc is required" >&2

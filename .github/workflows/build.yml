@@ -110,6 +110,8 @@ jobs:
           bash scripts/test-hev-tproxy.sh
           bash scripts/test-hev-tunnel.sh
           bash scripts/test-root-dns6.sh
+          bash scripts/test-rule-batching.sh
+          bash scripts/test-stale-listener.sh
 
       - name: Cache Gradle and Go modules
         uses: actions/cache@v4
@@ -142,6 +144,9 @@ jobs:
 
       - name: TUN2SOCKS DNS rule regression
         run: bash scripts/test-tun2socks-dns.sh
+
+      - name: TUN2SOCKS rule batching regression
+        run: bash scripts/test-tun2socks-batch.sh
 
       - name: Root access-control regression
         run: bash scripts/test-root-access.sh

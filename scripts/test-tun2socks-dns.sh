@@ -8,8 +8,14 @@ set -euo pipefail
 REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 SCRIPT=${TUN2SOCKS_SH:-}
 if [ -z "$SCRIPT" ]; then
-  SCRIPT=$(find "$REPO_DIR"/work -path '*/Bettbox-*/android/app/src/main/assets/root/tun2socks.sh' \
-    -print -quit 2>/dev/null || true)
+  for candidate in \
+    "$REPO_DIR"/work/Bettbox-*/android/app/src/main/assets/root/tun2socks.sh \
+    "$REPO_DIR"/work/*/Bettbox-*/android/app/src/main/assets/root/tun2socks.sh; do
+    if [ -f "$candidate" ]; then
+      SCRIPT=$candidate
+      break
+    fi
+  done
 fi
 [ -n "$SCRIPT" ] && [ -f "$SCRIPT" ] || {
   echo "cannot find tun2socks.sh; set TUN2SOCKS_SH or prepare a WORK tree" >&2
@@ -23,6 +29,25 @@ for cmd in iptables ip6tables; do
   cat > "$TMP/bin/$cmd" <<'EOF'
 #!/bin/sh
 printf '%s %s\n' "$(basename "$0")" "$*" >> "$T2S_LOG"
+exit 0
+EOF
+  chmod +x "$TMP/bin/$cmd"
+done
+
+# The per-UID DNS ranges are written with iptables-restore since root.39.
+# Replay each restore line as a normal iptables invocation so the assertions
+# below still see every rule; the RESTORE marker proves the batch path ran.
+for cmd in iptables-restore ip6tables-restore; do
+  cat > "$TMP/bin/$cmd" <<'EOF'
+#!/bin/sh
+prefix=iptables
+case "$(basename "$0")" in ip6tables-restore) prefix=ip6tables ;; esac
+printf 'RESTORE %s\n' "$prefix" >> "$T2S_LOG"
+for last; do :; done
+while IFS= read -r line; do
+  case "$line" in ''|'*'*|COMMIT) continue ;; esac
+  printf '%s %s\n' "$prefix" "$line" >> "$T2S_LOG"
+done < "$last"
 exit 0
 EOF
   chmod +x "$TMP/bin/$cmd"
@@ -81,6 +106,8 @@ assert_has "default ranges" '^ip6tables .* -m owner --uid-owner 1-10122 -j DNAT 
 assert_has "default ranges" '^ip6tables .* -m owner --uid-owner 10124-4294967294 -j DNAT --to-destination \[::1\]:15353$'
 assert_has "default ranges" '^ip6tables .* -m owner --uid-owner 10123 -j RETURN$'
 assert_has "default ranges" '^ip6tables .* -m owner --uid-owner 0 -j RETURN$'
+assert_has "default ranges" '^RESTORE iptables$'
+assert_has "default ranges" '^RESTORE ip6tables$'
 grep -q 'IPv6 DNS :53 redirected to \[::1\]:15353' "$TMP/work/root.log"
 
 # Explicit allow list: only those ranges may be hijacked.
@@ -97,6 +124,7 @@ assert_has "allow list" '^ip6tables .* -p udp --dport 53 -m owner --uid-owner 10
 set_ranges ""
 run_case "empty allow list" "127.0.0.1:15353" "[::1]:15353"
 assert_not "empty allow list" ' -j DNAT'
+assert_not "empty allow list" '^RESTORE '
 grep -q 'access list empty' "$TMP/work/root.log"
 
 # IPv4-only and IPv6-address sanity checks.
@@ -104,6 +132,7 @@ set_ranges "10101-10101"
 run_case "v4 only" "127.0.0.1:15353" ""
 assert_has "v4 only" '^iptables .* -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT'
 assert_not "v4 only" '^ip6tables '
+assert_not "v4 only" '^RESTORE ip6tables$'
 
 run_case "v6 not loopback" "127.0.0.1:15353" "[fd00::1]:15353"
 assert_not "v6 not loopback" '^ip6tables .* -p udp --dport 53 -j DNAT'

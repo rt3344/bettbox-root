@@ -1,0 +1,217 @@
+From 6d2212abe69cb5a9a14c7d7dfb3090c74fd32943 Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 12:22:08 +0000
+Subject: [PATCH] root: batch TUN2SOCKS rule installation
+
+---
+ android/app/src/main/assets/root/tun2socks.sh | 169 +++++++++++++++++-
+ 1 file changed, 163 insertions(+), 6 deletions(-)
+
+diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
+index e3024c2..8b2db77 100644
+--- a/android/app/src/main/assets/root/tun2socks.sh
++++ b/android/app/src/main/assets/root/tun2socks.sh
+@@ -47,6 +47,7 @@ BB_OWNER="${BB_OWNER:-}"
+ DNS_CHAIN="BETTBOX_T2S_DNS"
+ DNS_CHAIN6="BETTBOX_T2S_DNS6"
+ OWNER_FILE="${OWNER_FILE:-}"
++BATCH_PATH=""
+ 
+ log() {
+   [ -n "$BB_WORK" ] || return 0
+@@ -65,6 +66,105 @@ fail() {
+   exit 1
+ }
+ 
++# Per-UID rules are the bulk of the TUN2SOCKS setup: a typical access list has
++# ~100 ranges, and running one `ip`/`iptables` process per rule is what made a
++# backend switch take 15-25 seconds. root.39 writes the same rules into a file
++# and applies it with one `ip -batch` or `iptables-restore` process. Missing
++# platform support falls back to replaying the file one rule at a time, which
++# is the old (slow but compatible) behaviour.
++batch_prepare() {
++  BATCH_PATH=""
++  [ -n "$BB_WORK" ] || return 1
++  BATCH_PATH="$BB_WORK/t2s-batch.$$.$1"
++  : > "$BATCH_PATH" 2>/dev/null || {
++    BATCH_PATH=""
++    return 1
++  }
++  return 0
++}
++
++batch_line() {
++  [ -n "$BATCH_PATH" ] && printf '%s\n' "$*" >> "$BATCH_PATH"
++}
++
++batch_cleanup() {
++  [ -n "$BATCH_PATH" ] && rm -f "$BATCH_PATH" 2>/dev/null
++  BATCH_PATH=""
++}
++
++run_ip_batch() {
++  family="$1"
++  force="$2"
++  [ -n "$BATCH_PATH" ] || return 1
++  if [ "$family" = 6 ]; then
++    if [ "$force" = 1 ]; then
++      ip -6 -force -batch "$BATCH_PATH" 2>/dev/null && {
++        batch_cleanup
++        return 0
++      }
++    else
++      ip -6 -batch "$BATCH_PATH" 2>/dev/null && {
++        batch_cleanup
++        return 0
++      }
++    fi
++  else
++    if [ "$force" = 1 ]; then
++      ip -force -batch "$BATCH_PATH" 2>/dev/null && {
++        batch_cleanup
++        return 0
++      }
++    else
++      ip -batch "$BATCH_PATH" 2>/dev/null && {
++        batch_cleanup
++        return 0
++      }
++    fi
++  fi
++  rc=0
++  while IFS= read -r line; do
++    [ -n "$line" ] || continue
++    if [ "$family" = 6 ]; then
++      ip -6 $line 2>/dev/null || [ "$force" = 1 ] || rc=1
++    else
++      ip $line 2>/dev/null || [ "$force" = 1 ] || rc=1
++    fi
++  done < "$BATCH_PATH"
++  batch_cleanup
++  return "$rc"
++}
++
++run_restore_batch() {
++  family="$1"
++  [ -n "$BATCH_PATH" ] || return 1
++  if [ "$family" = 6 ]; then
++    if command -v ip6tables-restore >/dev/null 2>&1 &&
++      ip6tables-restore -w 2 --noflush "$BATCH_PATH" 2>/dev/null; then
++      batch_cleanup
++      return 0
++    fi
++  else
++    if command -v iptables-restore >/dev/null 2>&1 &&
++      iptables-restore -w 2 --noflush "$BATCH_PATH" 2>/dev/null; then
++      batch_cleanup
++      return 0
++    fi
++  fi
++  rc=0
++  while IFS= read -r line; do
++    case "$line" in
++      ''|'*'*|COMMIT) continue ;;
++    esac
++    if [ "$family" = 6 ]; then
++      ip6tables -w 2 -t nat $line 2>/dev/null || rc=1
++    else
++      iptables -w 2 -t nat $line 2>/dev/null || rc=1
++    fi
++  done < "$BATCH_PATH"
++  batch_cleanup
++  return "$rc"
++}
++
+ delete_rules() {
+   pref="$1"
+   family="$2"
+@@ -112,12 +212,27 @@ delete_access_rules() {
+     ''|*[!0-9]*) count=0 ;;
+   esac
+   [ "$count" -gt "$MAX_ACCESS_RANGES" ] && count=$MAX_ACCESS_RANGES
+-  i=0
+-  while [ "$i" -lt "$count" ]; do
+-    pref=$((PREF_ACCESS_BASE + i))
+-    ip rule del pref "$pref" 2>/dev/null
+-    ip -6 rule del pref "$pref" 2>/dev/null
+-    i=$((i + 1))
++  for family in 4 6; do
++    if batch_prepare "del$family"; then
++      i=0
++      while [ "$i" -lt "$count" ]; do
++        batch_line "rule del pref $((PREF_ACCESS_BASE + i))"
++        i=$((i + 1))
++      done
++      # Missing prefs are expected during cleanup; `ip -force` ignores them.
++      run_ip_batch "$family" 1
++    else
++      i=0
++      while [ "$i" -lt "$count" ]; do
++        pref=$((PREF_ACCESS_BASE + i))
++        if [ "$family" = 6 ]; then
++          ip -6 rule del pref "$pref" 2>/dev/null
++        else
++          ip rule del pref "$pref" 2>/dev/null
++        fi
++        i=$((i + 1))
++      done
++    fi
+   done
+   rm -f "$prefs_file"
+ }
+@@ -126,6 +241,29 @@ install_access_rules() {
+   family="$1"
+   prepare_access_ranges || return 1
+   index=0
++  if batch_prepare "access$family"; then
++    while IFS= read -r range; do
++      [ -n "$range" ] || continue
++      case "$range" in
++        *[!0-9-]*) log "invalid access range ignored: $range"; continue ;;
++      esac
++      [ "$index" -lt "$MAX_ACCESS_RANGES" ] || {
++        batch_cleanup
++        fail "too many access ranges (max $MAX_ACCESS_RANGES)"
++      }
++      batch_line "rule add pref $((PREF_ACCESS_BASE + index)) iif lo uidrange $range lookup $TABLE"
++      index=$((index + 1))
++    done < "$ACCESS_RANGES"
++    # Record the maximum count before the batch runs: a failed start must
++    # clean every preference it may have installed, and deleting an absent
++    # preference is harmless.
++    if [ "$family" = 4 ]; then
++      printf '%s\n' "$index" > "$BB_WORK/access-prefs"
++    fi
++    [ -f "$BB_WORK/access-prefs" ] || printf '0\n' > "$BB_WORK/access-prefs"
++    run_ip_batch "$family" 0 || return 1
++    return 0
++  fi
+   while IFS= read -r range; do
+     [ -n "$range" ] || continue
+     case "$range" in
+@@ -196,6 +334,25 @@ install_dns_ranges() {
+   target="$3"
+   prepare_access_ranges || return 1
+   count=0
++  if batch_prepare "dns$family"; then
++    printf '*nat\n' >> "$BATCH_PATH"
++    while IFS= read -r range; do
++      [ -n "$range" ] || continue
++      case "$range" in
++        *[!0-9-]*) log "invalid access range ignored for DNS: $range"; continue ;;
++      esac
++      batch_line "-A $chain -p udp --dport 53 -m owner --uid-owner $range -j DNAT --to-destination $target"
++      batch_line "-A $chain -p tcp --dport 53 -m owner --uid-owner $range -j DNAT --to-destination $target"
++      count=$((count + 1))
++    done < "$ACCESS_RANGES"
++    if [ "$count" -eq 0 ]; then
++      batch_cleanup
++      return 1
++    fi
++    printf 'COMMIT\n' >> "$BATCH_PATH"
++    run_restore_batch "$family" || return 1
++    return 0
++  fi
+   while IFS= read -r range; do
+     [ -n "$range" ] || continue
+     case "$range" in
