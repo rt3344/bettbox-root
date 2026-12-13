@@ -18,7 +18,8 @@
  *   hybrid <work> <redir-port> <mixed> <tproxy-port> <uid> <pid> <dns>
  *          <hev-tproxy-binary> [dns6]
  *   bpf2socks <work> <mixed> <bridge> <uid> <pid> <bpf2socks-binary>
- *   cleanup <work>
+ *   tether <work> <mixed> <port> <uid> <pid> <hev-tproxy-binary> [dns-port]
+ *   cleanup <work> [tether]
  *
  * ipv6-cidr may be "-" when IPv6 capture is disabled. In that case IPv6 is
  * black-holed while the tunnel is active instead of leaking around it.
@@ -76,6 +77,23 @@
 #define PREF_TPROXY6 "8831"
 
 /*
+ * Tethered clients (Wi-Fi hotspot, USB, Bluetooth) arrive on PREROUTING and
+ * have no app UID, so they cannot use the OUTPUT-based rules above. A
+ * separate hev listener (tether mode) receives them with TPROXY. The port,
+ * mark and routing table are deliberately distinct from the local TPROXY
+ * backend: both helpers can run at once without sharing cleanup state.
+ */
+#define TETHER_CHAIN "BETTBOX_TETHER"
+#define TETHER_DNS_CHAIN "BETTBOX_TETHER_DNS"
+#define TETHER_IN_CHAIN "BETTBOX_TETHER_IN"
+#define TETHER_TABLE "1089"
+#define TETHER_MARK "0x5442"
+#define TETHER_MARK_MASK "0xffff"
+#define PREF_TETHER4 "8840"
+#define PREF_TETHER6 "8841"
+#define MAX_TETHER_IFACES 32
+
+/*
  * Access-control capture rules. IPv4 and IPv6 use the same preference
  * numbers (the two rule tables are independent). 8900..9923 stays below the
  * Android netd range (10000+) and above the legacy TUN/TPROXY preferences.
@@ -91,6 +109,7 @@ enum cleanup_scope {
     CLEAN_TPROXY,
     CLEAN_HYBRID,
     CLEAN_BPF,
+    CLEAN_TETHER,
 };
 
 static FILE *g_log;
@@ -533,6 +552,157 @@ static void cleanup_output_chain(int family, const char *table,
     cleanup_hook_chain(family, table, "OUTPUT", chain);
 }
 
+/*
+ * Tethered-client DNS is DNATed to the core's loopback listener. Linux only
+ * accepts a loopback destination arriving on a non-loopback interface when
+ * route_localnet is enabled, so flip it on the hotspot/USB interfaces. The
+ * tethered DNS is the only loopback traffic allowed in; the INPUT guard
+ * installed with the DNS rules drops everything else addressed to 127/8.
+ */
+static const char *const g_tether_patterns[] = {
+    "ap+", "swlan+", "softap+", "rndis+", "usb+", "ncm+", "bt-pan",
+};
+
+static char g_tether_sysctl_ifaces[MAX_TETHER_IFACES][IFNAMSIZ];
+static size_t g_tether_sysctl_count;
+static bool g_tether_sysctl_warned;
+
+static bool tether_pattern_match(const char *name, const char *pattern) {
+    size_t length = strlen(pattern);
+    if (length == 0) {
+        return false;
+    }
+    if (pattern[length - 1] == '+') {
+        return strncmp(name, pattern, length - 1) == 0;
+    }
+    return strcmp(name, pattern) == 0;
+}
+
+static bool is_tether_iface(const char *name) {
+    for (size_t i = 0;
+         i < sizeof(g_tether_patterns) / sizeof(g_tether_patterns[0]); i++) {
+        if (tether_pattern_match(name, g_tether_patterns[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool write_route_localnet(const char *iface, bool enable) {
+    char path[PATH_MAX];
+    int length = snprintf(path, sizeof(path),
+                          "/proc/sys/net/ipv4/conf/%s/route_localnet", iface);
+    if (length <= 0 || (size_t) length >= sizeof(path)) {
+        return false;
+    }
+    FILE *file = fopen(path, "w");
+    if (file == NULL) {
+        return false;
+    }
+    bool ok = fprintf(file, "%d\n", enable ? 1 : 0) > 0;
+    if (fclose(file) != 0) {
+        ok = false;
+    }
+    return ok;
+}
+
+static bool tether_sysctl_tracked(const char *iface) {
+    for (size_t i = 0; i < g_tether_sysctl_count; i++) {
+        if (strcmp(g_tether_sysctl_ifaces[i], iface) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * Enumerate via /proc/net/dev rather than /sys/class/net: procfs follows the
+ * current network namespace, sysfs does not. That matters for tests and for
+ * any root manager that runs the helper in its own netns.
+ */
+static size_t read_tether_ifaces(char names[][IFNAMSIZ], size_t max) {
+    FILE *file = fopen("/proc/net/dev", "r");
+    if (file == NULL) {
+        return 0;
+    }
+    char line[512];
+    /* Skip the two header lines. */
+    if (fgets(line, sizeof(line), file) == NULL ||
+        fgets(line, sizeof(line), file) == NULL) {
+        fclose(file);
+        return 0;
+    }
+    size_t count = 0;
+    while (count < max && fgets(line, sizeof(line), file) != NULL) {
+        char *colon = strchr(line, ':');
+        if (colon == NULL) {
+            continue;
+        }
+        *colon = '\0';
+        char *name = line;
+        while (*name == ' ' || *name == '\t') {
+            name++;
+        }
+        char *end = colon;
+        while (end > name && (end[-1] == ' ' || end[-1] == '\t')) {
+            end--;
+        }
+        *end = '\0';
+        if (*name == '\0' || !is_tether_iface(name)) {
+            continue;
+        }
+        bool seen = false;
+        for (size_t i = 0; i < count; i++) {
+            if (strcmp(names[i], name) == 0) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) {
+            snprintf(names[count], IFNAMSIZ, "%s", name);
+            count++;
+        }
+    }
+    fclose(file);
+    return count;
+}
+
+static void refresh_tether_sysctls(void) {
+    char ifaces[MAX_TETHER_IFACES][IFNAMSIZ];
+    size_t count = read_tether_ifaces(ifaces, MAX_TETHER_IFACES);
+    for (size_t i = 0; i < count; i++) {
+        const char *iface = ifaces[i];
+        if (tether_sysctl_tracked(iface)) {
+            continue;
+        }
+        if (write_route_localnet(iface, true)) {
+            if (g_tether_sysctl_count < MAX_TETHER_IFACES) {
+                snprintf(g_tether_sysctl_ifaces[g_tether_sysctl_count],
+                         IFNAMSIZ, "%s", iface);
+                g_tether_sysctl_count++;
+                log_msg("tether: route_localnet enabled on %s", iface);
+            }
+        } else if (!g_tether_sysctl_warned) {
+            log_msg("tether: cannot enable route_localnet on %s; "
+                    "DNS hijack may fail", iface);
+            g_tether_sysctl_warned = true;
+        }
+    }
+}
+
+/*
+ * A helper killed with SIGKILL cannot report which interfaces it changed, so
+ * always scan the known prefixes instead of leaving route_localnet behind.
+ */
+static void restore_tether_sysctls(void) {
+    char ifaces[MAX_TETHER_IFACES][IFNAMSIZ];
+    size_t count = read_tether_ifaces(ifaces, MAX_TETHER_IFACES);
+    for (size_t i = 0; i < count; i++) {
+        write_route_localnet(ifaces[i], false);
+    }
+    g_tether_sysctl_count = 0;
+}
+
 static void cleanup_rules(enum cleanup_scope scope) {
     static const char *prefs[] = {
         PREF_BYPASS_APP, PREF_BYPASS_ROOT, PREF_BYPASS_MARK,
@@ -572,6 +742,21 @@ static void cleanup_rules(enum cleanup_scope scope) {
         /* TPROXY reuses the TUN DNS chain name; only one backend runs. */
         cleanup_output_chain(4, "nat", CHAIN_NAME);
         cleanup_output_chain(6, "nat", CHAIN_NAME);
+    }
+    if (scope == CLEAN_ALL || scope == CLEAN_TETHER) {
+        delete_pref(4, PREF_TETHER4);
+        delete_pref(6, PREF_TETHER6);
+        flush_table(4, TETHER_TABLE);
+        flush_table(6, TETHER_TABLE);
+        cleanup_hook_chain(4, "mangle", "PREROUTING", TETHER_CHAIN);
+        cleanup_hook_chain(6, "mangle", "PREROUTING", TETHER_CHAIN);
+        cleanup_hook_chain(4, "nat", "PREROUTING", TETHER_DNS_CHAIN);
+        cleanup_hook_chain(4, "filter", "INPUT", TETHER_IN_CHAIN);
+        /* A helper killed with SIGKILL cannot report which interfaces it
+         * changed. The explicit `cleanup ... tether` command may run after
+         * that kill, so both scopes scan the known prefixes instead of
+         * leaving route_localnet enabled without the INPUT guard. */
+        restore_tether_sysctls();
     }
 }
 
@@ -879,6 +1064,11 @@ static void cleanup_all(void) {
         snprintf(path, sizeof(path), "%s/root-hybrid-child.pid", g_work);
         kill_pid_file(path, "hev-socks5-tproxy");
     }
+    if (g_scope == CLEAN_ALL || g_scope == CLEAN_TETHER) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/root-tether-child.pid", g_work);
+        kill_pid_file(path, "hev-socks5-tproxy");
+    }
     if (g_scope == CLEAN_ALL || g_scope == CLEAN_BPF) {
         stop_bpf2socks_recorded();
     }
@@ -914,6 +1104,11 @@ static void cleanup_all(void) {
             unlink_work_file("root-bpf2socks.pid");
             unlink_work_file("root-bpf2socks-child.pid");
             unlink_work_file("bpf2socks.json");
+        }
+        if (g_scope == CLEAN_ALL || g_scope == CLEAN_TETHER) {
+            unlink_work_file("root-tether.ready");
+            unlink_work_file("root-tether.pid");
+            unlink_work_file("root-tether-child.pid");
         }
     }
     log_msg("cleanup done (scope %d)", (int) g_scope);
@@ -1383,6 +1578,26 @@ static bool ensure_hook(int family, const char *table, const char *chain) {
     const char *jump[] = {"-t", table, "-A", "OUTPUT", "-j", chain, NULL};
     if (run_iptables(family, jump) != 0) {
         log_msg("cannot hook %s into %s OUTPUT", chain, table);
+        return false;
+    }
+    return true;
+}
+
+/*
+ * Tether rules must run before Android's tethering chains: those chains
+ * DNAT DNS and accept forwarded traffic for their own accounting. Inserting
+ * our jump at the head of PREROUTING (and INPUT for the DNS guard) keeps the
+ * capture in front of them.
+ */
+static bool ensure_pre_hook(int family, const char *table, const char *builtin,
+                            const char *chain) {
+    const char *check[] = {"-t", table, "-C", builtin, "-j", chain, NULL};
+    if (run_iptables(family, check) == 0) {
+        return true;
+    }
+    const char *jump[] = {"-t", table, "-I", builtin, "1", "-j", chain, NULL};
+    if (run_iptables(family, jump) != 0) {
+        log_msg("cannot hook %s into %s %s", chain, table, builtin);
         return false;
     }
     return true;
@@ -2156,6 +2371,229 @@ static bool install_tproxy_rules(const char *uid, const char *port,
     return ok;
 }
 
+/*
+ * DHCP, mDNS, the hotspot gateway and other local destinations must not
+ * enter the proxy: they are reachable on the tether link itself. Returning
+ * all private and link-local destinations also covers directed broadcasts
+ * (for example 192.168.43.255), which never leave the phone.
+ */
+static void add_tether_bypasses(int family, const char *iface,
+                                bool dns_hijack) {
+    if (family == 4) {
+        /* DNS is DNATed by the nat chain; keep it out of TPROXY. */
+        if (dns_hijack) {
+            const char *dns_udp[] = {"-t", "mangle", "-A", TETHER_CHAIN, "-i",
+                                     iface, "-p", "udp", "--dport", "53", "-j",
+                                     "RETURN", NULL};
+            const char *dns_tcp[] = {"-t", "mangle", "-A", TETHER_CHAIN, "-i",
+                                     iface, "-p", "tcp", "--dport", "53", "-j",
+                                     "RETURN", NULL};
+            run_iptables(4, dns_udp);
+            run_iptables(4, dns_tcp);
+        }
+        static const char *v4_dst[] = {
+            "10.0.0.0/8",     "172.16.0.0/12",  "192.168.0.0/16",
+            "169.254.0.0/16", "100.64.0.0/10",  "224.0.0.0/4",
+            "255.255.255.255/32",
+        };
+        for (size_t i = 0; i < sizeof(v4_dst) / sizeof(v4_dst[0]); i++) {
+            const char *args[] = {"-t", "mangle", "-A", TETHER_CHAIN, "-i",
+                                  iface, "-d", v4_dst[i], "-j", "RETURN", NULL};
+            run_iptables(4, args);
+        }
+        return;
+    }
+    static const char *v6_dst[] = {
+        "::1/128", "fe80::/10", "fc00::/7", "ff00::/8",
+    };
+    for (size_t i = 0; i < sizeof(v6_dst) / sizeof(v6_dst[0]); i++) {
+        const char *args[] = {"-t", "mangle", "-A", TETHER_CHAIN, "-i", iface,
+                              "-d", v6_dst[i], "-j", "RETURN", NULL};
+        run_iptables(6, args);
+    }
+}
+
+static bool install_tether_family(int family, const char *port,
+                                  bool dns_hijack) {
+    bool ok = true;
+    const char *create[] = {"-t", "mangle", "-N", TETHER_CHAIN, NULL};
+    run_iptables(family, create);
+    const char *flush[] = {"-t", "mangle", "-F", TETHER_CHAIN, NULL};
+    run_iptables(family, flush);
+    if (!ensure_pre_hook(family, "mangle", "PREROUTING", TETHER_CHAIN)) {
+        ok = false;
+    }
+
+    char mark[64];
+    snprintf(mark, sizeof(mark), "%s/%s", TETHER_MARK, TETHER_MARK_MASK);
+    for (size_t i = 0;
+         i < sizeof(g_tether_patterns) / sizeof(g_tether_patterns[0]); i++) {
+        const char *iface = g_tether_patterns[i];
+        add_tether_bypasses(family, iface, dns_hijack);
+        const char *tcp[] = {"-t", "mangle", "-A", TETHER_CHAIN, "-i", iface,
+                             "-p", "tcp", "-j", "TPROXY", "--on-port", port,
+                             "--tproxy-mark", mark, NULL};
+        const char *udp[] = {"-t", "mangle", "-A", TETHER_CHAIN, "-i", iface,
+                             "-p", "udp", "-j", "TPROXY", "--on-port", port,
+                             "--tproxy-mark", mark, NULL};
+        if (run_iptables(family, tcp) != 0 ||
+            run_iptables(family, udp) != 0) {
+            log_msg("cannot add tether TPROXY rules for %s (family=%d)",
+                    iface, family);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+/*
+ * Tethered DNS cannot use the loopback listener unless the kernel accepts
+ * 127.0.0.0/8 on a non-loopback interface. DNAT the queries to the core's
+ * listener and guard INPUT: only traffic to that listener is accepted, every
+ * other attempt to reach loopback from a tether client is dropped.
+ */
+static bool install_tether_dns_guard(const char *dest) {
+    const char *colon = strrchr(dest, ':');
+    if (colon == NULL || colon == dest || colon[1] == '\0') {
+        log_msg("tether: unusable DNS destination %s", dest);
+        return false;
+    }
+    char host[64];
+    size_t host_len = (size_t) (colon - dest);
+    if (host_len >= sizeof(host)) {
+        return false;
+    }
+    memcpy(host, dest, host_len);
+    host[host_len] = '\0';
+    const char *port = colon + 1;
+
+    bool ok = true;
+    const char *create[] = {"-t", "nat", "-N", TETHER_DNS_CHAIN, NULL};
+    run_iptables(4, create);
+    const char *flush[] = {"-t", "nat", "-F", TETHER_DNS_CHAIN, NULL};
+    run_iptables(4, flush);
+    if (!ensure_pre_hook(4, "nat", "PREROUTING", TETHER_DNS_CHAIN)) {
+        ok = false;
+    }
+
+    const char *input_create[] = {"-t", "filter", "-N", TETHER_IN_CHAIN, NULL};
+    run_iptables(4, input_create);
+    const char *input_flush[] = {"-t", "filter", "-F", TETHER_IN_CHAIN, NULL};
+    run_iptables(4, input_flush);
+    if (!ensure_pre_hook(4, "filter", "INPUT", TETHER_IN_CHAIN)) {
+        ok = false;
+    }
+
+    char cidr[80];
+    snprintf(cidr, sizeof(cidr), "%s/32", host);
+    for (size_t i = 0;
+         i < sizeof(g_tether_patterns) / sizeof(g_tether_patterns[0]); i++) {
+        const char *iface = g_tether_patterns[i];
+        const char *dnat_udp[] = {"-t", "nat", "-A", TETHER_DNS_CHAIN, "-i",
+                                  iface, "-p", "udp", "--dport", "53", "-j",
+                                  "DNAT", "--to-destination", dest, NULL};
+        const char *dnat_tcp[] = {"-t", "nat", "-A", TETHER_DNS_CHAIN, "-i",
+                                  iface, "-p", "tcp", "--dport", "53", "-j",
+                                  "DNAT", "--to-destination", dest, NULL};
+        if (run_iptables(4, dnat_udp) != 0 ||
+            run_iptables(4, dnat_tcp) != 0) {
+            log_msg("cannot DNAT tether DNS for %s", iface);
+            ok = false;
+        }
+        const char *accept_udp[] = {"-t", "filter", "-A", TETHER_IN_CHAIN,
+                                    "-i", iface, "-d", cidr, "-p", "udp",
+                                    "--dport", port, "-j", "ACCEPT", NULL};
+        const char *accept_tcp[] = {"-t", "filter", "-A", TETHER_IN_CHAIN,
+                                    "-i", iface, "-d", cidr, "-p", "tcp",
+                                    "--dport", port, "-j", "ACCEPT", NULL};
+        const char *drop_loop[] = {"-t", "filter", "-A", TETHER_IN_CHAIN, "-i",
+                                   iface, "-d", "127.0.0.0/8", "-j", "DROP",
+                                   NULL};
+        if (run_iptables(4, accept_udp) != 0 ||
+            run_iptables(4, accept_tcp) != 0 ||
+            run_iptables(4, drop_loop) != 0) {
+            log_msg("cannot install tether DNS INPUT guard for %s", iface);
+            ok = false;
+        }
+    }
+    if (ok) {
+        log_msg("tether DNS hijack installed: -> %s", dest);
+    }
+    return ok;
+}
+
+static bool install_tether_rules(const char *port, const char *dns) {
+    bool ok = true;
+    char dest[128] = {0};
+    bool dns_hijack = dns_destination(dns, dest, sizeof(dest));
+    if (!dns_hijack) {
+        log_msg("tether: core DNS listener unavailable, DNS goes through TPROXY");
+    }
+
+    if (!install_tether_family(4, port, dns_hijack)) {
+        ok = false;
+    }
+    if (!install_tether_family(6, port, false)) {
+        ok = false;
+    }
+
+    /* Marked forwarded packets are looked up in a dedicated table that
+     * resolves everything to loopback, where the transparent listener
+     * accepts them with their original destination. */
+    char mark[64];
+    snprintf(mark, sizeof(mark), "%s/%s", TETHER_MARK, TETHER_MARK_MASK);
+    const char *rule4[] = {"rule", "add", "pref", PREF_TETHER4, "fwmark", mark,
+                           "lookup", TETHER_TABLE, NULL};
+    const char *route4[] = {"route", "add", "local", "default", "dev", "lo",
+                            "table", TETHER_TABLE, NULL};
+    if (run_ip(4, rule4) != 0 || run_ip(4, route4) != 0) {
+        log_msg("cannot install IPv4 tether policy routing");
+        ok = false;
+    }
+    const char *rule6[] = {"rule", "add", "pref", PREF_TETHER6, "fwmark", mark,
+                           "lookup", TETHER_TABLE, NULL};
+    const char *route6[] = {"route", "add", "local", "default", "dev", "lo",
+                            "table", TETHER_TABLE, NULL};
+    if (run_ip(6, rule6) != 0 || run_ip(6, route6) != 0) {
+        log_msg("cannot install IPv6 tether policy routing");
+        ok = false;
+    }
+
+    if (dns_hijack && !install_tether_dns_guard(dest)) {
+        ok = false;
+    }
+
+    /* Trust the kernel, not the command exit codes. */
+    const char *check4[] = {"-t", "mangle", "-C", "PREROUTING", "-j",
+                            TETHER_CHAIN, NULL};
+    const char *check6[] = {"-t", "mangle", "-C", "PREROUTING", "-j",
+                            TETHER_CHAIN, NULL};
+    const char *check_tcp[] = {"-t", "mangle", "-C", TETHER_CHAIN, "-i",
+                               g_tether_patterns[0], "-p", "tcp", "-j",
+                               "TPROXY", "--on-port", port, "--tproxy-mark",
+                               mark, NULL};
+    bool verify_ok = run_iptables(4, check4) == 0 &&
+                     run_iptables(6, check6) == 0 &&
+                     run_iptables(4, check_tcp) == 0;
+    if (dns_hijack) {
+        const char *check_dns[] = {"-t", "nat", "-C", "PREROUTING", "-j",
+                                   TETHER_DNS_CHAIN, NULL};
+        const char *check_input[] = {"-t", "filter", "-C", "INPUT", "-j",
+                                     TETHER_IN_CHAIN, NULL};
+        verify_ok = verify_ok && run_iptables(4, check_dns) == 0 &&
+                    run_iptables(4, check_input) == 0;
+    }
+    if (!verify_ok) {
+        log_msg("tether rule verification failed");
+        ok = false;
+    }
+    if (ok) {
+        log_msg("tether rules installed: port=%s dns=%s", port,
+                dns_hijack ? dest : "tproxy");
+    }
+    return ok;
+}
+
 static bool wait_for_child_port(int port, int timeout_ms) {
     int waited = 0;
     while (!g_stop && waited < timeout_ms) {
@@ -2183,6 +2621,120 @@ static void monitor_app_child(pid_t app_pid) {
         }
         sleep_ms(1000);
     }
+}
+
+/*
+ * The hotspot interface can be created after this helper starts, so the
+ * route_localnet scan has to run periodically; a new AP would otherwise
+ * DNAT its DNS to a loopback address the kernel refuses to deliver.
+ */
+static void monitor_tether(pid_t app_pid) {
+    int ticks = 0;
+    while (!g_stop) {
+        if (kill(app_pid, 0) != 0 && errno == ESRCH) {
+            log_msg("app pid %d is gone", (int) app_pid);
+            break;
+        }
+        if (!child_alive()) {
+            write_error("tether proxy child exited; see hev-tproxy.log");
+            break;
+        }
+        if (ticks % 5 == 0) {
+            refresh_tether_sysctls();
+        }
+        ticks++;
+        sleep_ms(1000);
+    }
+}
+
+static int cmd_tether(int argc, char **argv) {
+    if (argc < 8) {
+        fprintf(stderr,
+                "usage: %s tether <work> <mixed> <port> <uid> <pid> "
+                "<hev-tproxy-binary> [dns]\n",
+                argv[0]);
+        return 2;
+    }
+
+    const char *work = argv[2];
+    const char *mixed_text = argv[3];
+    const char *port_text = argv[4];
+    const char *uid = argv[5];
+    const char *pid_text = argv[6];
+    const char *binary = argv[7];
+    const char *dns = argc > 8 ? argv[8] : "";
+
+    g_scope = CLEAN_TETHER;
+    snprintf(g_work, sizeof(g_work), "%s", work);
+    open_log();
+    install_signals();
+
+    long mixed_port;
+    long port_value;
+    long uid_value;
+    long pid_value;
+    if (!parse_int(mixed_text, 1, 65535, &mixed_port)) {
+        fail("invalid mixed port: %s", mixed_text);
+    }
+    if (!parse_int(port_text, 1, 65535, &port_value)) {
+        fail("invalid tether port: %s", port_text);
+    }
+    if (!parse_int(uid, 1, 2147483646L, &uid_value)) {
+        fail("invalid app uid: %s", uid);
+    }
+    if (!parse_int(pid_text, 2, 4194304, &pid_value)) {
+        fail("invalid app pid: %s", pid_text);
+    }
+    if (access(binary, X_OK) != 0) {
+        fail("tether binary is not executable: %s", binary);
+    }
+
+    /* The tether work dir has its own pid files, so a stale helper from the
+     * previous run only affects the tether rules; never touch the main
+     * backend's chains here. */
+    char child_pid_path[PATH_MAX];
+    snprintf(child_pid_path, sizeof(child_pid_path),
+             "%s/root-tether-child.pid", g_work);
+    kill_pid_file(child_pid_path, "hev-socks5-tproxy");
+    unlink(child_pid_path);
+    cleanup_rules(CLEAN_TETHER);
+
+    char config_path[PATH_MAX];
+    snprintf(config_path, sizeof(config_path), "%s/hev-tproxy.yml", g_work);
+    write_tproxy_config(config_path, mixed_port, port_value, "");
+    write_owner_pid_file("root-tether.pid");
+
+    char log_path[PATH_MAX];
+    snprintf(log_path, sizeof(log_path), "%s/hev-tproxy.log", g_work);
+    char *child_argv[] = {(char *) binary, config_path, NULL};
+    log_msg("starting tether listener on port %ld (socks 127.0.0.1:%ld)",
+            port_value, mixed_port);
+    pid_t child = spawn_child(child_argv, log_path);
+    if (child < 0) {
+        log_file_tail(log_path, 6);
+        fail("cannot start tether listener");
+    }
+    FILE *child_file = fopen(child_pid_path, "w");
+    if (child_file) {
+        fprintf(child_file, "%d\n", (int) child);
+        fclose(child_file);
+    }
+
+    if (!wait_for_child_port((int) port_value, 20000)) {
+        log_file_tail(log_path, 6);
+        fail("tether listener did not listen on port %ld", port_value);
+    }
+    if (!install_tether_rules(port_text, dns)) {
+        fail("cannot install essential tether rules; see root-tun.log");
+    }
+    refresh_tether_sysctls();
+
+    write_ready_file("root-tether.ready");
+    log_msg("ready (tether)");
+    monitor_tether((pid_t) pid_value);
+
+    cleanup_all();
+    return 0;
 }
 
 static int cmd_redir(int argc, char **argv) {
@@ -2708,10 +3260,12 @@ static int cmd_run(int argc, char **argv) {
 
 static int cmd_cleanup(int argc, char **argv) {
     if (argc < 3) {
-        fprintf(stderr, "usage: %s cleanup <work>\n", argv[0]);
+        fprintf(stderr, "usage: %s cleanup <work> [tether]\n", argv[0]);
         return 2;
     }
     snprintf(g_work, sizeof(g_work), "%s", argv[2]);
+    g_scope = argc > 3 && strcmp(argv[3], "tether") == 0 ? CLEAN_TETHER
+                                                          : CLEAN_ALL;
     open_log();
     install_signals();
     cleanup_all();
@@ -2734,6 +3288,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "hybrid") == 0) {
         return cmd_hybrid(argc, argv);
+    }
+    if (strcmp(argv[1], "tether") == 0) {
+        return cmd_tether(argc, argv);
     }
     if (strcmp(argv[1], "bpf2socks") == 0) {
         return cmd_bpf2socks(argc, argv);

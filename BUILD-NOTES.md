@@ -1995,3 +1995,61 @@ Gradle 把它们打进单一 APK，manifest 的 native-code 因此列出三个 A
 - bot5 日志确认
   `tg outbox sent (name=Bettbox-1.20.4-root.35-arm64-v8a-slim.apk,
   bytes=50796289)` 于 2026-12-13 09:49:00 UTC。
+
+## root.36 — 热点 / USB / 蓝牙共享捕获（2026-12-13）
+
+需求：ROOT 模式此前只捕获手机自身流量（`OUTPUT`/本机 `PREROUTING` 的
+本机目标）；热点、USB 与蓝牙共享的客户端流量从 `PREROUTING` 进入，没有
+App UID，原有规则完全覆盖不到。
+
+实现（`patches/0035-root-tether-capture.patch` + `helper/root-tun.c`）：
+
+- 新增独立 `tether` 子命令，启动第二个 hev-socks5-tproxy（默认端口
+  7896），与主捕获后端并行；两者使用不同的 port、mark/table/prefs
+  （`0x5442/0xffff`、1089、8840/8841），互不清理对方的链。
+- 对 `ap+`、`swlan+`、`softap+`、`rndis+`、`usb+`、`ncm+`、`bt-pan`
+  在 mangle PREROUTING 最前面挂 `BETTBOX_TETHER`，TCP/UDP 均 TPROXY；
+  私网、链路本地、组播、广播、DHCP/mDNS 目标直接 RETURN。
+- IPv4 DNS 在 nat PREROUTING DNAT 到核心回环监听；对匹配接口写
+  `route_localnet=1`，并用 filter INPUT 链只放行该 DNS，其他 127/8
+  访问 DROP。IPv6 不做回环 DNAT，公网 DNS 仍由 TPROXY 捕获。
+- 每 5 秒扫描 `/proc/net/dev`（不用 `/sys/class/net`，保证跟随网络
+  命名空间）发现新热点接口并补 `route_localnet`；停止或清理时扫描同样
+  的接口前缀恢复为 0，避免残留 loopback 访问面。
+- Kotlin 侧 `RootPlugin.startTether` 读取 Flutter 偏好
+  `flutter.root_tether_capture`（设置项默认 false），在主核心启动成功后
+  启动；后端热切换后重启 tether。失败只记 `appWarn`，不影响主代理。
+  停止顺序为 tether → 主后端。
+- Dart 设置项「热点共享捕获」仅在 ROOT 模式显示；修改后沿用重启提示，
+  不做运行中热切换。未实现按客户端 MAC 过滤。
+
+验证：
+
+- 在 `unshare -n` 网络命名空间里加载真实 helper，实际安装并检查：
+  IPv4/IPv6 TPROXY、`BETTBOX_TETHER` PREROUTING hook、DNS DNAT、
+  INPUT ACCEPT/DROP、IPv4/IPv6 策略路由与表 1089。
+- 同一命名空间执行真实 `CLEAN_TETHER`：三条 hook 与 policy rule 全部
+  移除，`route_localnet` 从 1 恢复为 0。
+- `scripts/test-root-access.sh` 全部通过；既有断言限定在
+  `BETTBOX_TUN`，避免把 tether 链误判为残留。
+- 补丁栈重放 35/35；`verify-apk.sh` 与 `--slim` 全过：包名、版本、
+  单一 `arm64-v8a`、v2 签名、zipalign `-P 16 4`、14 个 arm64 库
+  16 KB ELF 对齐、helper 存在。
+- 构建环境：Flutter 3.47.9（Dart 3.13.7）、NDK 28.2.13676358、JDK 21。
+  APK 内 helper 73,552 字节，sha256
+  `a6a9a4bc1d6ae833dd8cec509f2c0b2942d066549570f3c2a32f31a06bfd41ee`，
+  LOAD 对齐 `0x4000`。
+
+交付 APK（2026-12-13，slim 已发送）：
+
+- full: `Bettbox-1.20.4-root.36-arm64-v8a.apk`, 50,747,198 字节,
+  sha256 `22089bc63bb6b46ce8b63e5790569604477f372368cee62dde1166803bf3d279`；
+  v2 签名, cert SHA-256 `857b5056…1278b9`。
+- slim（已发送）: `Bettbox-1.20.4-root.36-arm64-v8a-slim.apk`,
+  50,800,385 字节, sha256 `764cb1335dac3675a4f8e11ec074ec2b7d0da01719afae28b053836ffb5a29ad`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，native-code 仅 `arm64-v8a`。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.36`,
+  versionCode `2026120937`。
+- bot5 日志确认
+  `tg outbox sent (name=Bettbox-1.20.4-root.36-arm64-v8a-slim.apk,
+  bytes=50800385)` 于 2026-12-13 10:42:23 UTC。

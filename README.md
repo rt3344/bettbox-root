@@ -50,6 +50,23 @@ TUN 复用核心自己的 TUN 栈，REDIRECT/hybrid 的 IPv4 TCP 保留原始五
 TUN2SOCKS、TPROXY/hybrid 的 TCP/UDP 与 BPF2SOCKS 由 hev/bpf2socks 用
 `uid:` SOCKS5 用户名（附带 helper 每次启动生成的令牌）交给核心。
 
+### 热点 / USB 共享捕获（root.36）
+
+设置 → 网络 → 「热点共享捕获」在 ROOT 模式下可选，默认关闭。开启并重启
+VPN 后，热点、USB 与蓝牙共享客户端发往 `ap+`、`swlan+`、`softap+`、
+`rndis+`、`usb+`、`ncm+`、`bt-pan` 的 TCP/UDP 会在 PREROUTING 被独立
+TPROXY 到 7896 端口，再交给同一个核心的 mixed 端口；本机捕获后端不变。
+
+- 独立 helper、mark/table/prefs（`0x5442`、1089、8840/8841）与主捕获
+  隔离；热点捕获启动失败只记警告，主代理继续工作。
+- IPv4 DNS 在 nat PREROUTING DNAT 到核心回环监听；只对上述接口临时打开
+  `route_localnet`，并用 INPUT 链只允许该 DNS、丢弃其他 127/8 访问。
+- IPv6 不做回环 DNAT：公网 DNS 仍走 TPROXY；链路本地/ULA、私网、组播、
+  DHCP 等本地目标直接放行。
+- 每 5 秒扫描一次接口，热点在 VPN 启动后才创建也能生效；停止 VPN 时
+  一并清理规则与 `route_localnet`。
+- 不代理 ICMP；未实现按客户端 MAC 过滤。
+
 ### 按应用分流（root.28）与热生效（root.29）
 
 设置页的「访问控制」在 ROOT 模式下不再被忽略。App 启动时把包名解析成
@@ -112,8 +129,9 @@ App 自身 UID 和 root 始终绕过捕获，避免核心自己的 dial 回环�
 配置、路由规则和主界面布局都没有改动。补丁栈里明确改变现有用户可见
 行为的有：
 
-- **设置 → 网络**：新增「ROOT 模式」开关与「ROOT 后端」选择（仅
-  Android，且只有开启 ROOT 后显示）。运行中切换后端会热切换捕获层，
+- **设置 → 网络**：新增「ROOT 模式」开关、「ROOT 后端」选择与「热点共享
+  捕获」开关（仅 Android，且只有开启 ROOT 后显示）。热点开关默认关闭，
+  修改后提示重启 VPN。运行中切换后端会热切换捕获层，
   成功才保存选择；失败保留原后端。请求 `redir` 而当前网络纯 IPv6 时，
   实际使用 TUN2SOCKS，但设置仍保留用户选择；IPv4 恢复后不会自动切回，
   重启代理或手动切换时按当时网络重新判断。
@@ -319,6 +337,10 @@ git format-patch --binary --no-signature -o ../BettboxRoot/patches \
 - root.32 的 root helper 误按 4KB 页对齐链接，Android 15 的 16KB 页
   设备上 TUN(ROOT) 可能启动失败并回退 TUN2SOCKS；root.33 起固定
   16KB 对齐，并在构建时校验包内所有 arm64 原生库。
+- 热点共享捕获只覆盖上述接口转发的 TCP/UDP，不代理 ICMP；IPv4 DNS 被
+  DNAT 到核心，IPv6 的链路本地/ULA DNS 与 DHCP、mDNS、组播等本地目标
+  仍直连。未提供按客户端 MAC 过滤，需要限制客户端时请使用系统热点设置
+  或第三方防火墙。
 - ICMP 不走代理；TUN2SOCKS、TUN (ROOT)、TPROXY 与 hybrid 已同时劫持
   IPv4/IPv6 DNS；纯 REDIRECT 不能代理 IPv6（TCP/UDP 443/DNS 被 REJECT，
   强制回落 IPv4）。root.30/root.31 起，当前网络仅有 IPv6 而没有 IPv4 时，

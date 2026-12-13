@@ -10,7 +10,7 @@
 - 从 root.28 起每次交付：提交源码后打 annotated tag `root.N`，tag message
   记录 versionCode 与全量/slim 产物的 sha256。
 - `work/` 与 `dist/` 是可重建的构建缓存与产物，不进入 git。
-- root.1–root.35 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
+- root.1–root.36 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
   对应小节；导入前的真实代码提交历史见 `history/`。
 
 ## 补丁栈索引
@@ -51,6 +51,7 @@
 | 0032 | `0032-root-switch-noncancel.patch` | root: finish automatic backend swap when a network update cancels the check |
 | 0033 | `0033-root-arm64-only.patch` | root: package only arm64-v8a |
 | 0034 | `0034-root-access-reload-tip.patch` | root: suppress restart tip after access-control reload |
+| 0035 | `0035-root-tether-capture.patch` | root: proxy hotspot and USB tethering clients |
 
 root.33 不含新补丁，只修复 helper 的 16KB 页对齐并在构建时校验全部
 arm64 原生库。
@@ -65,7 +66,26 @@ root.35 起 0008 只保留连接历史的诊断日志与异常兜底，不再修
 访问控制热重载后不再显示「重启 VPN」；VpnService 模式仍保留原提示
 （应用列表在 `VpnService.Builder` 中必须重建）。
 
+root.36 新增 0035：ROOT 模式可选的「热点共享捕获」。它为热点、USB 与
+蓝牙共享客户端单独启动一个 hev-socks5-tproxy（端口 7896、mark
+`0x5442`、路由表 1089），在 PREROUTING 对 `ap+`/`swlan+`/`softap+`/
+`rndis+`/`usb+`/`ncm+`/`bt-pan` 做 TCP/UDP TPROXY；IPv4 DNS 在 nat
+PREROUTING DNAT 到核心回环监听，并按接口临时打开 `route_localnet`，
+再用 INPUT 链只放行该 DNS、丢弃其余 127/8 访问。设置中默认关闭，切换后
+需重启 VPN；主捕获后端不受影响，tether helper 失败只记警告。
+
 ## 最近交付
+
+root.36（2026-12-13），tag `root.36`：
+
+- 新增 0035：ROOT 模式的「热点共享捕获」（默认关闭）。热点/USB/蓝牙
+  客户端使用独立 TPROXY 监听，支持 TCP、UDP 与 IPv4 DNS 劫持；主捕获
+  后端和按应用分流不受影响。
+- full `Bettbox-1.20.4-root.36-arm64-v8a.apk`，50,747,198 B，sha256
+  `22089bc63bb6b46ce8b63e5790569604477f372368cee62dde1166803bf3d279`
+- slim `Bettbox-1.20.4-root.36-arm64-v8a-slim.apk`，50,800,385 B，sha256
+  `764cb1335dac3675a4f8e11ec074ec2b7d0da01719afae28b053836ffb5a29ad`
+- versionCode `2026120937`，cert SHA-256 `857b5056…1278b9`
 
 root.35（2026-12-13），tag `root.35`：
 

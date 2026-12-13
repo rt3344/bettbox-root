@@ -1,0 +1,610 @@
+From 1c5bdd7cbe067b3c5e0633e5fa0e3d9bc5a5e1c7 Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:33:11 +0000
+Subject: [PATCH] root: proxy hotspot and USB tethering clients
+
+---
+ .../com/appshub/bettbox/plugins/RootPlugin.kt | 236 ++++++++++++++++++
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  |  24 ++
+ arb/intl_en.arb                               |   2 +
+ arb/intl_zh_CN.arb                            |   2 +
+ arb/intl_zh_TC.arb                            |   2 +
+ lib/l10n/intl/messages_en.dart                |   9 +
+ lib/l10n/intl/messages_zh_CN.dart             |   9 +
+ lib/l10n/intl/messages_zh_TC.dart             |   9 +
+ lib/l10n/l10n.dart                            |  45 ++++
+ lib/views/config/network.dart                 |  60 ++++-
+ 10 files changed, 397 insertions(+), 1 deletion(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index b74c1ef..dfcf497 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -1,5 +1,6 @@
+ package com.appshub.bettbox.plugins
+ 
++import android.content.Context
+ import android.net.LocalServerSocket
+ import android.os.Process
+ import android.util.Log
+@@ -66,9 +67,12 @@ object RootPlugin {
+     private const val TUN_TMP_BINARY = "/data/local/tmp/bettbox-root-tun"
+     private const val TPROXY_TMP_BINARY = "/data/local/tmp/bettbox-hev-tproxy"
+     private const val BPF2SOCKS_TMP_BINARY = "/data/local/tmp/bettbox-bpf2socks"
++    private const val TETHER_TMP_BINARY = "/data/local/tmp/bettbox-root-tun-tether"
++    private const val TETHER_TPROXY_TMP_BINARY = "/data/local/tmp/bettbox-hev-tproxy-tether"
+     private const val DEFAULT_MIXED_PORT = 7890
+     private const val DEFAULT_REDIR_PORT = 7894
+     private const val DEFAULT_TPROXY_PORT = 7895
++    private const val DEFAULT_TETHER_PORT = 7896
+     private const val DEFAULT_BPF_BRIDGE_PORT = 65532
+     private const val DEFAULT_IPV4 = "198.51.100.1/30"
+     private const val DEFAULT_DNS = "198.51.100.2"
+@@ -87,13 +91,18 @@ object RootPlugin {
+     private const val HYBRID_CHILD_PID_FILE = "root-hybrid-child.pid"
+     private const val BPF2SOCKS_PID_FILE = "root-bpf2socks.pid"
+     private const val BPF2SOCKS_CHILD_PID_FILE = "root-bpf2socks-child.pid"
++    private const val TETHER_PID_FILE = "root-tether.pid"
++    private const val TETHER_CHILD_PID_FILE = "root-tether-child.pid"
+     private const val READY_FILE_TUN = "root-tun.ready"
+     private const val READY_FILE_REDIR = "root-redir.ready"
+     private const val READY_FILE_TPROXY = "root-tproxy.ready"
+     private const val READY_FILE_HYBRID = "root-hybrid.ready"
+     private const val READY_FILE_BPF2SOCKS = "root-bpf2socks.ready"
+     private const val READY_FILE_T2S = "root-t2s.ready"
++    private const val READY_FILE_TETHER = "root-tether.ready"
+     private const val STATUS_FILE = "root.status"
++    private const val TETHER_DIR = "tether"
++    private const val TETHER_PREF = "flutter.root_tether_capture"
+ 
+     /** Serializes start/stop so two backend starts cannot run at once. */
+     private val lifecycle = Mutex()
+@@ -163,8 +172,19 @@ object RootPlugin {
+     @Volatile
+     private var bpf2socksOutput = StringBuilder()
+ 
++    @Volatile
++    private var tetherMode = false
++
++    @Volatile
++    private var tetherHelper: java.lang.Process? = null
++
++    @Volatile
++    private var tetherOutput = StringBuilder()
++
+     fun isRunning(): Boolean = running
+ 
++    fun isTetherMode(): Boolean = tetherMode
++
+     fun isTunMode(): Boolean = tunMode
+ 
+     fun isRedirMode(): Boolean = redirMode || hybridMode
+@@ -243,6 +263,135 @@ object RootPlugin {
+         }
+     }
+ 
++    /**
++     * Starts the independent tether capture helper. It is intentionally
++     * separate from the five local backends: tethered clients arrive on
++     * PREROUTING, have no app UID and use their own TPROXY listener, so the
++     * main backend (TUN, REDIRECT, TPROXY, ...) keeps working unchanged.
++     *
++     * Failure is non-fatal; the caller only logs a warning. The preference is
++     * read here instead of being part of VpnOptions so toggling it does not
++     * invalidate the config model or trigger a backend swap.
++     */
++    suspend fun startTether(options: VpnOptions): Boolean = withContext(Dispatchers.IO) {
++        if (!options.rootMode) return@withContext false
++        if (!tetherCaptureEnabled()) return@withContext false
++        lifecycle.withLock {
++            if (!running) return@withContext false
++            startTetherLocked(options)
++        }
++    }
++
++    private fun tetherCaptureEnabled(): Boolean = runCatching {
++        BettboxApplication.getAppContext()
++            .getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
++            .getBoolean(TETHER_PREF, false)
++    }.getOrDefault(false)
++
++    private suspend fun startTetherLocked(options: VpnOptions): Boolean {
++        val context = BettboxApplication.getAppContext()
++        val workDir = File(context.filesDir, "root/$TETHER_DIR").apply { mkdirs() }
++        val binary = File(context.applicationInfo.nativeLibraryDir, TUN_BINARY)
++        val tproxy = File(context.applicationInfo.nativeLibraryDir, TPROXY_BINARY)
++        val readyFile = File(workDir, READY_FILE_TETHER)
++        val statusFile = File(workDir, STATUS_FILE)
++        val pidFile = File(workDir, TETHER_PID_FILE)
++        val childPidFile = File(workDir, TETHER_CHILD_PID_FILE)
++
++        // Stop the previous helper before overwriting its binary: writing to
++        // a running executable fails with ETXTBSY.
++        stopTetherLocked(workDir, blocking = true)
++
++        if (!binary.exists()) {
++            ServicePlugin.appWarn(TAG, "Root tether helper missing: ${binary.absolutePath}")
++            return false
++        }
++        if (!tproxy.exists()) {
++            ServicePlugin.appWarn(TAG, "Root tether proxy missing: ${tproxy.absolutePath}")
++            return false
++        }
++        if (!installFile(binary, TETHER_TMP_BINARY, "tether helper")) return false
++        if (!installFile(tproxy, TETHER_TPROXY_TMP_BINARY, "tether proxy")) return false
++        runTetherCleanup(workDir)
++
++        val mixedPort = options.port.takeIf { it in 1..65535 } ?: DEFAULT_MIXED_PORT
++        if (!waitForLocalPort(mixedPort)) {
++            ServicePlugin.appWarn(
++                TAG,
++                "Core is not listening on 127.0.0.1:$mixedPort; tether capture skipped"
++            )
++            return false
++        }
++        val dns = waitForDnsListen().v4
++        val uid = Process.myUid().toString()
++        val pid = Process.myPid().toString()
++
++        val command = buildString {
++            append(shellQuote(TETHER_TMP_BINARY))
++            append(" tether ")
++            append(shellQuote(workDir.absolutePath))
++            append(' ').append(shellQuote(mixedPort.toString()))
++            append(' ').append(shellQuote(DEFAULT_TETHER_PORT.toString()))
++            append(' ').append(shellQuote(uid))
++            append(' ').append(shellQuote(pid))
++            append(' ').append(shellQuote(TETHER_TPROXY_TMP_BINARY))
++            append(' ').append(shellQuote(dns))
++        }
++
++        Log.i(
++            TAG,
++            "Root tether DNS listener: ${dns.ifBlank { "(none)" }}"
++        )
++        Log.i(TAG, "Starting root tether capture: $command")
++        val child = try {
++            ProcessBuilder("su", "-c", command)
++                .redirectErrorStream(true)
++                .start()
++        } catch (e: Exception) {
++            ServicePlugin.appWarn(TAG, "Unable to run su for tether capture: ${e.message}")
++            return false
++        }
++        tetherHelper = child
++        tetherOutput = StringBuilder()
++        captureOutput(child, tetherOutput)
++
++        val deadline = System.currentTimeMillis() + PROXY_READY_TIMEOUT_MS
++        while (System.currentTimeMillis() < deadline) {
++            if (readyFile.exists()) {
++                tetherMode = true
++                val helperLog = tetherLogTail(workDir)
++                if (helperLog.isNotBlank()) {
++                    ServicePlugin.appWarn(TAG, "Root tether helper: $helperLog")
++                }
++                ServicePlugin.appWarn(TAG, "Root tether capture started")
++                scheduleTetherCounters()
++                return true
++            }
++            readError(statusFile)?.let {
++                ServicePlugin.appWarn(TAG, "Root tether helper failed: $it")
++                stopTetherLocked(workDir, blocking = true)
++                return false
++            }
++            if (!child.isAlive) {
++                val detail = tetherLogTail(workDir).ifBlank {
++                    synchronized(tetherOutput) { tetherOutput.toString().trim() }
++                }
++                ServicePlugin.appWarn(
++                    TAG,
++                    "Root tether helper exited before ready" +
++                        (if (detail.isBlank()) "" else ": $detail")
++                )
++                stopTetherLocked(workDir, blocking = true)
++                return false
++            }
++            delay(100)
++        }
++
++        ServicePlugin.appWarn(TAG, "Root tether capture did not become ready in time")
++        stopTetherLocked(workDir, blocking = true)
++        return false
++    }
++
+     /**
+      * Called by VpnPlugin after Core.startTun for the TUN(ROOT) backend.
+      * Writes the go file the helper waits for, then blocks until policy
+@@ -1182,6 +1331,45 @@ object RootPlugin {
+         }.apply { isDaemon = true }.start()
+     }
+ 
++    /**
++     * Tether diagnostics: the mangle chain proves forwarded TCP/UDP reaches
++     * TPROXY, the nat chain proves DNS was DNATed, and the INPUT guard proves
++     * the loopback exception is installed. Dump all three after start.
++     */
++    private fun scheduleTetherCounters() {
++        Thread {
++            try {
++                Thread.sleep(8_000)
++            } catch (_: InterruptedException) {
++                return@Thread
++            }
++            if (!tetherMode) return@Thread
++            val mangle = runSuCapture(
++                "iptables -t mangle -L BETTBOX_TETHER -n -v 2>&1 | head -20",
++                6
++            ).replace('\n', ' ').take(1200)
++            if (mangle.isNotBlank()) {
++                ServicePlugin.appWarn(TAG, "Root tether counters: $mangle")
++            }
++            val dns = runSuCapture(
++                "iptables -t nat -L BETTBOX_TETHER_DNS -n -v 2>&1 | head -12; " +
++                    "iptables -t filter -L BETTBOX_TETHER_IN -n -v 2>&1 | head -12",
++                6
++            ).replace('\n', ' ').take(1200)
++            if (dns.isNotBlank()) {
++                ServicePlugin.appWarn(TAG, "Root tether DNS guard: $dns")
++            }
++            val rules = runSuCapture(
++                "ip rule show 2>&1 | grep -E '8840|8841' | head -4; " +
++                    "ip -6 rule show 2>&1 | grep -E '8840|8841' | head -4",
++                6
++            ).replace('\n', ' ').take(400)
++            if (rules.isNotBlank()) {
++                ServicePlugin.appWarn(TAG, "Root tether policy: $rules")
++            }
++        }.apply { isDaemon = true }.start()
++    }
++
+     private fun runRootCleanup(workDir: File, timeoutSeconds: Long = 8) {
+         runSu(
+             "if [ -x ${shellQuote(TUN_TMP_BINARY)} ]; then " +
+@@ -1191,6 +1379,19 @@ object RootPlugin {
+         )
+     }
+ 
++    private fun runTetherCleanup(workDir: File, timeoutSeconds: Long = 35) {
++        runSu(
++            "if [ -x ${shellQuote(TETHER_TMP_BINARY)} ]; then " +
++                "${shellQuote(TETHER_TMP_BINARY)} cleanup ${shellQuote(workDir.absolutePath)} tether " +
++                ">/dev/null 2>&1; fi",
++            timeoutSeconds
++        )
++    }
++
++    private fun tetherLogTail(workDir: File): String = runCatching {
++        File(workDir, "hev-tproxy.log").readLines().takeLast(4).joinToString(" | ")
++    }.getOrDefault("")
++
+     private fun tproxyLogTail(workDir: File): String = runCatching {
+         File(workDir, "hev-tproxy.log").readLines().takeLast(4).joinToString(" | ")
+     }.getOrDefault("")
+@@ -1384,6 +1585,37 @@ object RootPlugin {
+         bpf2socksMode = false
+     }
+ 
++    /**
++     * Stops only the tether helper. Its work dir and rule scope are separate
++     * from the main backend, so this never touches the phone's own capture.
++     */
++    private fun stopTetherLocked(workDir: File, blocking: Boolean) {
++        val pidFile = File(workDir, TETHER_PID_FILE)
++        val childPidFile = File(workDir, TETHER_CHILD_PID_FILE)
++        val hadTether = tetherMode || tetherHelper != null ||
++            pidFile.exists() || childPidFile.exists()
++
++        val childPid = runCatching { childPidFile.readText().trim().toInt() }.getOrNull()
++        killVerifiedPid(childPid, "hev-socks5-tproxy")
++        val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
++        killVerifiedPid(pid, "bettbox-root-tun")
++        val child = tetherHelper
++        tetherHelper = null
++        if (child != null) {
++            runCatching {
++                if (blocking) child.waitFor(4, TimeUnit.SECONDS)
++                if (child.isAlive) child.destroy()
++            }
++        }
++        if (hadTether) {
++            runTetherCleanup(workDir)
++        }
++        pidFile.delete()
++        childPidFile.delete()
++        File(workDir, READY_FILE_TETHER).delete()
++        tetherMode = false
++    }
++
+     private fun installScript(): Boolean {
+         val context = BettboxApplication.getAppContext()
+         val cached = File(context.filesDir, SCRIPT_NAME)
+@@ -1462,6 +1694,10 @@ object RootPlugin {
+         val context = BettboxApplication.getAppContext()
+         val workDir = File(context.filesDir, "root")
+ 
++        // Tether capture is independent of the local backend; stop it first
++        // so its dedicated chains and route_localnet are gone before the
++        // shared cleanup runs.
++        stopTetherLocked(File(workDir, TETHER_DIR), blocking)
+         stopTunCapture(workDir, blocking)
+         stopTun2Socks(workDir, blocking)
+         stopRedirCapture(workDir, blocking)
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index b826e95..f93739e 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -943,6 +943,18 @@ data object VpnPlugin {
+             }
+             true
+         }
++        if (started && currentOptions.rootMode) {
++            // Independent of the local backend: tethered clients use their
++            // own TPROXY listener. A failure must not take the VPN down.
++            try {
++                RootPlugin.startTether(currentOptions)
++            } catch (e: Exception) {
++                ServicePlugin.appWarn(
++                    "VpnPlugin",
++                    "Tether capture failed: ${e.message}"
++                )
++            }
++        }
+         onUpdateNetwork()
+         if (started) ServicePlugin.notifyRunStateChanged(RunState.START)
+     }
+@@ -1238,6 +1250,18 @@ data object VpnPlugin {
+         if (RootPlugin.isTunMode() || RootPlugin.isRedirMode()) {
+             RootUidResolver.ensureStarted(BettboxApplication.getAppContext())
+         }
++        // Tether capture is independent of the backend; restart it after the
++        // new capture is live so a backend swap never leaves it pointed at a
++        // mixed listener that is still coming up.
++        if (GlobalState.currentRunState == RunState.START) {
++            runCatching { RootPlugin.startTether(next) }
++                .onFailure {
++                    ServicePlugin.appWarn(
++                        "VpnPlugin",
++                        "Tether capture failed after backend switch: ${it.message}"
++                    )
++                }
++        }
+         return true
+     }
+ 
+diff --git a/arb/intl_en.arb b/arb/intl_en.arb
+index 1bf6efc..b5f8130 100644
+--- a/arb/intl_en.arb
++++ b/arb/intl_en.arb
+@@ -423,6 +423,8 @@
+   "rootMode": "ROOT mode",
+   "rootModeDesc": "Capture traffic with a root TUN instead of VpnService. Requires root access.",
+   "rootModeType": "ROOT backend",
++  "rootTether": "Tether capture",
++  "rootTetherDesc": "Proxy Wi-Fi hotspot and USB-tethered clients. Requires root access. Restart VPN after changing.",
+   "options": "Options",
+   "loopback": "Loopback Unlock",
+   "loopbackDesc": "UWP loopback unlocking tool",
+diff --git a/arb/intl_zh_CN.arb b/arb/intl_zh_CN.arb
+index 091d252..2c4b1ef 100644
+--- a/arb/intl_zh_CN.arb
++++ b/arb/intl_zh_CN.arb
+@@ -423,6 +423,8 @@
+   "rootMode": "ROOT 模式",
+   "rootModeDesc": "使用 root TUN 捕获流量（不走 VpnService），需要 root 权限。",
+   "rootModeType": "ROOT 后端",
++  "rootTether": "热点共享捕获",
++  "rootTetherDesc": "代理 Wi-Fi 热点和 USB 共享网络中的客户端，需要 root 权限。修改后请重启 VPN。",
+   "options": "选项",
+   "loopback": "回环解锁工具",
+   "loopbackDesc": "用于 UWP 回环解锁",
+diff --git a/arb/intl_zh_TC.arb b/arb/intl_zh_TC.arb
+index 68fc671..192412e 100644
+--- a/arb/intl_zh_TC.arb
++++ b/arb/intl_zh_TC.arb
+@@ -423,6 +423,8 @@
+   "rootMode": "ROOT 模式",
+   "rootModeDesc": "使用 root TUN 擷取流量（不走 VpnService），需要 root 權限。",
+   "rootModeType": "ROOT 後端",
++  "rootTether": "熱點分享擷取",
++  "rootTetherDesc": "代理 Wi-Fi 熱點和 USB 分享網路中的用戶端，需要 root 權限。修改後請重啟 VPN。",
+   "options": "選項",
+   "loopback": "迴環解鎖工具",
+   "loopbackDesc": "用於 UWP 迴環解鎖",
+diff --git a/lib/l10n/intl/messages_en.dart b/lib/l10n/intl/messages_en.dart
+index 7e1811c..378063b 100644
+--- a/lib/l10n/intl/messages_en.dart
++++ b/lib/l10n/intl/messages_en.dart
+@@ -2284,6 +2284,15 @@ class MessageLookup extends MessageLookupByLibrary {
+     "rightClickBehavior": MessageLookupByLibrary.simpleMessage("Right Click"),
+     "ring": MessageLookupByLibrary.simpleMessage("Ring"),
+     "ripple": MessageLookupByLibrary.simpleMessage("Ripple"),
++    "rootMode": MessageLookupByLibrary.simpleMessage("ROOT mode"),
++    "rootModeDesc": MessageLookupByLibrary.simpleMessage(
++      "Capture traffic with a root TUN instead of VpnService. Requires root access.",
++    ),
++    "rootModeType": MessageLookupByLibrary.simpleMessage("ROOT backend"),
++    "rootTether": MessageLookupByLibrary.simpleMessage("Tether capture"),
++    "rootTetherDesc": MessageLookupByLibrary.simpleMessage(
++      "Proxy Wi-Fi hotspot and USB-tethered clients. Requires root access. Restart VPN after changing.",
++    ),
+     "rotatingCircle": MessageLookupByLibrary.simpleMessage("Rotating Circle"),
+     "rotatingPlain": MessageLookupByLibrary.simpleMessage("Rotating Plain"),
+     "routeAddCount": m75,
+diff --git a/lib/l10n/intl/messages_zh_CN.dart b/lib/l10n/intl/messages_zh_CN.dart
+index 9a66eb8..9c5fa3b 100644
+--- a/lib/l10n/intl/messages_zh_CN.dart
++++ b/lib/l10n/intl/messages_zh_CN.dart
+@@ -1712,6 +1712,15 @@ class MessageLookup extends MessageLookupByLibrary {
+     "rightClickBehavior": MessageLookupByLibrary.simpleMessage("右键点击"),
+     "ring": MessageLookupByLibrary.simpleMessage("光环流转"),
+     "ripple": MessageLookupByLibrary.simpleMessage("水波荡漾"),
++    "rootMode": MessageLookupByLibrary.simpleMessage("ROOT 模式"),
++    "rootModeDesc": MessageLookupByLibrary.simpleMessage(
++      "使用 root TUN 捕获流量（不走 VpnService），需要 root 权限。",
++    ),
++    "rootModeType": MessageLookupByLibrary.simpleMessage("ROOT 后端"),
++    "rootTether": MessageLookupByLibrary.simpleMessage("热点共享捕获"),
++    "rootTetherDesc": MessageLookupByLibrary.simpleMessage(
++      "代理 Wi-Fi 热点和 USB 共享网络中的客户端，需要 root 权限。修改后请重启 VPN。",
++    ),
+     "rotatingCircle": MessageLookupByLibrary.simpleMessage("单圆自转"),
+     "rotatingPlain": MessageLookupByLibrary.simpleMessage("灵板翻转"),
+     "routeAddCount": m75,
+diff --git a/lib/l10n/intl/messages_zh_TC.dart b/lib/l10n/intl/messages_zh_TC.dart
+index 9a41201..96015c3 100644
+--- a/lib/l10n/intl/messages_zh_TC.dart
++++ b/lib/l10n/intl/messages_zh_TC.dart
+@@ -1722,6 +1722,15 @@ class MessageLookup extends MessageLookupByLibrary {
+     "rightClickBehavior": MessageLookupByLibrary.simpleMessage("右鍵點擊"),
+     "ring": MessageLookupByLibrary.simpleMessage("光環流轉"),
+     "ripple": MessageLookupByLibrary.simpleMessage("水波蕩漾"),
++    "rootMode": MessageLookupByLibrary.simpleMessage("ROOT 模式"),
++    "rootModeDesc": MessageLookupByLibrary.simpleMessage(
++      "使用 root TUN 擷取流量（不走 VpnService），需要 root 權限。",
++    ),
++    "rootModeType": MessageLookupByLibrary.simpleMessage("ROOT 後端"),
++    "rootTether": MessageLookupByLibrary.simpleMessage("熱點分享擷取"),
++    "rootTetherDesc": MessageLookupByLibrary.simpleMessage(
++      "代理 Wi-Fi 熱點和 USB 分享網路中的用戶端，需要 root 權限。修改後請重啟 VPN。",
++    ),
+     "rotatingCircle": MessageLookupByLibrary.simpleMessage("單圓自轉"),
+     "rotatingPlain": MessageLookupByLibrary.simpleMessage("靈板翻轉"),
+     "routeAddCount": m75,
+diff --git a/lib/l10n/l10n.dart b/lib/l10n/l10n.dart
+index a24233a..8fb4d32 100644
+--- a/lib/l10n/l10n.dart
++++ b/lib/l10n/l10n.dart
+@@ -3460,6 +3460,51 @@ class AppLocalizations {
+     );
+   }
+ 
++  /// `ROOT mode`
++  String get rootMode {
++    return Intl.message('ROOT mode', name: 'rootMode', desc: '', args: []);
++  }
++
++  /// `Capture traffic with a root TUN instead of VpnService. Requires root access.`
++  String get rootModeDesc {
++    return Intl.message(
++      'Capture traffic with a root TUN instead of VpnService. Requires root access.',
++      name: 'rootModeDesc',
++      desc: '',
++      args: [],
++    );
++  }
++
++  /// `ROOT backend`
++  String get rootModeType {
++    return Intl.message(
++      'ROOT backend',
++      name: 'rootModeType',
++      desc: '',
++      args: [],
++    );
++  }
++
++  /// `Tether capture`
++  String get rootTether {
++    return Intl.message(
++      'Tether capture',
++      name: 'rootTether',
++      desc: '',
++      args: [],
++    );
++  }
++
++  /// `Proxy Wi-Fi hotspot and USB-tethered clients. Requires root access. Restart VPN after changing.`
++  String get rootTetherDesc {
++    return Intl.message(
++      'Proxy Wi-Fi hotspot and USB-tethered clients. Requires root access. Restart VPN after changing.',
++      name: 'rootTetherDesc',
++      desc: '',
++      args: [],
++    );
++  }
++
+   /// `Options`
+   String get options {
+     return Intl.message('Options', name: 'options', desc: '', args: []);
+diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
+index 62d30de..5ca06f4 100644
+--- a/lib/views/config/network.dart
++++ b/lib/views/config/network.dart
+@@ -140,6 +140,56 @@ class RootModeTypeItem extends ConsumerWidget {
+   }
+ }
+ 
++class RootTetherItem extends ConsumerStatefulWidget {
++  const RootTetherItem({super.key});
++
++  @override
++  ConsumerState<RootTetherItem> createState() => _RootTetherItemState();
++}
++
++class _RootTetherItemState extends ConsumerState<RootTetherItem> {
++  static const _prefKey = 'root_tether_capture';
++
++  bool _enabled = false;
++  bool _loaded = false;
++
++  @override
++  void initState() {
++    super.initState();
++    preferences.sharedPreferencesCompleter.future.then((prefs) {
++      if (!mounted) return;
++      setState(() {
++        _enabled = prefs?.getBool(_prefKey) ?? false;
++        _loaded = true;
++      });
++    });
++  }
++
++  Future<void> _setEnabled(bool value) async {
++    final prefs = await preferences.sharedPreferencesCompleter.future;
++    await prefs?.setBool(_prefKey, value);
++    if (!mounted) return;
++    setState(() => _enabled = value);
++    showVpnRestartTip(ref);
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final rootMode = ref.watch(
++      vpnSettingProvider.select((state) => state.rootMode),
++    );
++    if (!rootMode) return const SizedBox.shrink();
++    return ListItem.switchItem(
++      title: Text(appLocalizations.rootTether),
++      subtitle: Text(appLocalizations.rootTetherDesc),
++      delegate: SwitchDelegate(
++        value: _enabled,
++        onChanged: _loaded ? _setEnabled : null,
++      ),
++    );
++  }
++}
++
+ class TUNItem extends ConsumerWidget {
+   const TUNItem({super.key});
+ 
+@@ -803,7 +853,15 @@ class NetworkListView extends ConsumerWidget {
+         system.isAndroid &&
+         ref.watch(vpnSettingProvider.select((state) => state.systemProxy));
+     final networkItems = [
+-      if (system.isAndroid) ...generateSection(items: const [VPNItem(), RootModeItem(), RootModeTypeItem()]),
++      if (system.isAndroid)
++        ...generateSection(
++          items: const [
++            VPNItem(),
++            RootModeItem(),
++            RootModeTypeItem(),
++            RootTetherItem(),
++          ],
++        ),
+       if (system.isAndroid)
+         ...generateSection(
+           title: 'VPN',
+-- 
+2.56.1
+
