@@ -61,6 +61,54 @@ fun main() {
         "tun2socks",
     )
 
+    // Network-aware backend choice: pure REDIRECT needs IPv4, TUN2SOCKS
+    // carries IPv6-only networks.
+    expect(
+        "redir falls back on IPv6-only",
+        RootCapturePolicy.preferredForNetwork("redir", false, true),
+        "tun2socks",
+    )
+    expect(
+        "redir kept on dual stack",
+        RootCapturePolicy.preferredForNetwork("redir", true, true),
+        "redir",
+    )
+    expect(
+        "redir kept on IPv4-only",
+        RootCapturePolicy.preferredForNetwork("redir", true, false),
+        "redir",
+    )
+    expect(
+        "redir kept when families unknown",
+        RootCapturePolicy.preferredForNetwork("redir", false, false),
+        "redir",
+    )
+    expect(
+        "hybrid carries IPv6-only",
+        RootCapturePolicy.preferredForNetwork("hybrid", false, true),
+        "hybrid",
+    )
+    expect(
+        "tun carries IPv6-only",
+        RootCapturePolicy.preferredForNetwork("tun", false, true),
+        "tun",
+    )
+    expect(
+        "tproxy carries IPv6-only",
+        RootCapturePolicy.preferredForNetwork("tproxy", false, true),
+        "tproxy",
+    )
+    expect(
+        "default carries IPv6-only",
+        RootCapturePolicy.preferredForNetwork(null, false, true),
+        "tun2socks",
+    )
+    expect(
+        "unknown falls back on IPv6-only",
+        RootCapturePolicy.preferredForNetwork("bogus", false, true),
+        "tun2socks",
+    )
+
     // Live reload gating.
     expect(
         "reload when running and changed",

@@ -1671,3 +1671,56 @@ REDIRECT 的 IPv6 由 REJECT 保护、强制回落 IPv4，不受影响。
 - bot5 日志确认
   `tg outbox sent (name=Bettbox-1.20.4-root.29-arm64-v8a-slim.apk,
   bytes=50759425)` 于 2026-12-13 06:29:11 UTC。
+
+## root.30 — 纯 REDIRECT 的 IPv6-only 回退（2026-12-13）
+
+问题：纯 REDIRECT 通过拒绝 IPv6 迫使客户端回落 IPv4。若当前网络只有
+IPv6 而没有 IPv4（例如没有 CLAT 的 IPv6-only Wi-Fi/蜂窝），就没有可回落
+的地址族，启动 REDIRECT 后 TCP/UDP 与 DNS 都会被拒绝，表现为“连上但
+无网”。此时应改用能同时承载 IPv6 的 TUN2SOCKS。
+
+实现：
+
+- `RootCapturePolicy.preferredForNetwork(preferred, hasIpv4, hasIpv6)`：
+  纯函数；仅当最终后端是 `redir`、IPv4 不可用且 IPv6 可用时回退到
+  `tun2socks`。双栈、仅 IPv4、地址族未知、其他后端均保持原选择。
+- `VpnPlugin.defaultNetworkFamilies()`：从默认物理网络（有其它 VPN 时仍
+  取底层物理网络）的 `LinkProperties` 统计非 link-local 的 IPv4/IPv6
+  地址；拿不到网络或只有 link-local 时按“未知”处理，保持用户选择。
+- `performStartCore` 在回退循环前调用该策略，并记录一条 warn 日志说明
+  原因；实际生效后端仍由 root.29 的 `effectiveBackend` 逻辑写回。
+- `switchRootBackend` 运行中热切换同样先适配；未运行时只保存用户请求的
+  值，下次启动按当时网络重新判断。设置里的 `rootModeType` 不被改写。
+
+测试：
+
+- `RootCapturePolicyTest.kt` 新增 9 项断言（共 23 项）：redir 在纯 IPv6
+  回退，双栈/仅 IPv4/未知地址族保持，hybrid/tun/tproxy 不回退，空值与
+  未知值按 tun2socks 处理。
+- `test-root-capture-policy`（23 passed）、`test-root-access`、
+  `test-root-uid`、`test-tun2socks-dns`、`test-root-dns6` 全部通过。
+
+交付 APK（2026-12-13，slim 已发送）：
+
+- full: `Bettbox-1.20.4-root.30-arm64-v8a.apk`, 55,163,288 字节,
+  sha256 `5abc2e3ca823ffbc0059006c836d800960c297a973d0d857f66ed6f2e31d800d`；
+  v2 签名, cert SHA-256 `857b5056…1278b9`。
+- slim（已发送）: `Bettbox-1.20.4-root.30-arm64-v8a-slim.apk`,
+  50,759,425 字节, sha256
+  `cf3c55a26306bf4778e1e32fae4c22842ededda1597abf02570f9475641d546e`；
+  v2+v3 签名, cert SHA-256 `857b5056…1278b9`，
+  `zipalign -c -P 16 4` 通过，native-code 仅 `arm64-v8a`。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.30`,
+  versionCode `2026120931`。
+- `patches/0030-root-ipv6-only-fallback.patch`（163 行，2 个文件，
+  +91/-9）：修改 `RootCapturePolicy.kt`、`VpnPlugin.kt`。构建后工作树
+  HEAD 为 `65cd72a`（30 个 root 提交），补丁标记与 30 个 patch 的
+  sha256 一致。
+- APK 内 helper 为 60,576 字节，sha256
+  `5c718ca0b8f4e3ce57106fbb145b3f1830bc2826ad2bf7221a349f816385bb52`，
+  源码自 root.28 未变。
+- `classes.dex` 含 `Network has IPv6 but no IPv4`、`cannot carry it` 与
+  `Switching root backend`，确认新代码已进包。
+- bot5 日志确认
+  `tg outbox sent (name=Bettbox-1.20.4-root.30-arm64-v8a-slim.apk,
+  bytes=50759425)` 于 2026-12-13 06:39:24 UTC。

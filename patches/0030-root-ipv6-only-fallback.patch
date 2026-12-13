@@ -1,0 +1,163 @@
+From ddbc117c896dc30ca91e26ce91e05d8ff441440c Mon Sep 17 00:00:00 2001
+From: BettboxRoot <bettbox-root@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 06:32:44 +0000
+Subject: [PATCH] root: fall back from REDIRECT on IPv6-only networks
+
+---
+ .../bettbox/plugins/RootCapturePolicy.kt      | 22 ++++++
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 78 ++++++++++++++++---
+ 2 files changed, 91 insertions(+), 9 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+index bc937d2..55d74aa 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+@@ -41,6 +41,28 @@ internal object RootCapturePolicy {
+         return DEFAULT_BACKEND
+     }
+ 
++    /**
++     * Picks a backend that can carry the current default network.
++     *
++     * Pure REDIRECT rejects IPv6 and relies on clients falling back to IPv4.
++     * On a network with usable IPv6 but no IPv4 there is nothing to fall
++     * back to, so TUN2SOCKS (which captures both families and IPv6 DNS) is
++     * used instead. Dual-stack, IPv4-only and not-yet-known networks keep
++     * the selected backend; every other backend already carries IPv6.
++     */
++    fun preferredForNetwork(
++        preferred: String?,
++        hasIpv4: Boolean,
++        hasIpv6: Boolean,
++    ): String {
++        val backend = effectiveBackend(preferred, null)
++        return if (backend == "redir" && !hasIpv4 && hasIpv6) {
++            DEFAULT_BACKEND
++        } else {
++            backend
++        }
++    }
++
+     data class Reload(
+         val reload: Boolean,
+         val backend: String,
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index 62997e9..d27a16d 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -47,6 +47,7 @@ import kotlinx.coroutines.sync.withLock
+ import kotlinx.coroutines.withContext
+ import kotlinx.coroutines.withTimeoutOrNull
+ import java.net.Inet4Address
++import java.net.Inet6Address
+ import java.net.InetSocketAddress
+ import java.util.concurrent.ConcurrentHashMap
+ import java.util.concurrent.atomic.AtomicBoolean
+@@ -225,6 +226,28 @@ data object VpnPlugin {
+         }
+     }
+ 
++    /**
++     * Address families usable on the physical network that backs the core.
++     * Link-local addresses cannot carry proxied traffic, so they are
++     * ignored; a network with only link-local addresses counts as unknown.
++     */
++    private fun defaultNetworkFamilies(): Pair<Boolean, Boolean> {
++        val cm = connectivity ?: return false to false
++        val network = getDefaultPhysicalNetwork() ?: return false to false
++        val link = runCatching { cm.getLinkProperties(network) }.getOrNull()
++            ?: return false to false
++        var hasIpv4 = false
++        var hasIpv6 = false
++        for (address in link.linkAddresses) {
++            val ip = address.address
++            when {
++                ip is Inet4Address && !ip.isLinkLocalAddress -> hasIpv4 = true
++                ip is Inet6Address && !ip.isLinkLocalAddress -> hasIpv6 = true
++            }
++        }
++        return hasIpv4 to hasIpv6
++    }
++
+     fun getNetworkInfo(): Map<String, Any> = runCatching {
+         val cm = connectivity
+         val network = getDefaultPhysicalNetwork()
+@@ -695,7 +718,23 @@ data object VpnPlugin {
+             // handoff can be blocked by SELinux while TUN2SOCKS/REDIRECT
+             // still work, and TUN2SOCKS can fail on devices where the core
+             // TUN is fine.
+-            val preferred = currentOptions.rootModeType ?: RootCapturePolicy.DEFAULT_BACKEND
++            val selectedBackend = RootCapturePolicy.effectiveBackend(
++                currentOptions.rootModeType,
++                null,
++            )
++            val (hasIpv4, hasIpv6) = defaultNetworkFamilies()
++            val preferred = RootCapturePolicy.preferredForNetwork(
++                selectedBackend,
++                hasIpv4,
++                hasIpv6,
++            )
++            if (preferred != selectedBackend) {
++                ServicePlugin.appWarn(
++                    "VpnPlugin",
++                    "Network has IPv6 but no IPv4; $selectedBackend cannot " +
++                        "carry it, using $preferred",
++                )
++            }
+             var rootStarted = false
+             var effectiveBackend = preferred
+             for ((index, backend) in RootCapturePolicy.attemptOrder(preferred).withIndex()) {
+@@ -932,21 +971,42 @@ data object VpnPlugin {
+     suspend fun switchRootBackend(newType: String): Boolean = backendSwitchLock.withLock {
+         val current = options ?: return@withLock false
+         if (!current.rootMode) return@withLock false
+-        val oldType = current.rootModeType ?: "tun2socks"
+-        if (oldType == newType) return@withLock true
+-        if (GlobalState.currentRunState != RunState.START) {
+-            // Not running: the setting is applied on the next start.
++        val running = GlobalState.currentRunState == RunState.START
++        var targetType = newType
++        if (running) {
++            val (hasIpv4, hasIpv6) = defaultNetworkFamilies()
++            targetType = RootCapturePolicy.preferredForNetwork(
++                newType,
++                hasIpv4,
++                hasIpv6,
++            )
++            if (targetType != newType) {
++                ServicePlugin.appWarn(
++                    "VpnPlugin",
++                    "Network has IPv6 but no IPv4; $newType cannot carry it, " +
++                        "using $targetType",
++                )
++            }
++        }
++        val oldType = current.rootModeType ?: RootCapturePolicy.DEFAULT_BACKEND
++        if (oldType == targetType) return@withLock true
++        if (!running) {
++            // Not running: keep the requested setting and adapt it again on
++            // the next start, when the network may be different.
+             options = current.copy(rootModeType = newType)
+             return@withLock true
+         }
+ 
+-        ServicePlugin.appWarn("VpnPlugin", "Switching root backend: $oldType -> $newType")
+-        if (applyRootCapture(newType)) {
+-            ServicePlugin.appWarn("VpnPlugin", "Root backend switched to $newType")
++        ServicePlugin.appWarn("VpnPlugin", "Switching root backend: $oldType -> $targetType")
++        if (applyRootCapture(targetType)) {
++            ServicePlugin.appWarn("VpnPlugin", "Root backend switched to $targetType")
+             return@withLock true
+         }
+ 
+-        ServicePlugin.appError("VpnPlugin", "Root backend $newType failed, rolling back to $oldType")
++        ServicePlugin.appError(
++            "VpnPlugin",
++            "Root backend $targetType failed, rolling back to $oldType",
++        )
+         if (applyRootCapture(oldType)) {
+             // The requested backend is not active, so report failure. The
+             // caller keeps the previous setting instead of displaying a
+-- 
+2.56.1
+

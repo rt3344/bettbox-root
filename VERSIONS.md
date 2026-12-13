@@ -6,11 +6,11 @@
 ## 规则
 
 - 每条交付对应 `root.N`（N 从 1 递增），APK versionName 为
-  `1.20.4-root.N`，versionCode 为上游 + N（root.29 实测 `2026120930`）。
+  `1.20.4-root.N`，versionCode 为上游 + N（root.30 实测 `2026120931`）。
 - 从 root.28 起每次交付：提交源码后打 annotated tag `root.N`，tag message
   记录 versionCode 与全量/slim 产物的 sha256。
 - `work/` 与 `dist/` 是可重建的构建缓存与产物，不进入 git。
-- root.1–root.29 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
+- root.1–root.30 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
   对应小节；导入前的真实代码提交历史见 `history/`。
 
 ## 补丁栈索引
@@ -46,13 +46,14 @@
 | 0027 | `0027-root-uid-lookup-gaps.patch` | root: close process lookup gaps in TUN and REDIRECT |
 | 0028 | `0028-root-access-control.patch` | root: honor per-app access control in every backend |
 | 0029 | `0029-root-access-reload.patch` | root: apply access-control changes without restarting the proxy |
+| 0030 | `0030-root-ipv6-only-fallback.patch` | root: fall back from REDIRECT on IPv6-only networks |
 
 ## 最近交付
 
-root.29（2026-12-13），tag `root.29`：
+root.30（2026-12-13），tag `root.30`：
 
-- full `Bettbox-1.20.4-root.29-arm64-v8a.apk`，55,162,792 B，sha256
-  `e46ca70aaa847ea49987c410655ed5e40bc5e02ea1c14b71f12b8d4f263a266c`
-- slim `Bettbox-1.20.4-root.29-arm64-v8a-slim.apk`，50,759,425 B，sha256
-  `1f6cc303611fe3c5981e3ca2dd65713e167347a55d9fed270f98b9804f992f4c`
-- versionCode `2026120930`，cert SHA-256 `857b5056…1278b9`
+- full `Bettbox-1.20.4-root.30-arm64-v8a.apk`，55,163,288 B，sha256
+  `5abc2e3ca823ffbc0059006c836d800960c297a973d0d857f66ed6f2e31d800d`
+- slim `Bettbox-1.20.4-root.30-arm64-v8a-slim.apk`，50,759,425 B，sha256
+  `cf3c55a26306bf4778e1e32fae4c22842ededda1597abf02570f9475641d546e`
+- versionCode `2026120931`，cert SHA-256 `857b5056…1278b9`
