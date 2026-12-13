@@ -72,6 +72,7 @@
 | 0053 | `0053-root-rich-notification.patch` | root: rich status-bar notification with traffic split and actions |
 | 0054 | `0054-root-domain-test.patch` | root: test every node against a custom domain |
 | 0055 | `0055-root-delay-cancel.patch` | root: cancel native batch delay tests |
+| 0056 | `0056-root-domain-live-cancel.patch` | root: stream domain test results and cancel only its batch |
 
 `vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
 由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，
@@ -155,6 +156,16 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.52（2026-12-13），tag `root.52`：
+
+- 新增 0056：域名测试实时显示已完成节点与进度；停止/离开时只取消本次
+  批量，不再中断代理页正在跑的测速（上游 #717 后续）。
+- full `Bettbox-1.20.4-root.52-arm64-v8a.apk`，50776558 B，sha256
+  `9f2d781b1c5db65dfab13c1f8453b4780a5ca22021ebc457f79378e02555bc43`
+- slim `Bettbox-1.20.4-root.52-arm64-v8a-slim.apk`，50829057 B，sha256
+  `767a80a4731062877931068393fd5d28451c0b4e9213a16f8b8934a4fbe930b9`
+- versionCode `2026120953`，cert SHA-256 `857b5056…1278b9`
 
 root.51（2026-12-13），tag `root.51`：
 
