@@ -10,7 +10,7 @@
 - 从 root.28 起每次交付：提交源码后打 annotated tag `root.N`，tag message
   记录 versionCode 与全量/slim 产物的 sha256。
 - `work/` 与 `dist/` 是可重建的构建缓存与产物，不进入 git。
-- root.1–root.43 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
+- root.1–root.44 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
   对应小节；导入前的真实代码提交历史见 `history/`。
 
 ## 补丁栈索引
@@ -64,6 +64,8 @@
 | 0045 | `0045-root-ipv6-only-backend-fallback.patch` | root: fall back to TUN2SOCKS on IPv6-only networks |
 | 0046 | `0046-root-access-clear-selection.patch` | root: clear the selected app list from access settings |
 | 0047 | `0047-root-capture-watchdog.patch` | root: recover from a dead capture helper |
+| 0048 | `0048-root-smart-stop-no-wake.patch` | root: keep smart auto-stop suspended on mode changes |
+| 0049 | `0049-root-smart-stop-clock.patch` | root: clear the Dart clock when smart auto-stop suspends |
 
 `vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
 由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，
@@ -147,6 +149,19 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.45（2026-12-13），tag `root.45`：
+
+- 新增 0048：智能启停挂起内核时，切换代理模式只写入参数，不再调用
+  `resumeCore()` 唤醒健康检查、WireGuard 与 overlay（上游 #738）。
+- 新增 0049：原生智能关停时清空 Dart 的 `startTime` 与
+  `runTimeProvider`；关停期间应用内请求直连，恢复后重新计时
+  （上游 #737）。
+- full `Bettbox-1.20.4-root.45-arm64-v8a.apk`，50,711,742 B，sha256
+  `edb766a649a44db0c9a1770efe82450d7fc7c4068aa4a2579e37aea468196ce1`
+- slim `Bettbox-1.20.4-root.45-arm64-v8a-slim.apk`，50,763,521 B，sha256
+  `e4ecfbc1f85e176ee72e09170f7e4924f0f6bafbdc34181970d481c69370bc53`
+- versionCode `2026120946`，cert SHA-256 `857b5056…1278b9`
 
 root.44（2026-12-13），tag `root.44`：
 

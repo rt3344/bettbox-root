@@ -2246,6 +2246,52 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.45 — 智能关停不再被模式切换唤醒，并清除运行时钟（2026-12-13）
+
+上游 issue #738：开启智能启停后，进入匹配网络会挂起内核；此时切换
+代理模式，`changeMode()` → `updateClashConfig()` →
+`_updateClashConfig()` 在写参数前发现 `isSmartStopped()` 为真，主动
+调用 `resumeCore()`，把健康检查、WireGuard 与 overlay 全部唤醒。
+界面仍显示“已挂起”，内核却已经恢复。
+
+实现（`0048`）：删除 `_updateClashConfig()` 里的提前 `resumeCore()`。
+参数仍通过 `updateConfig` 写入正在挂起的 core（该命令不检查挂起态），
+模式选择保留；手动启动或离开匹配网络时由 `performStartCore()` 的
+`resumeCore()` 正常恢复并应用。
+
+上游 issue #737：Android 原生智能关停只把 `GlobalState` 置为 `STOP`
+并调用 `Core.suspended(true)`，没有走 Dart 的 `handleStop()`，因此
+`globalState.startTime` 与 `runTimeProvider` 保留旧值。后果是关停期间
+应用内请求仍走本地代理（`runTime != null`）而立即失败，恢复后首页计时
+把挂起时段也算进去。
+
+实现（`0049`）：`_syncSmartStopped()` 读到原生 `isSmartStopped=true`
+时清空 `startTime` 与 `runTimeProvider`（`null` 表示未运行）；下次启动
+或智能恢复由 `handleStart()` 建立新的计时起点。
+
+验证（2026-12-13）：
+
+- 补丁栈 0001–0049 在干净树 `git am` 通过；`build_runner` 重新生成
+  4 个 `lib/models/generated/*` 文件后，`flutter analyze` 无错误。
+- 十三个主机回归全部通过：`test-root-access`、`test-root-dns6`、
+  `test-root-capture-policy`（54 项）、`test-rule-batching`、
+  `test-stale-listener`、`test-root-uid`、`test-tether-clients`、
+  `test-tun2socks-batch`、`test-tun2socks-dns`、`test-hev-tunnel`、
+  `test-hev-tproxy`、`test-hev-tproxy-shape`、`test-ndk-match`
+  （21 项，NDK 28.2.13676358）。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok，versionName
+  `1.20.4-root.45`，versionCode `2026120946`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign
+  `-P 16 4` 通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.45-arm64-v8a.apk`，50,711,742 字节，
+  sha256 `edb766a649a44db0c9a1770efe82450d7fc7c4068aa4a2579e37aea468196ce1`。
+- slim（安装用）: `Bettbox-1.20.4-root.45-arm64-v8a-slim.apk`，
+  50,763,521 字节，sha256
+  `e4ecfbc1f85e176ee72e09170f7e4924f0f6bafbdc34181970d481c69370bc53`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- bot5 于 2026-12-13 19:51 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
+
 ## root.44 — 捕获 helper 死亡后的自动恢复（2026-12-13）
 
 REDIRECT、TPROXY、hybrid 与 tether helper 会在代理子进程退出时自行
