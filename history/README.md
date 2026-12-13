@@ -20,3 +20,8 @@ git checkout root-line
 
 恢复后 `git log --oneline v1.20.4..root-line` 应显示 28 个提交。之后每轮交付在
 本仓库打 `root.N` tag；构建仍从 `patches/` 重放，bundle 只用于追溯代码演进。
+
+另有一份 2026-12-13 通过 Telegram 导入的 work 树快照
+`incoming/work-cc244624-root.23.bundle`（root.23，另带 50 个上游提交，但
+shallow 边界缺失），来源与恢复方式见 `incoming/README.md`。它不包含 root.24+
+的改动，只作留档。
