@@ -9,6 +9,7 @@ set -euo pipefail
 
 REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 POLICY_REL=android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+VPN_REL=android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 KOTLIN_TEST=$REPO_DIR/scripts/tests/RootCapturePolicyTest.kt
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -35,3 +36,28 @@ fi
 kotlinc -include-runtime -d "$TMP/policy-test.jar" \
   "$SRC/$POLICY_REL" "$KOTLIN_TEST"
 java -jar "$TMP/policy-test.jar"
+
+# The pure policy decides *whether* to swap. This pins the *wiring*: the
+# automatic swap must finish even when a later link-property update cancels
+# the debounced check, otherwise the capture layer can be left half-replaced
+# (old backend stopped, new one not installed). Host tests cannot drive the
+# Android lifecycle, so assert the call relationship in the real source.
+if [ ! -f "$SRC/$VPN_REL" ]; then
+  echo "test-root-capture-policy: VpnPlugin.kt not found under $SRC" >&2
+  exit 1
+fi
+python3 - "$SRC/$VPN_REL" <<'PY'
+import re
+import sys
+
+path = sys.argv[1]
+src = open(path, encoding="utf-8").read()
+start = src.find("private fun scheduleRootNetworkCheck()")
+if start < 0:
+    sys.exit("VpnPlugin: scheduleRootNetworkCheck not found")
+end = src.find("\n    private fun ", start + 10)
+body = src[start : end if end >= 0 else len(src)]
+if not re.search(r"withContext\(NonCancellable\)\s*\{\s*switchRootBackend\(", body):
+    sys.exit("VpnPlugin: automatic backend swap is not cancellation-safe")
+print("VpnPlugin: automatic backend swap runs under NonCancellable")
+PY

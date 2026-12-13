@@ -1786,3 +1786,64 @@ IPv6 而没有 IPv4（例如没有 CLAT 的 IPv6-only Wi-Fi/蜂窝），就没�
   bytes=50759425)` 于 2026-12-13 06:59:23 UTC。发送期间桥有多个实例
   处理同一 outbox，日志另出现 primary 与 bot5 的重复投递记录（文件相同）。
 
+
+## root.32 — 自动后端切换不被网络回调取消（2026-12-13）
+
+问题：root.31 的复查在每次默认网络或链路属性变化时先取消旧任务、重新等待
+1.5 秒。如果新的变化恰好发生在等待结束之后、`switchRootBackend` 已经拆掉
+旧捕获层的时候，取消会在 `RootPlugin.start()` / `Core.startTun()` 的挂起点
+抛出 `CancellationException`：新捕获层没有装回去，代理仍在运行却不再捕获
+流量，直到用户手动重启。
+
+实现：
+
+- 自动路径的 `switchRootBackend` 包进 `withContext(NonCancellable)`：一旦
+  开始替换捕获层，就执行到成功或回滚结束；手动切换路径不变。
+- 串行化仍由 `backendSwitchLock` 保证。`switchRootBackend` 在锁内重新读取
+  运行状态与地址族，`applyRootCapture` 在停止旧层后、启动新层后都再次检查
+  `RunState.START`，因此停止请求仍然胜出（`onlyIfRunning` 直接返回或中止
+  并回滚）；`NonCancellable` 只保证不会停在“旧层已停、新层未起”的中间态。
+- 已停止时代码不会记录 `Automatic root backend switch failed`，避免把用户
+  主动停止误报成自动切换失败。
+
+测试：
+
+- `RootCapturePolicyTest` 32 项不变（root.31 的 9 项网络变化断言继续覆盖
+  决策逻辑）。
+- `scripts/test-root-capture-policy.sh` 增加结构断言：
+  `scheduleRootNetworkCheck` 中的 `switchRootBackend` 必须位于
+  `withContext(NonCancellable)` 内。宿主机无法驱动 Android 生命周期，纯策略
+  测试覆盖不到协程包装，这条断言锁住调用关系，防止后续重构把它移出保护
+  范围。
+- `test-root-capture-policy`（32 passed）、`test-root-access`、
+  `test-root-uid`、`test-tun2socks-dns`、`test-root-dns6`、
+  `test-hev-tproxy`、`test-hev-tunnel` 全部通过（2026-12-13）。
+
+交付 APK（2026-12-13，slim 已发送）：
+
+- full: `Bettbox-1.20.4-root.32-arm64-v8a.apk`, 55,200,764 字节,
+  sha256
+  `c3dff096e2f489abb073c824c4f698d08670df2aef06e417f1056be24bcae6e8`；
+  v2 签名, cert SHA-256 `857b5056…1278b9`。
+- slim（已发送）: `Bettbox-1.20.4-root.32-arm64-v8a-slim.apk`,
+  50,796,289 字节, sha256
+  `9a0e9a16cb7a0170c045f45ed5f1cc7e43d3650144b5cab509b7f8319911261b`；
+  v2+v3 签名，
+  cert SHA-256 `857b5056…1278b9`，`zipalign -c -P 16 4` 通过，
+  native-code 仅 `arm64-v8a`。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.32`,
+  versionCode `2026120933`。
+- `patches/0032-root-switch-noncancel.patch`（50 行，1 个文件，+15/−4）：
+  只修改 `VpnPlugin.kt`。本次从干净克隆 `work/Bettbox-v1.20.4` 重放全部
+  32 个补丁，最终 tree hash 与手动提交树一致（`6cd4f34…b40c`），HEAD
+  `30e6832`。
+- APK 内 helper 为 60,576 字节，sha256
+  `3e38f40ba3478457cec55e61587f9e0aee9cf5074b0122ff7f5ed2d38e78c7f3`；
+  源码自 root.28 未变，本次由当前环境 NDK 27.3（clang 18.0.4）编译，
+  root.31 为 NDK 28.x（clang 19.0.1），且该二进制重复编译本身不保证
+  逐字节一致（见 root.29 记录），故哈希与上一版不同。
+- 本次改动不新增日志字符串，无法用 dex 字符串区分；以补丁重放、编译成功和
+  结构断言共同确认。
+- bot5 日志确认
+  `tg outbox sent (name=Bettbox-1.20.4-root.32-arm64-v8a-slim.apk,
+  bytes=50796289)` 于 2026-12-13 08:12:59 UTC。

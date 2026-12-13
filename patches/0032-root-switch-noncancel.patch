@@ -1,0 +1,50 @@
+From ec61f8f40d4647a53960cdabb4c8207aa7853c6d Mon Sep 17 00:00:00 2001
+From: BettboxRoot <bettbox-root@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 07:55:34 +0000
+Subject: [PATCH] root: finish automatic backend swap when a network update
+ cancels the check
+
+---
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 19 +++++++++++++++----
+ 1 file changed, 15 insertions(+), 4 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index de0c221..b826e95 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -37,6 +37,7 @@ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.Job
++import kotlinx.coroutines.NonCancellable
+ import java.util.Collections
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.isActive
+@@ -513,10 +514,20 @@ data object VpnPlugin {
+             // switchRootBackend re-checks the address families under the
+             // switch lock, so IPv4 appearing in the meantime leaves REDIRECT
+             // untouched instead of swapping needlessly.
+-            val switched = switchRootBackend(
+-                requested,
+-                onlyIfRunning = true,
+-            )
++            //
++            // A network handover often emits several link-property updates.
++            // Each one cancels and reschedules this check; once the capture
++            // teardown has started, letting that cancellation abort the swap
++            // would leave the proxy without a capture layer. Finish the swap
++            // (or its rollback) even when the job is cancelled; the switch
++            // re-reads the run state under its own lock, so a stop request
++            // still wins and turns it into a no-op.
++            val switched = withContext(NonCancellable) {
++                switchRootBackend(
++                    requested,
++                    onlyIfRunning = true,
++                )
++            }
+             if (!switched && GlobalState.currentRunState == RunState.START) {
+                 ServicePlugin.appError(
+                     "VpnPlugin",
+-- 
+2.56.1
+
