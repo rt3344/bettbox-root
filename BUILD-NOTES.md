@@ -2246,6 +2246,83 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.42 — TPROXY 本机 TCP 走 REDIRECT 与 DNS 家族归一化（2026-12-13）
+
+root.41 设备日志（`root-tun.log`）显示 TPROXY 规则已安装，但 hev 的
+`hev-tproxy.log` 只有 UDP 会话，TCP 完全没有流量；同时每轮启动都打印
+`cannot install all DNS redirect rules (family=4 dns=[::]:15353)`，随后
+仍记录 `dns=on`。用户还反馈热点 MAC 过滤的「过滤模式」按钮没有边框，
+以及热重载切换订阅时缺少顶部横向进度提示。
+
+根因一：本机 TCP 的 `connect()` 在 mangle `OUTPUT` 之前就完成路由
+选择，`OUTPUT` 里打的 `0x4b42` 标记不会把已建立的 TCP 连接送到
+TPROXY 监听器（netns 已复现：UDP 能到，TCP 不能）。root.41 的
+PREROUTING `TPROXY --on-port` 只对重新进入 PREROUTING 的转发流量
+（热点）有效，对手机本机 TCP 永远不生效。
+
+实现一：
+
+- pure TPROXY 与 hybrid 一样，先启动 core 的 REDIRECT 监听
+  （`DEFAULT_REDIR_PORT=7894`），再由 helper 的 `install_redir_rules()`
+  安装 IPv4 TCP `REDIRECT` 与 IPv4 DNS DNAT；`install_tproxy_rules()`
+  只负责 IPv4/V6 UDP 的 mark、v6 DNS DNAT 和 PREROUTING 目标规则，
+  不再给 IPv4 TCP 打 mark。
+- IPv6 TCP 同样无法从本机 socket 到达透明监听器，因此对访问控制选中
+  的 UID 在 filter `OUTPUT` 安装 `BETTBOX_TPROXY6` REJECT 规则；
+  loopback、link-local、ULA、multicast 目标例外，热点转发不经过该
+  链。双栈客户端会回退到 IPv4，由 REDIRECT 捕获。
+- `RootPlugin.startTproxy()` 负责启动/停止 7894 监听并把端口传给
+  helper；`VpnPlugin` 在 TPROXY 模式也启动 `RootUidResolver`，让
+  REDIRECT 后的 TCP 连接仍能归属到应用。
+- 清理（`CLEAN_TPROXY`）同时移除 REDIR、QUIC、REDIR6 与 v6 guard，
+  避免切换后端后旧规则残留。
+
+根因二：core 在双栈监听时上报 `[::]:15353`，旧 `dns_destination()`
+只做字符串替换，把 IPv6 字面量原样交给 IPv4 iptables，所有地址段都
+`Invalid address format`；而 `install_dns_chain()` 返回 void，调用方
+仍打印 `dns=on`。
+
+实现二：
+
+- `dns_destination(family, ...)` 按地址族归一化：IPv4 的
+  `[::]` / `::` / `0.0.0.0` / 空 host 映射到 `127.0.0.1`，IPv6 的
+  `::` 映射到 `::1`，跨族地址直接判定不可用。
+- `install_dns_chain()`、`install_backend_dns()` 改为返回 bool；
+  `install_tproxy_rules()` 只有规则真正安装成功才记录 `dns=on`，
+  REDIRECT 模式继续由 `install_redir_rules()` 记录实际 DNAT 目标。
+- 当 Kotlin 只提供一个双栈监听地址时，IPv6 链复用它并归一化为
+  `[::1]:15353`；纯 IPv4 监听不会生成指向死端口的 v6 链。
+
+UI（`0043`、`0044`）：
+
+- 热点 MAC 过滤的「过滤模式」选择器外层补回 `outlineVariant` 描边
+  （`DecoratedBox` + 16px 圆角），保持内置选项面板和原有间距。
+- 热重载切换订阅时设置 `loadingProvider`，复用应用栏顶部的
+  `LinearProgressIndicator`；切换失败时恢复原订阅并提示，成功路径
+  覆盖 closeConnections/flushFakeIP/flushDnsCache，最后统一收起进度条。
+
+验证与交付（2026-12-13）：
+
+- 十三个主机回归全部通过：`test-root-access`、`test-root-dns6`、
+  `test-root-capture-policy`、`test-rule-batching`、`test-stale-listener`、
+  `test-root-uid`、`test-tether-clients`、`test-tun2socks-batch`、
+  `test-tun2socks-dns`、`test-hev-tunnel`、`test-hev-tproxy`、
+  `test-hev-tproxy-shape`、`test-ndk-match`。`test-root-dns6` 新增
+  `redirwild` 模式，直接复现 root.41 的 `[::]:15353` → v4 DNAT 场景。
+- `flutter analyze lib/views/config/network.dart lib/controller.dart`
+  无告警；补丁栈 0001–0044 在干净树 `git am` 通过。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok，versionName
+  `1.20.4-root.42`，versionCode `2026120943`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign
+  `-P 16 4` 通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.42-arm64-v8a.apk`，50,744,586 字节，
+  sha256 `6a23e57a71422f339111369df5ff939dd1e05da4d7bf3fa30e4a93956721a826`。
+- slim（安装用）: `Bettbox-1.20.4-root.42-arm64-v8a-slim.apk`，
+  50,796,289 字节，sha256
+  `08f07568792a7883b6ce592fa232317cc7d3da6d27c3455c4bb6b08fab16ed04`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- bot5 分别发送 full 与 slim（两个独立文件，不能合并成相册）。
+
 ## root.41 — TPROXY PREROUTING 目标规则与 DNS 端口回退（2026-12-13）
 
 用户装 root.40 后 TPROXY 能启动但「完全没有网」，同时报告

@@ -1,0 +1,63 @@
+From ce94e74ef416f96e2e2b7bd14c1f3cce2ee114c3 Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 16:42:15 +0000
+Subject: [PATCH 43/44] root: outline the tether filter mode selector
+
+---
+ lib/views/config/network.dart | 40 +++++++++++++++++++++--------------
+ 1 file changed, 24 insertions(+), 16 deletions(-)
+
+diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
+index 112c473..6029735 100644
+--- a/lib/views/config/network.dart
++++ b/lib/views/config/network.dart
+@@ -306,22 +306,30 @@ class _RootTetherFilterItemState extends ConsumerState<RootTetherFilterItem> {
+               crossAxisAlignment: CrossAxisAlignment.stretch,
+               spacing: 12,
+               children: [
+-                ListItem<String>.options(
+-                  padding: EdgeInsets.zero,
+-                  title: Text(appLocalizations.rootTetherFilterMode),
+-                  subtitle: Text(_modeLabel(mode)),
+-                  delegate: OptionsDelegate<String>(
+-                    title: appLocalizations.rootTetherFilterMode,
+-                    options: const ['off', 'allow', 'deny'],
+-                    textBuilder: _modeLabel,
+-                    value: mode,
+-                    onChanged: (value) {
+-                      if (value == null) return;
+-                      setDialogState(() {
+-                        mode = value;
+-                        error = null;
+-                      });
+-                    },
++                DecoratedBox(
++                  decoration: BoxDecoration(
++                    border: Border.all(
++                      color: context.colorScheme.outlineVariant,
++                    ),
++                    borderRadius: BorderRadius.circular(16),
++                  ),
++                  child: ListItem<String>.options(
++                    padding: const EdgeInsets.symmetric(horizontal: 12),
++                    title: Text(appLocalizations.rootTetherFilterMode),
++                    subtitle: Text(_modeLabel(mode)),
++                    delegate: OptionsDelegate<String>(
++                      title: appLocalizations.rootTetherFilterMode,
++                      options: const ['off', 'allow', 'deny'],
++                      textBuilder: _modeLabel,
++                      value: mode,
++                      onChanged: (value) {
++                        if (value == null) return;
++                        setDialogState(() {
++                          mode = value;
++                          error = null;
++                        });
++                      },
++                    ),
+                   ),
+                 ),
+                 Align(
+-- 
+2.56.1
+

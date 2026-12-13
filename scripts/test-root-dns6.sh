@@ -93,4 +93,27 @@ run_mode nov6
 has tproxy-nov6 "iptables -w 2 -t nat -N BETTBOX_TUN"
 has_not tproxy-nov6 "ip6tables "
 
+# The core may report only a dual-stack wildcard listener ("[::]:15353").
+# Each chain must normalize it to its own family instead of passing the IPv6
+# literal to IPv4 iptables, which fails with "Invalid address format" and
+# silently black-holes DNS.
+run_mode wildcard
+has wildcard "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination 127.0.0.1:15353"
+has wildcard "iptables -w 2 -t nat -A BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 10124-4294967294 -j DNAT --to-destination 127.0.0.1:15353"
+has wildcard "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination [::1]:15353"
+has wildcard "ip6tables -w 2 -t nat -A BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 10124-4294967294 -j DNAT --to-destination [::1]:15353"
+
+# A v4-only listener must not produce an IPv6 chain pointing at a dead port.
+run_mode v4only
+has v4only "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination 127.0.0.1:15353"
+has_not v4only "ip6tables "
+
+# root.41 device failure: the core reported a dual-stack wildcard and the
+# IPv4 REDIRECT chain received the IPv6 literal, so every v4 DNAT failed with
+# "Invalid address format" while the helper still logged dns=on.
+run_mode redirwild
+has redirwild "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination 127.0.0.1:15353"
+has redirwild "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10124-4294967294 -j DNAT --to-destination 127.0.0.1:15353"
+has_not redirwild "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination [::]"
+
 echo "test-root-dns6: all checks passed"

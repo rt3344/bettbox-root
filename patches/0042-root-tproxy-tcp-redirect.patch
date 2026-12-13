@@ -1,0 +1,100 @@
+From a0c698d5a17d4b4db1fe69cc6f432f5e9ddd78f9 Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 16:42:15 +0000
+Subject: [PATCH 42/44] root: capture TPROXY IPv4 TCP through REDIRECT
+
+---
+ .../com/appshub/bettbox/plugins/RootPlugin.kt | 23 ++++++++++++++-----
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 14 ++++++-----
+ 2 files changed, 25 insertions(+), 12 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index 3d6b68f..2affd74 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -920,12 +920,13 @@ object RootPlugin {
+     }
+ 
+     /**
+-     * TPROXY backend: a root-owned hev-socks5-tproxy process binds a
+-     * transparent TCP+UDP listener and forwards the original destinations to
+-     * the core's SOCKS5 port. The helper marks local sockets and installs the
+-     * policy route that delivers them to the listener, so TCP and UDP (QUIC
+-     * included) are both captured. Unlike REDIRECT, IPv6 gets real capture
+-     * rules instead of a REJECT guard.
++     * TPROXY backend: IPv4 TCP goes through the core's REDIRECT listener
++     * because a locally generated TCP connect() resolves its route before
++     * mangle OUTPUT can mark it, so it can never reach a transparent
++     * listener; UDP (QUIC included) and IPv6 UDP go through the root-owned
++     * hev-socks5-tproxy process. IPv6 TCP is reset by the helper so clients
++     * fall back to IPv4. REDIRECT also keeps the original client tuple for
++     * TCP, so RootUidResolver can attribute those connections.
+      */
+     private suspend fun startTproxy(options: VpnOptions): Boolean {
+         val context = BettboxApplication.getAppContext()
+@@ -966,6 +967,13 @@ object RootPlugin {
+             )
+             return false
+         }
++        if (!Core.startRedirListener(DEFAULT_REDIR_PORT)) {
++            ServicePlugin.appError(
++                TAG,
++                "Core redir listener failed on 127.0.0.1:$DEFAULT_REDIR_PORT"
++            )
++            return false
++        }
+         val dnsListen = waitForDnsListen()
+         val dns = dnsListen.v4
+         val dns6 = dnsListen.v6
+@@ -976,6 +984,7 @@ object RootPlugin {
+             append(shellQuote(TUN_TMP_BINARY))
+             append(" tproxy ")
+             append(shellQuote(workDir.absolutePath))
++            append(' ').append(shellQuote(DEFAULT_REDIR_PORT.toString()))
+             append(' ').append(shellQuote(mixedPort.toString()))
+             append(' ').append(shellQuote(DEFAULT_TPROXY_PORT.toString()))
+             append(' ').append(shellQuote(uid))
+@@ -997,6 +1006,7 @@ object RootPlugin {
+                 .start()
+         } catch (e: Exception) {
+             ServicePlugin.appError(TAG, "Unable to run su: ${e.message}")
++            Core.stopRedirListener()
+             return false
+         }
+         tproxyHelper = child
+@@ -1603,6 +1613,7 @@ object RootPlugin {
+         }
+         if (hadTproxy) {
+             runRootCleanup(workDir, 35)
++            Core.stopRedirListener()
+         }
+         pidFile.delete()
+         childPidFile.delete()
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index f93739e..9b66365 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -867,12 +867,14 @@ data object VpnPlugin {
+         }
+         if (!canStart) return
+ 
+-        if (currentOptions.rootMode && (RootPlugin.isTunMode() || RootPlugin.isRedirMode())) {
+-            // Root TUN/REDIRECT/hybrid keep the original client tuple, so the
+-            // core can map it to a UID through the root /proc/net poller.
+-            // TUN2SOCKS, TPROXY and BPF2SOCKS relay through a local socket
+-            // owned by the helper and attribute the flow with a token-bearing
+-            // "uid:<n>:<token>" SOCKS5 username instead.
++        if (currentOptions.rootMode &&
++            (RootPlugin.isTunMode() || RootPlugin.isRedirMode() ||
++                RootPlugin.isTproxyMode())
++        ) {
++            // Root TUN/REDIRECT/hybrid and the TPROXY IPv4 TCP side keep the
++            // original client tuple, so the core can map it to a UID through
++            // the root /proc/net poller. TPROXY UDP still relays through the
++            // helper's token-bearing "uid:<n>:<token>" SOCKS5 username.
+             RootUidResolver.ensureStarted(BettboxApplication.getAppContext())
+         }
+ 
+-- 
+2.56.1
+

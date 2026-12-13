@@ -15,7 +15,16 @@
 
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "tproxy";
-    const char *dns6 = strcmp(mode, "nov6") == 0 ? "" : "[::1]:15353";
+    const bool wildcard = strcmp(mode, "wildcard") == 0;
+    const bool v4only = strcmp(mode, "v4only") == 0;
+    const bool redirwild = strcmp(mode, "redirwild") == 0;
+    const char *dns4 = wildcard ? "[::]:15353" : "127.0.0.1:15353";
+    const char *dns6 = "[::1]:15353";
+    if (wildcard || v4only || strcmp(mode, "nov6") == 0) {
+        /* wildcard: the core only reports the dual-stack listener;
+         * v4only/nov6: there is no IPv6 relay to redirect to. */
+        dns6 = "";
+    }
     bool dns_chain = strcmp(mode, "hybrid") != 0;
 
     char work[] = "/tmp/bettbox-dns6-XXXXXX";
@@ -46,6 +55,11 @@ int main(int argc, char **argv) {
 
     load_access_config("10123");
 
-    install_backend_dns("10123", "127.0.0.1:15353", dns6, dns_chain);
+    if (redirwild) {
+        install_redir_rules("7892", "10123", "[::]:15353", false);
+        return 0;
+    }
+
+    install_backend_dns("10123", dns4, dns6, dns_chain);
     return 0;
 }

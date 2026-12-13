@@ -13,7 +13,7 @@
  * Modes:
  *   run <socket> <tun> <ipv4-cidr> <mtu> <uid> <pid> <work> <dns> [ipv6-cidr]
  *   redir <work> <port> <uid> <pid> <dns>
- *   tproxy <work> <mixed> <port> <uid> <pid> <dns>
+ *   tproxy <work> <redir-port> <mixed> <port> <uid> <pid> <dns>
  *          <hev-tproxy-binary> [dns6]
  *   hybrid <work> <redir-port> <mixed> <tproxy-port> <uid> <pid> <dns>
  *          <hev-tproxy-binary> [dns6]
@@ -78,6 +78,11 @@
 #define REDIR6_CHAIN "BETTBOX_REDIR6"
 #define TPROXY_CHAIN "BETTBOX_TPROXY"
 #define TPROXY_PRE_CHAIN "BETTBOX_TPROXY_PRE"
+/* Local IPv6 TCP cannot be handed to a TPROXY listener: the route is resolved
+ * at connect() from the socket mark, before mangle OUTPUT can mark the packet.
+ * Selected UIDs get a TCP reset here so Happy Eyeballs falls back to IPv4,
+ * where REDIRECT owns TCP. */
+#define TPROXY6_GUARD "BETTBOX_TPROXY6"
 #define TPROXY_TABLE "1088"
 #define TPROXY_MARK "0x4b42"
 #define TPROXY_MARK_MASK "0xffff"
@@ -151,6 +156,8 @@ static bool g_access_loaded;
 
 static void cleanup_all(void);
 static void cleanup_rules(enum cleanup_scope scope);
+static bool dns_destination(int family, const char *listen, char *out,
+                            size_t out_size);
 
 static void log_msg(const char *fmt, ...) {
     char line[1024];
@@ -1006,7 +1013,8 @@ static void cleanup_rules(enum cleanup_scope scope) {
         cleanup_iptables_chain(4, true);
         cleanup_iptables_chain(6, true);
     }
-    if (scope == CLEAN_ALL || scope == CLEAN_REDIR || scope == CLEAN_HYBRID) {
+    if (scope == CLEAN_ALL || scope == CLEAN_REDIR || scope == CLEAN_TPROXY ||
+        scope == CLEAN_HYBRID) {
         cleanup_output_chain(4, "nat", REDIR_CHAIN);
         cleanup_output_chain(4, "filter", QUIC_CHAIN);
         cleanup_output_chain(6, "filter", REDIR6_CHAIN);
@@ -1025,6 +1033,7 @@ static void cleanup_rules(enum cleanup_scope scope) {
         cleanup_hook_chain(6, "mangle", "PREROUTING", TPROXY_CHAIN);
         cleanup_hook_chain(4, "mangle", "PREROUTING", TPROXY_PRE_CHAIN);
         cleanup_hook_chain(6, "mangle", "PREROUTING", TPROXY_PRE_CHAIN);
+        cleanup_hook_chain(6, "filter", "OUTPUT", TPROXY6_GUARD);
         /* TPROXY reuses the TUN DNS chain name; only one backend runs. */
         cleanup_output_chain(4, "nat", CHAIN_NAME);
         cleanup_output_chain(6, "nat", CHAIN_NAME);
@@ -1596,7 +1605,21 @@ static bool wait_for_go(int timeout_ms) {
     return false;
 }
 
-static void install_dns_chain(int family, const char *uid, const char *dns) {
+static bool install_dns_chain(int family, const char *uid,
+                              const char *listen) {
+    /*
+     * The core may report a wildcard or dual-stack listener ("[::]:15353")
+     * even for the IPv4 path. The DNAT target must be a concrete address of
+     * the chain's family, otherwise every rule fails with "Invalid address
+     * format" while the caller still logs dns=on.
+     */
+    char dns[128];
+    if (!dns_destination(family, listen, dns, sizeof(dns))) {
+        log_msg("cannot use DNS listen address for family=%d: %s", family,
+                listen == NULL || listen[0] == '\0' ? "(none)" : listen);
+        return false;
+    }
+
     const char *create[] = {"-t", "nat", "-N", CHAIN_NAME, NULL};
     run_iptables(family, create);
     const char *flush[] = {"-t", "nat", "-F", CHAIN_NAME, NULL};
@@ -1608,7 +1631,7 @@ static void install_dns_chain(int family, const char *uid, const char *dns) {
                               NULL};
         if (run_iptables(family, jump) != 0) {
             log_msg("cannot hook DNS chain into OUTPUT");
-            return;
+            return false;
         }
     }
 
@@ -1630,7 +1653,7 @@ static void install_dns_chain(int family, const char *uid, const char *dns) {
     if (g_access_range_count == 0) {
         log_msg("dns chain: access control captures no UIDs (family=%d)",
                 family);
-        return;
+        return true;
     }
 
     bool ok = true;
@@ -1669,6 +1692,7 @@ static void install_dns_chain(int family, const char *uid, const char *dns) {
         log_msg("cannot install all DNS redirect rules (family=%d dns=%s)",
                 family, dns);
     }
+    return ok;
 }
 
 /*
@@ -1898,11 +1922,13 @@ static bool wait_for_redir_port(int port, int timeout_ms) {
 }
 
 /*
- * The core DNS server may listen on 0.0.0.0:1053 (or a custom address). A
- * local DNAT must target a concrete loopback address, so wildcard hosts are
- * rewritten to 127.0.0.1. Returns false when the value is unusable.
+ * The core DNS server may listen on a wildcard or dual-stack address
+ * (0.0.0.0, [::], or a bare port). A local DNAT must target a concrete
+ * address of the chain's family, so wildcards are rewritten to the loopback
+ * address of that family. Returns false when the value is unusable.
  */
-static bool dns_destination(const char *listen, char *out, size_t out_size) {
+static bool dns_destination(int family, const char *listen, char *out,
+                            size_t out_size) {
     if (listen == NULL || listen[0] == '\0') {
         return false;
     }
@@ -1927,15 +1953,27 @@ static bool dns_destination(const char *listen, char *out, size_t out_size) {
         host[host_len - 1] = '\0';
         host++;
     }
-    struct in_addr v4;
-    if (strcmp(host, "0.0.0.0") == 0 || strcmp(host, "::") == 0 ||
-        host[0] == '\0') {
-        host = "127.0.0.1";
-    } else if (inet_pton(AF_INET, host, &v4) != 1) {
-        /* IPv6 listener: IPv4 DNAT cannot target it. */
+    if (family == 4) {
+        struct in_addr v4;
+        if (strcmp(host, "0.0.0.0") == 0 || strcmp(host, "::") == 0 ||
+            host[0] == '\0') {
+            host = "127.0.0.1";
+        } else if (inet_pton(AF_INET, host, &v4) != 1) {
+            /* IPv6 listener: the IPv4 DNAT cannot target it. */
+            return false;
+        }
+        snprintf(out, out_size, "%s:%ld", host, port_value);
+        return true;
+    }
+
+    struct in6_addr v6;
+    if (strcmp(host, "::") == 0 || host[0] == '\0') {
+        host = "::1";
+    } else if (inet_pton(AF_INET6, host, &v6) != 1) {
+        /* IPv4 listener cannot receive the IPv6 DNAT. */
         return false;
     }
-    snprintf(out, out_size, "%s:%ld", host, port_value);
+    snprintf(out, out_size, "[%s]:%ld", host, port_value);
     return true;
 }
 
@@ -2092,6 +2130,104 @@ static bool install_redir_ipv6_guard(const char *uid) {
     return ok;
 }
 
+/*
+ * Local IPv6 TCP cannot reach a TPROXY listener: the kernel resolves the
+ * connect() route before mangle OUTPUT runs, so the mark never applies and
+ * the SYN leaves without a transparent owner. Pure TPROXY and hybrid proxy
+ * IPv6 UDP through hev, but IPv6 TCP would just time out. Reject it for the
+ * captured UIDs so Happy Eyeballs falls back to IPv4, where REDIRECT owns
+ * TCP. Loopback, link-local, ULA and multicast destinations are exempt so
+ * direct LAN/IPv6 services keep working. Best-effort: a failure must not
+ * prevent the IPv4/UDP capture from starting.
+ */
+static bool install_tproxy6_tcp_guard(const char *uid) {
+    bool ok = true;
+
+    const char *create[] = {"-t", "filter", "-N", TPROXY6_GUARD, NULL};
+    run_iptables(6, create);
+    const char *flush[] = {"-t", "filter", "-F", TPROXY6_GUARD, NULL};
+    run_iptables(6, flush);
+
+    const char *app_return[] = {"-t", "filter", "-A", TPROXY6_GUARD, "-m",
+                                "owner", "--uid-owner", uid, "-j", "RETURN",
+                                NULL};
+    if (run_iptables(6, app_return) != 0) {
+        log_msg("cannot exempt app uid %s from the IPv6 TCP guard", uid);
+        cleanup_output_chain(6, "filter", TPROXY6_GUARD);
+        return false;
+    }
+    if (!ensure_hook(6, "filter", TPROXY6_GUARD)) {
+        cleanup_output_chain(6, "filter", TPROXY6_GUARD);
+        return false;
+    }
+
+    const char *root_return[] = {"-t", "filter", "-A", TPROXY6_GUARD, "-m",
+                                 "owner", "--uid-owner", "0", "-j", "RETURN",
+                                 NULL};
+    const char *loop_return[] = {"-t", "filter", "-A", TPROXY6_GUARD, "-d",
+                                 "::1/128", "-j", "RETURN", NULL};
+    const char *link_return[] = {"-t", "filter", "-A", TPROXY6_GUARD, "-d",
+                                 "fe80::/10", "-j", "RETURN", NULL};
+    const char *ula_return[] = {"-t", "filter", "-A", TPROXY6_GUARD, "-d",
+                                "fc00::/7", "-j", "RETURN", NULL};
+    const char *mcast_return[] = {"-t", "filter", "-A", TPROXY6_GUARD, "-d",
+                                  "ff00::/8", "-j", "RETURN", NULL};
+    if (run_iptables(6, root_return) != 0 ||
+        run_iptables(6, loop_return) != 0 ||
+        run_iptables(6, link_return) != 0 ||
+        run_iptables(6, ula_return) != 0 ||
+        run_iptables(6, mcast_return) != 0) {
+        ok = false;
+    }
+
+    struct batch_file batch;
+    bool batched = batch_open(&batch, "iptables-tproxy6-guard");
+    if (batched) {
+        fprintf(batch.file, "*filter\n");
+    }
+    for (size_t i = 0; i < g_access_range_count; i++) {
+        char range[64];
+        snprintf(range, sizeof(range), "%llu-%llu",
+                 g_access_ranges[i].start, g_access_ranges[i].end);
+        const char *tcp_reject[] = {"-A", TPROXY6_GUARD, "-p", "tcp", "-m",
+                                    "owner", "--uid-owner", range, "-j",
+                                    "REJECT", NULL};
+        if (batched) {
+            batch_add(&batch, tcp_reject);
+        } else if (run_iptables(6, tcp_reject) != 0) {
+            ok = false;
+        }
+    }
+    if (batched && run_iptables_batch(&batch, 6, "filter") != 0) {
+        ok = false;
+    }
+
+    const char *check_hook[] = {"-t", "filter", "-C", "OUTPUT", "-j",
+                                TPROXY6_GUARD, NULL};
+    const char *check_app[] = {"-t", "filter", "-C", TPROXY6_GUARD, "-m",
+                               "owner", "--uid-owner", uid, "-j", "RETURN",
+                               NULL};
+    bool verify_ok = run_iptables(6, check_hook) == 0 &&
+                     run_iptables(6, check_app) == 0;
+    char first_range[64];
+    if (first_access_range(first_range, sizeof(first_range))) {
+        const char *check_reject[] = {"-t", "filter", "-C", TPROXY6_GUARD,
+                                      "-p", "tcp", "-m", "owner",
+                                      "--uid-owner", first_range, "-j",
+                                      "REJECT", NULL};
+        verify_ok = verify_ok && run_iptables(6, check_reject) == 0;
+    }
+    if (!verify_ok) {
+        ok = false;
+    }
+    if (ok) {
+        log_msg("ipv6 tcp guard installed: tcp -> REJECT (fallback to IPv4)");
+    } else {
+        log_msg("IPv6 TCP guard verification failed; v6-only TCP may time out");
+    }
+    return ok;
+}
+
 static bool install_redir_rules(const char *port, const char *uid,
                                 const char *dns_listen, bool quic_guard) {
     bool ok = true;
@@ -2129,7 +2265,8 @@ static bool install_redir_rules(const char *port, const char *uid,
     }
 
     char dns[128] = {0};
-    if (dns_destination(dns_listen, dns, sizeof(dns))) {
+    bool have_dns = dns_destination(4, dns_listen, dns, sizeof(dns));
+    if (have_dns) {
         if (g_access_range_count == 0) {
             log_msg("access control: no UIDs for DNS redirect");
         }
@@ -2190,8 +2327,9 @@ static bool install_redir_rules(const char *port, const char *uid,
     }
 
     /* UDP 443 (QUIC) and the IPv6 fallback guard belong to pure REDIRECT.
-     * The hybrid backend proxies UDP through TPROXY and captures IPv6 on the
-     * TPROXY side, so installing either here would block that path. */
+     * The hybrid/TPROXY backends proxy UDP 443 through TPROXY, so a QUIC
+     * reject here would break them; their IPv6 TCP reset comes from the
+     * TPROXY helper instead. */
     if (quic_guard) {
         /* Reject UDP 443 (QUIC) so clients fall back to TCP instead of leaking
          * outside the tunnel. */
@@ -2561,20 +2699,44 @@ static void write_bpf_config(const char *path, long mixed_port,
  * REDIRECT chain. IPv6 DNS is always installed here: IPv6 has no REDIRECT
  * path, and the core exposes a loopback relay for exactly this DNAT.
  */
-static void install_backend_dns(const char *uid, const char *dns_listen,
+static bool install_backend_dns(const char *uid, const char *dns_listen,
                                 const char *dns6_listen, bool dns_chain) {
+    bool ok = true;
     if (dns_chain) {
         if (dns_listen != NULL && dns_listen[0] != '\0') {
-            install_dns_chain(4, uid, dns_listen);
+            if (!install_dns_chain(4, uid, dns_listen)) {
+                ok = false;
+            }
         } else {
             log_msg("DNS listen address unusable, DNS is not redirected");
+            ok = false;
         }
     } else {
         log_msg("DNS left to the REDIRECT chain");
     }
-    if (dns6_listen != NULL && dns6_listen[0] != '\0') {
-        install_dns_chain(6, uid, dns6_listen);
+
+    /*
+     * Kotlin passes the core's IPv6 relay as the second value. When the core
+     * only reports a dual-stack wildcard ("[::]:15353"), reuse it for the
+     * IPv6 chain too: family-aware normalization maps it to [::1]:15353. A
+     * v4-only listener fails to parse as IPv6 and is skipped.
+     */
+    const char *v6 = dns6_listen;
+    if (v6 == NULL || v6[0] == '\0') {
+        v6 = dns_listen;
     }
+    if (v6 != NULL && v6[0] != '\0') {
+        char dest[128];
+        if (dns_destination(6, v6, dest, sizeof(dest))) {
+            if (!install_dns_chain(6, uid, v6)) {
+                ok = false;
+            }
+        } else if (dns6_listen != NULL && dns6_listen[0] != '\0') {
+            log_msg("cannot use IPv6 DNS listen address: %s", dns6_listen);
+            ok = false;
+        }
+    }
+    return ok;
 }
 
 /*
@@ -2614,8 +2776,7 @@ static bool install_tproxy_pre_rules(int family, const char *port) {
 
 static bool install_tproxy_rules(const char *uid, const char *port,
                                  const char *dns_listen,
-                                 const char *dns6_listen, bool v4_tcp,
-                                 bool dns_chain) {
+                                 const char *dns6_listen, bool dns_chain) {
     bool ok = true;
     load_access_config(uid);
 
@@ -2660,10 +2821,10 @@ static bool install_tproxy_rules(const char *uid, const char *port,
      * Only the UIDs selected by access control are marked. A global mark
      * would pull every process into the transparent listener regardless of
      * the access list, and the kernel has no per-rule owner match on the
-     * TPROXY lookup itself.
-     * Hybrid keeps IPv4 TCP on REDIRECT so the core still sees the original
-     * client tuple and per-app attribution keeps working; only UDP is marked
-     * for the transparent listener.
+     * TPROXY lookup itself. IPv4 TCP is not marked: a local TCP connect()
+     * resolves its route before mangle OUTPUT can mark it, so it can never
+     * reach a transparent listener. TCP uses REDIRECT instead; only UDP is
+     * handed to the transparent listener.
      */
     if (g_access_range_count == 0) {
         log_msg("access control: no UIDs for IPv4 TPROXY");
@@ -2677,17 +2838,6 @@ static bool install_tproxy_rules(const char *uid, const char *port,
         char range[64];
         snprintf(range, sizeof(range), "%llu-%llu", g_access_ranges[i].start,
                  g_access_ranges[i].end);
-        if (v4_tcp) {
-            const char *tcp_mark[] = {"-A", TPROXY_CHAIN,
-                                      "-p", "tcp", "-m", "owner",
-                                      "--uid-owner", range, "-j", "MARK",
-                                      "--set-mark", TPROXY_MARK, NULL};
-            if (v4_batched) {
-                batch_add(&v4_batch, tcp_mark);
-            } else if (run_iptables(4, tcp_mark) != 0) {
-                ok = false;
-            }
-        }
         const char *udp_mark[] = {"-A", TPROXY_CHAIN, "-p",
                                   "udp", "-m", "owner", "--uid-owner", range,
                                   "-j", "MARK", "--set-mark", TPROXY_MARK,
@@ -2704,8 +2854,10 @@ static bool install_tproxy_rules(const char *uid, const char *port,
     }
 
     /* IPv6 must be captured too; otherwise it repeats the REDIRECT IPv6
-     * bypass. DNS is returned here so it stays out of TPROXY; the nat chain
-     * DNATs it to the core's [::1] relay instead. */
+     * bypass. Only UDP is marked: IPv6 TCP cannot reach a transparent
+     * listener either and is reset by the guard below, so dual-stack clients
+     * retry over IPv4. DNS is returned here so it stays out of TPROXY; the
+     * nat chain DNATs it to the core's [::1] relay instead. */
     const char *create6[] = {"-t", "mangle", "-N", TPROXY_CHAIN, NULL};
     run_iptables(6, create6);
     const char *flush6[] = {"-t", "mangle", "-F", TPROXY_CHAIN, NULL};
@@ -2751,19 +2903,13 @@ static bool install_tproxy_rules(const char *uid, const char *port,
         char range[64];
         snprintf(range, sizeof(range), "%llu-%llu", g_access_ranges[i].start,
                  g_access_ranges[i].end);
-        const char *tcp_mark6[] = {"-A", TPROXY_CHAIN, "-p",
-                                   "tcp", "-m", "owner", "--uid-owner", range,
-                                   "-j", "MARK", "--set-mark", TPROXY_MARK,
-                                   NULL};
         const char *udp_mark6[] = {"-A", TPROXY_CHAIN, "-p",
                                    "udp", "-m", "owner", "--uid-owner", range,
                                    "-j", "MARK", "--set-mark", TPROXY_MARK,
                                    NULL};
         if (v6_batched) {
-            batch_add(&v6_batch, tcp_mark6);
             batch_add(&v6_batch, udp_mark6);
-        } else if (run_iptables(6, tcp_mark6) != 0 ||
-                   run_iptables(6, udp_mark6) != 0) {
+        } else if (run_iptables(6, udp_mark6) != 0) {
             ok = false;
         }
     }
@@ -2800,9 +2946,17 @@ static bool install_tproxy_rules(const char *uid, const char *port,
         ok = false;
     }
 
-    /* Hybrid installs IPv4 DNS through the REDIRECT chain; IPv6 DNS has no
-     * REDIRECT path and is always redirected to the core's loopback relay. */
-    install_backend_dns(uid, dns_listen, dns6_listen, dns_chain);
+    /* Hybrid and TPROXY install IPv4 DNS through the REDIRECT chain; IPv6
+     * DNS has no REDIRECT path and is always redirected to the core's
+     * loopback relay. */
+    bool dns_ok =
+        install_backend_dns(uid, dns_listen, dns6_listen, dns_chain);
+
+    /* IPv6 TCP cannot use a transparent listener from a local socket; reset
+     * it so dual-stack clients retry over IPv4. */
+    if (!install_tproxy6_tcp_guard(uid)) {
+        log_msg("IPv6 TCP guard unavailable; v6-only TCP may time out");
+    }
 
     /* Trust the kernel, not the command exit codes. */
     const char *check_hook[] = {"-t", "mangle", "-C", "OUTPUT", "-j",
@@ -2839,14 +2993,6 @@ static bool install_tproxy_rules(const char *uid, const char *port,
                                    first_range, "-j", "MARK", "--set-mark",
                                    TPROXY_MARK, NULL};
         verify_ok = verify_ok && run_iptables(4, check_udp) == 0;
-        if (v4_tcp) {
-            const char *check_tcp[] = {"-t", "mangle", "-C", TPROXY_CHAIN,
-                                       "-p", "tcp", "-m", "owner",
-                                       "--uid-owner", first_range, "-j",
-                                       "MARK", "--set-mark", TPROXY_MARK,
-                                       NULL};
-            verify_ok = verify_ok && run_iptables(4, check_tcp) == 0;
-        }
     }
     if (!verify_ok) {
         log_msg("TPROXY rule verification failed");
@@ -2854,12 +3000,19 @@ static bool install_tproxy_rules(const char *uid, const char *port,
     }
 
     if (ok) {
-        log_msg("tproxy rules installed: %s mark=%s port=%s pre=on dns=%s",
-                v4_tcp ? "tcp/udp (v4), tcp/udp (v6)"
-                       : "udp v4, tcp/udp v6",
-                TPROXY_MARK, port,
-                v4_tcp ? (dns_listen != NULL && dns_listen[0] != '\0' ? "on" : "off")
-                       : "redirect");
+        const char *dns_state;
+        if (!dns_chain) {
+            /* install_redir_rules() owns the v4 DNS DNAT in this mode and
+             * logs its own result; TPROXY only adds the IPv6 relay. */
+            dns_state = "redirect";
+        } else if (dns_ok && dns_listen != NULL && dns_listen[0] != '\0') {
+            dns_state = "on";
+        } else {
+            dns_state = "off";
+        }
+        log_msg("tproxy rules installed: udp v4/v6, tcp v6 reset mark=%s "
+                "port=%s pre=on dns=%s",
+                TPROXY_MARK, port, dns_state);
     }
     return ok;
 }
@@ -3079,7 +3232,7 @@ static bool install_tether_rules(const char *port, const char *dns,
                                  const char *mac_mode, const char *mac_list) {
     bool ok = true;
     char dest[128] = {0};
-    bool dns_hijack = dns_destination(dns, dest, sizeof(dest));
+    bool dns_hijack = dns_destination(4, dns, dest, sizeof(dest));
     if (!dns_hijack) {
         log_msg("tether: core DNS listener unavailable, DNS goes through TPROXY");
     }
@@ -3369,32 +3522,37 @@ static int cmd_redir(int argc, char **argv) {
 }
 
 static int cmd_tproxy(int argc, char **argv) {
-    if (argc < 9) {
+    if (argc < 10) {
         fprintf(stderr,
-                "usage: %s tproxy <work> <mixed> <port> <uid> <pid> <dns> "
-                "<bin> [dns6]\n",
+                "usage: %s tproxy <work> <redir-port> <mixed> <port> <uid> "
+                "<pid> <dns> <bin> [dns6]\n",
                 argv[0]);
         return 2;
     }
 
     const char *work = argv[2];
-    const char *mixed_text = argv[3];
-    const char *port_text = argv[4];
-    const char *uid = argv[5];
-    const char *pid_text = argv[6];
-    const char *dns = argv[7];
-    const char *binary = argv[8];
-    const char *dns6 = argc > 9 ? argv[9] : "";
+    const char *redir_text = argv[3];
+    const char *mixed_text = argv[4];
+    const char *port_text = argv[5];
+    const char *uid = argv[6];
+    const char *pid_text = argv[7];
+    const char *dns = argv[8];
+    const char *binary = argv[9];
+    const char *dns6 = argc > 10 ? argv[10] : "";
 
     g_scope = CLEAN_TPROXY;
     snprintf(g_work, sizeof(g_work), "%s", work);
     open_log();
     install_signals();
 
+    long redir_port;
     long mixed_port;
     long port_value;
     long uid_value;
     long pid_value;
+    if (!parse_int(redir_text, 1, 65535, &redir_port)) {
+        fail("invalid redir port: %s", redir_text);
+    }
     if (!parse_int(mixed_text, 1, 65535, &mixed_port)) {
         fail("invalid mixed port: %s", mixed_text);
     }
@@ -3422,6 +3580,11 @@ static int cmd_tproxy(int argc, char **argv) {
      * recycled pid. Sweep the executable path before binding the same port. */
     kill_stale_binary(binary);
     cleanup_rules(CLEAN_TPROXY);
+
+    log_msg("waiting for redir listener on 127.0.0.1:%ld", redir_port);
+    if (!wait_for_redir_port((int) redir_port, 20000)) {
+        fail("redir listener did not appear");
+    }
 
     char config_path[PATH_MAX];
     snprintf(config_path, sizeof(config_path), "%s/hev-tproxy.yml", g_work);
@@ -3455,12 +3618,16 @@ static int cmd_tproxy(int argc, char **argv) {
         fail("hev-socks5-tproxy did not listen on port %ld", port_value);
     }
 
-    if (!install_tproxy_rules(uid, port_text, dns, dns6, true, true)) {
+    if (!install_redir_rules(redir_text, uid, dns, false)) {
+        fail("cannot install TPROXY TCP redirect rules; see root-tun.log");
+    }
+    if (!install_tproxy_rules(uid, port_text, dns, dns6, false)) {
         fail("cannot install essential TPROXY rules; see root-tun.log");
     }
 
     write_ready_file("root-tproxy.ready");
-    log_msg("ready (tproxy)");
+    log_msg("ready (tproxy: tcp->redir %ld, udp/v6->tproxy %ld)", redir_port,
+            port_value);
     monitor_app_child((pid_t) pid_value);
 
     cleanup_all();
@@ -3470,10 +3637,11 @@ static int cmd_tproxy(int argc, char **argv) {
 /*
  * Hybrid: IPv4 TCP stays on the core's REDIRECT listener, so the original
  * client tuple (and therefore RootUidResolver) keeps working; IPv4 UDP and
- * all IPv6 traffic are handed to hev-socks5-tproxy through mangle marks and
- * table 1088. The QUIC reject and IPv6 guard of pure REDIRECT are omitted:
- * UDP 443 must reach the transparent listener, and IPv6 is captured by the
- * TPROXY side instead of being rejected.
+ * IPv6 UDP are handed to hev-socks5-tproxy through mangle marks and table
+ * 1088. The QUIC reject of pure REDIRECT is omitted because UDP 443 must
+ * reach the transparent listener. IPv6 TCP cannot use TPROXY from a local
+ * socket either, so the shared v6 guard resets it for selected UIDs and
+ * clients fall back to the IPv4 REDIRECT path.
  */
 static int cmd_hybrid(int argc, char **argv) {
     if (argc < 10) {
@@ -3575,7 +3743,7 @@ static int cmd_hybrid(int argc, char **argv) {
     if (!install_redir_rules(redir_text, uid, dns, false)) {
         fail("cannot install hybrid REDIRECT rules; see root-tun.log");
     }
-    if (!install_tproxy_rules(uid, tproxy_text, dns, dns6, false, false)) {
+    if (!install_tproxy_rules(uid, tproxy_text, dns, dns6, false)) {
         fail("cannot install hybrid TPROXY rules; see root-tun.log");
     }
 

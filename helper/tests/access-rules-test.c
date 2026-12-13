@@ -62,9 +62,9 @@ int main(int argc, char **argv) {
         install_capture_rules(4);
         install_capture_rules(6);
     }
-    install_redir_rules("7892", "10123", "127.0.0.1:15353", true);
+    install_redir_rules("7892", "10123", "127.0.0.1:15353", false);
     install_tproxy_rules("10123", "7895", "127.0.0.1:15353", "[::1]:15353",
-                         true, true);
+                         false);
     install_tether_rules("7896", "127.0.0.1:15353", "deny",
                          "02:11:22:33:44:55");
     install_tether_rules("7896", "127.0.0.1:15353", "allow",
