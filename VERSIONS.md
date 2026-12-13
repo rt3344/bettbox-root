@@ -10,7 +10,7 @@
 - 从 root.28 起每次交付：提交源码后打 annotated tag `root.N`，tag message
   记录 versionCode 与全量/slim 产物的 sha256。
 - `work/` 与 `dist/` 是可重建的构建缓存与产物，不进入 git。
-- root.1–root.39 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
+- root.1–root.40 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
   对应小节；导入前的真实代码提交历史见 `history/`。
 
 ## 补丁栈索引
@@ -56,6 +56,12 @@
 | 0037 | `0037-root-tether-client-scan.patch` | root: add tether client scan for MAC filter |
 | 0038 | `0038-root-stale-tproxy-recovery.patch` | root: reap stale TPROXY listeners before binding |
 | 0039 | `0039-root-tun2socks-rule-batching.patch` | root: batch TUN2SOCKS rule installation |
+
+`vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
+由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，
+把 hev-socks5-tproxy 构建为 PIE 可执行文件）以及既有的
+`hev-socks5-tunnel-uid-auth.patch`、`hev-tproxy-uid-auth.patch`、
+`hev-tproxy-uid-auth-core.patch`、`bpf2socks-uid-auth.patch`。
 
 root.33 不含新补丁，只修复 helper 的 16KB 页对齐并在构建时校验全部
 arm64 原生库。
@@ -103,7 +109,28 @@ TUN2SOCKS 的 shell 脚本（新增 0039）用同样的 `ip -batch` /
 每个表/地址族从数百个进程降到 1 个；平台缺少 restore 工具或拒绝参数时
 按行回退到旧路径。设备日志中后端切换的 15–23 秒主要来自这里。
 
+root.40 修复 TPROXY/hybrid 无法启动。设备日志里的
+`exited during startup (status 4)` 是 SIGILL：随包的
+`libhev-socks5-tproxy-cli.so` 过去按共享库构建，helper 却用 `execv()`
+执行它，动态库入口无效，进程刚起就死。新增
+`vendor/patches/hev-tproxy-android-exec.patch`，让
+`hev-socks5-tproxy` 以 `BUILD_EXECUTABLE` 构建 PIE；打包名仍是
+`lib*.so` 以便解压，但构建与发布门槛都要求它是入口非 0、带
+`PT_INTERP` 的可执行文件。`verify-apk.sh` 现在检查全部四个被 exec 的
+helper，`test-hev-tproxy-shape.sh` 覆盖产物形状与 UID 归属字符串。
+内置 WebUI 的解压流程在 root.39 日志中已确认正常，root.40 未改 UI。
+
 ## 最近交付
+
+root.40（2026-12-13），tag `root.40`：
+
+- 新增 `hev-tproxy-android-exec.patch`：TPROXY helper 改为独立 PIE
+  可执行文件；发布门槛检查所有 exec helper 的 ELF 形状。
+- full `Bettbox-1.20.4-root.40-arm64-v8a.apk`，50,766,762 B，sha256
+  `6088caacd1d67e4ca8e65c186f0eb444706a1f80863832f0351d801a240871c1`
+- slim `Bettbox-1.20.4-root.40-arm64-v8a-slim.apk`，50,820,865 B，sha256
+  `07aa5666c3238a81d56a2960f6d28851a0e76236ca052db8bccd4f5658d8bf45`
+- versionCode `2026120941`，cert SHA-256 `857b5056…1278b9`
 
 root.39（2026-12-13），tag `root.39`：
 

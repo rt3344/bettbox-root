@@ -2245,3 +2245,71 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   12:41:51 UTC 发送成功。两个 ~50 MiB APK 不能合并成相册
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
+
+## root.40 — TPROXY 独立可执行文件（2026-12-13）
+
+设备日志（root.39，`Bettbox_2026-12-13 (1).log`）里 TPROXY 与 hybrid
+都无法启动：`child /data/local/tmp/bettbox-hev-tproxy exited during startup
+(status 4)`，`hev-tproxy.log` 为空。状态 4 是 SIGILL。
+
+根因在产物形状，不在规则或参数：`vendor/arm64-v8a/libhev-socks5-tproxy-cli.so`
+一直按上游默认的 `BUILD_SHARED_LIBRARY` 构建，是动态库。helper 用
+`execv()` 启动它，内核按 ELF 入口跳转，而动态库入口是 0（或未定义的
+初始化桩），于是立即 SIGILL。此前这个文件只被当作 `lib*.so` 打包，
+名字与「共享库」一致，掩盖了它必须可执行的事实。TUN 与 REDIRECT 的
+helper 早已是 `BUILD_EXECUTABLE` 的 PIE，所以只有 TPROXY/hybrid 坏。
+
+实现：
+
+- 新增 `vendor/patches/hev-tproxy-android-exec.patch`：在
+  hev-socks5-tproxy 的 `Android.mk` 中增加 `hev-socks5-tproxy-bin`
+  模块，使用 `BUILD_EXECUTABLE` + PIE；原共享库目标保留，避免影响
+  上游其他使用方。
+- `scripts/build-hev-tproxy.sh` 改为构建该可执行目标，安装时仍命名为
+  `libhev-socks5-tproxy-cli.so`（`scripts/build.sh` 只把 `lib*.so`
+  复制进 `jniLibs`，Android 也只解压 `lib*.so`）。安装前校验 ELF 类型
+  必须是 `pie executable`、入口非 0、带 `PT_INTERP`，并把归一化
+  sha256 固定为
+  `5c94d6a74354d1582f6a4e7284e35d59526243f0c042edbc9b1ef9685444da53`；
+  形状不符时拒绝落盘。
+- `scripts/test-hev-tproxy-shape.sh` 新增主机回归：检查 PIE 类型、
+  入口、`PT_INTERP`、16 KB LOAD 对齐，以及 `uid-token-file` /
+  `uid:%d:%s` 字符串确实编译进产物。
+- `scripts/verify-apk.sh` 从只查存在改为检查全部会被 `execv()` 的
+  helper（`libhev-socks5-tunnel-cli.so`、`libhev-socks5-tproxy-cli.so`、
+  `libbpf2socks.so`、`libbettbox-root-tunfd.so`）都必须是入口非 0 的
+  PIE 可执行文件。用旧的 root.39 APK 反向验证过：新门槛会拒绝它。
+- `.github/workflows/build.yml` 接入形状测试。
+
+验证：
+
+- 十一个主机回归全部通过：`test-hev-tproxy`、`test-hev-tunnel`、
+  `test-hev-tproxy-shape`、`test-root-dns6`、`test-rule-batching`、
+  `test-stale-listener`、`test-root-uid`、`test-tun2socks-dns`、
+  `test-tun2socks-batch`、`test-root-access`、`test-root-capture-policy`。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok；四个 helper 均为
+  PIE（TPROXY 入口 `0x8C80`），16 KB ELF 对齐 14 个库，v2 签名，
+  native-code 仅 `arm64-v8a`。
+- APK 内 `lib/arm64-v8a/libhev-socks5-tproxy-cli.so` 与
+  `vendor/arm64-v8a/libhev-socks5-tproxy-cli.so` 同 hash，确认打包的是
+  新产物而不是缓存的旧 DSO。
+
+内置 WebUI 说明：root.39 设备日志已显示
+`[app/WebUI] Upgrading v1.20.4-root.37 to v1.20.4-root.39` 与
+`Extracted v1.20.4-root.39`，说明 APK 内置的 Zashboard 解压流程正常。
+root.40 未改 UI 代码；若用户仍认为「没有使用内置」，需要具体界面或
+截图才能定位，不能在缺少证据时猜改。
+
+交付 APK（2026-12-13，full + slim 已发送）：
+
+- full: `Bettbox-1.20.4-root.40-arm64-v8a.apk`, 50,766,762 字节,
+  sha256 `6088caacd1d67e4ca8e65c186f0eb444706a1f80863832f0351d801a240871c1`；
+  v2 签名, cert SHA-256 `857b5056…1278b9`。
+- slim（安装用）: `Bettbox-1.20.4-root.40-arm64-v8a-slim.apk`,
+  50,820,865 字节, sha256
+  `07aa5666c3238a81d56a2960f6d28851a0e76236ca052db8bccd4f5658d8bf45`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，native-code 仅 `arm64-v8a`。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.40`,
+  versionCode `2026120941`。
+- bot5 单文件发送：slim 于 2026-12-13 13:51:34 UTC 发送成功，full 于
+  13:51:40 UTC 发送成功；同样不能合并成相册。

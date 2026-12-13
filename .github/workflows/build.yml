@@ -109,6 +109,7 @@ jobs:
         run: |
           bash scripts/test-hev-tproxy.sh
           bash scripts/test-hev-tunnel.sh
+          bash scripts/test-hev-tproxy-shape.sh
           bash scripts/test-root-dns6.sh
           bash scripts/test-rule-batching.sh
           bash scripts/test-stale-listener.sh

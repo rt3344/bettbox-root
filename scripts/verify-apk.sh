@@ -54,6 +54,17 @@ for tool in "$AAPT2" "$APKSIGNER" "$ZIPALIGN"; do
   [ -x "$tool" ] || { echo "verify-apk: missing $tool (set ANDROID_BUILD_TOOLS)" >&2; exit 2; }
 done
 
+# readelf proves that the exec'd helpers are PIE executables. Android
+# rejects exec() of a shared library at runtime (entry 0 -> SIGILL), so a
+# DSO-shaped helper must fail here instead of on a device.
+READELF=
+if [ -n "${ANDROID_NDK:-}" ]; then
+  READELF=$(find "$ANDROID_NDK/toolchains/llvm/prebuilt" -maxdepth 3 \
+    \( -type f -o -type l \) -name llvm-readelf 2>/dev/null | head -1 || true)
+fi
+[ -n "$READELF" ] || READELF=$(command -v readelf || true)
+[ -n "$READELF" ] || { echo "verify-apk: no readelf found (set ANDROID_NDK)" >&2; exit 2; }
+
 fail=0
 ok() { printf 'ok   %s\n' "$*"; }
 bad() { printf 'FAIL %s\n' "$*" >&2; fail=1; }
@@ -117,8 +128,39 @@ else
   printf '%s\n' "$ALIGN_OUT" >&2
 fi
 
-# The helper is exec'd as root; a slim build that drops it silently disables
-# TUN(ROOT).
+# The helpers are exec'd as root; a slim build that drops one silently
+# disables its backend. They must also be PIE executables, not DSOs:
+# root.23-root.39 shipped the TPROXY helper as a shared library and every
+# TPROXY start died with SIGILL (status 4) after execv().
+helper_tmp=$(mktemp -d)
+trap 'rm -rf "$helper_tmp"' EXIT
+check_helper() {
+  local name=$1 tmp entry
+  if ! unzip -l "$APK" "lib/arm64-v8a/$name" 2>/dev/null | grep -q "$name"; then
+    bad "helper missing from lib/arm64-v8a: $name"
+    return
+  fi
+  tmp=$helper_tmp/$name
+  unzip -p "$APK" "lib/arm64-v8a/$name" > "$tmp"
+  entry=$("$READELF" -h "$tmp" | sed -n 's/^ *Entry point address: *//p')
+  case "$entry" in
+    ''|0|0x0)
+      bad "helper $name has entry '${entry:-missing}' (shared library, cannot exec)"
+      return ;;
+  esac
+  if ! "$READELF" -lW "$tmp" | grep 'INTERP' >/dev/null; then
+    bad "helper $name has no PT_INTERP (cannot exec)"
+    return
+  fi
+  ok "helper $name is a PIE executable (entry $entry)"
+}
+for helper in \
+  libhev-socks5-tunnel-cli.so \
+  libhev-socks5-tproxy-cli.so \
+  libbpf2socks.so \
+  libbettbox-root-tunfd.so; do
+  check_helper "$helper"
+done
 if unzip -l "$APK" 'lib/arm64-v8a/libbettbox-root-tunfd.so' 2>/dev/null \
     | grep -q 'libbettbox-root-tunfd.so'; then
   helper_sha=$(unzip -p "$APK" 'lib/arm64-v8a/libbettbox-root-tunfd.so' | sha256sum | cut -d' ' -f1)

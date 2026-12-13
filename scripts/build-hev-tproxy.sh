@@ -14,6 +14,13 @@
 # verifies that normalized hash and, by default, leaves the vendored
 # binary untouched so it keeps matching the shipped APK.
 #
+# The vendored file must be a standalone PIE executable, not the upstream
+# shared library: helper/root-tun.c spawns it with execv(), and executing
+# a DSO jumps to entry 0 and dies with SIGILL (seen as "exited during
+# startup (status 4)" on root.23-root.39). vendor/patches/
+# hev-tproxy-android-exec.patch adds the `hev-socks5-tproxy-bin` module;
+# the script builds that target and refuses to install a non-executable.
+#
 # Usage:
 #   scripts/build-hev-tproxy.sh            # build in a temp tree, verify only
 #   scripts/build-hev-tproxy.sh --prepare  # prepare the patched tree in WORK, no build
@@ -38,11 +45,12 @@ NDK_VERSION=29.0.14206865
 API=26
 ABI=arm64-v8a
 # sha256 of the vendored binary with .note.gnu.build-id removed.
-# root.23: UDP wildcard/IPv4-mapped attribution fix.
-EXPECTED_NORMALIZED=d92fe0e2a09fcb1a4d48d2563c0b368b0d93ded23194fea269d94d545eea4ddb
+# root.40: build the standalone executable instead of a shared library.
+EXPECTED_NORMALIZED=5c94d6a74354d1582f6a4e7284e35d59526243f0c042edbc9b1ef9685444da53
 
 PATCH_PARENT=$REPO_DIR/vendor/patches/hev-tproxy-uid-auth.patch
 PATCH_CORE=$REPO_DIR/vendor/patches/hev-tproxy-uid-auth-core.patch
+PATCH_ANDROID=$REPO_DIR/vendor/patches/hev-tproxy-android-exec.patch
 VENDORED=$REPO_DIR/vendor/arm64-v8a/libhev-socks5-tproxy-cli.so
 
 die() { echo "build-hev: $*" >&2; exit 1; }
@@ -61,15 +69,21 @@ done
 
 [ -f "$PATCH_PARENT" ] || die "missing $PATCH_PARENT"
 [ -f "$PATCH_CORE" ] || die "missing $PATCH_CORE"
+[ -f "$PATCH_ANDROID" ] || die "missing $PATCH_ANDROID"
 if [ "$MODE" != prepare ]; then
   [ -x "$NDK/ndk-build" ] || die "ndk-build not found under $NDK (need NDK $NDK_VERSION)"
   NDK_BUILD=$NDK/ndk-build
   NDK_REV=$(sed -n 's/^Pkg.Revision *= *//p' "$NDK/source.properties" 2>/dev/null | head -1)
   [ "$NDK_REV" = "$NDK_VERSION" ] \
     || die "$NDK is NDK ${NDK_REV:-unknown}, need $NDK_VERSION (set HEV_NDK to override)"
-  # llvm-objcopy is used to drop the build-id note for the normalized hash.
-  OBJCOPY=$(find "$NDK/toolchains/llvm/prebuilt" -maxdepth 3 -name llvm-objcopy -type f 2>/dev/null | head -1)
+  # llvm-strip drops the symbol table; llvm-objcopy drops the build-id note
+  # for the normalized hash; llvm-readelf proves the result is executable.
+  STRIP=$(find "$NDK/toolchains/llvm/prebuilt" -maxdepth 3 \( -type f -o -type l \) -name llvm-strip 2>/dev/null | head -1)
+  OBJCOPY=$(find "$NDK/toolchains/llvm/prebuilt" -maxdepth 3 \( -type f -o -type l \) -name llvm-objcopy 2>/dev/null | head -1)
+  READELF=$(find "$NDK/toolchains/llvm/prebuilt" -maxdepth 3 \( -type f -o -type l \) -name llvm-readelf 2>/dev/null | head -1)
+  [ -n "$STRIP" ] || die "llvm-strip not found under $NDK"
   [ -n "$OBJCOPY" ] || die "llvm-objcopy not found under $NDK"
+  [ -n "$READELF" ] || die "llvm-readelf not found under $NDK"
 fi
 
 if [ "$MODE" = verify ]; then
@@ -106,6 +120,8 @@ git -C "$TREE" apply --check "$PATCH_PARENT"
 git -C "$TREE" apply "$PATCH_PARENT"
 git -C "$TREE/src/core" apply --check "$PATCH_CORE"
 git -C "$TREE/src/core" apply "$PATCH_CORE"
+git -C "$TREE" apply --check "$PATCH_ANDROID"
+git -C "$TREE" apply "$PATCH_ANDROID"
 
 if [ "$MODE" = prepare ]; then
   echo "prepared $TREE"
@@ -117,12 +133,25 @@ echo "== build (NDK $NDK_VERSION, API $API, $ABI) =="
 (cd "$TREE" && "$NDK_BUILD" \
   APP_ABI="$ABI" APP_PLATFORM="android-$API" \
   NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk \
-  NDK_APPLICATION_MK=./Application.mk -j"$(nproc)" >/dev/null)
+  NDK_APPLICATION_MK=./Application.mk hev-socks5-tproxy-bin -j"$(nproc)" >/dev/null)
 
-BUILT=$TREE/libs/$ABI/libhev-socks5-tproxy.so
+BUILT=$TREE/obj/local/$ABI/hev-socks5-tproxy-bin
 [ -f "$BUILT" ] || die "build produced no $BUILT"
 
 echo "== verify =="
+"$STRIP" "$BUILT"
+TYPE=$("$READELF" -h "$BUILT" | sed -n 's/^ *Type: *//p')
+ENTRY=$("$READELF" -h "$BUILT" | sed -n 's/^ *Entry point address: *//p')
+case "$TYPE" in
+  DYN*) ;;
+  *) die "built binary is ELF type '$TYPE', want a PIE executable (DYN)" ;;
+esac
+case "$ENTRY" in
+  ''|0|0x0) die "built binary has no entry point; it is a shared library, not an executable" ;;
+esac
+if ! "$READELF" -lW "$BUILT" | grep 'INTERP' >/dev/null; then
+  die "built binary has no PT_INTERP; the kernel cannot exec it"
+fi
 strings "$BUILT" | grep 'uid-token-file' >/dev/null || die "built binary lacks uid-token-file"
 strings "$BUILT" | grep 'uid:%d:%s' >/dev/null || die "built binary lacks uid:%d:%s"
 
