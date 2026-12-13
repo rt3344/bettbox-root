@@ -1,32 +1,19 @@
-From 8bcc5913802379d7e68daf6e4313b638c3e64c37 Mon Sep 17 00:00:00 2001
+From eb835e2d5e1fb5fd52ccdad1a6f5fb4d0414bb14 Mon Sep 17 00:00:00 2001
 From: Bettbox ROOT <root@bettbox.local>
-Date: Sat, 12 Dec 2026 04:17:36 +0000
-Subject: [PATCH] root: show connection history by default
+Date: Sun, 13 Dec 2026 09:33:00 +0000
+Subject: [PATCH] root: log connection-history loads
 
-The connections page opened on the active tab. Browser page loads finish
-and move to the closed list immediately, so a user coming back from the
-browser saw an almost empty page and concluded that connections were
-missing. Open on the all tab so active and closed entries are visible
-together (closed ones are already dimmed by the existing UI), and log the
-number of history entries fetched on page open to make a future report
-diagnosable.
+Keep the upstream default tab untouched. Only make the history load
+observable and keep a failed fetch from leaving the page stuck: log the
+number of entries and report the exception instead of letting it escape.
 ---
- lib/views/connection/connections.dart | 18 ++++++++++++------
- 1 file changed, 12 insertions(+), 6 deletions(-)
+ lib/views/connection/connections.dart | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
 
 diff --git a/lib/views/connection/connections.dart b/lib/views/connection/connections.dart
-index 6e7cb9f..57bb848 100644
+index 6e7cb9f..3b7cb05 100644
 --- a/lib/views/connection/connections.dart
 +++ b/lib/views/connection/connections.dart
-@@ -39,7 +39,7 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>
-   var _isUpdating = false;
-   var _needsUpdate = false;
-   var _autoScrollToEnd = false;
--  var _tab = _ConnectionsTab.active;
-+  var _tab = _ConnectionsTab.all;
-   var _searchQuery = '';
-   var _keywords = const <String>[];
-   List<TrackerInfo>? _pendingConnections;
 @@ -150,11 +150,17 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>
      if (_isTrackingRequests) return;
      _isTrackingRequests = true;

@@ -1942,3 +1942,56 @@ Gradle 把它们打进单一 APK，manifest 的 native-code 因此列出三个 A
 - bot5 日志确认
   `tg outbox sent (name=Bettbox-1.20.4-root.34-arm64-v8a-slim.apk,
   bytes=50796289)` 于 2026-12-13 09:09:22 UTC。
+
+## root.35 — 恢复连接页默认 tab，修正 ROOT 访问控制的误提示（2026-12-13）
+
+问题一：补丁 0008 曾把连接页默认 tab 从上游的「活动」改成「全部」，让
+浏览器页面加载后立即关闭的连接仍可见。这是补丁栈里唯一与 ROOT 无关的
+用户可见行为改动，按用户要求恢复上游默认。
+
+问题二：ROOT 模式改完「分应用代理」会在退出页面 300ms 后热重载捕获层，
+但 `vpn_manager` 仍按 VpnService 的逻辑，因 `accessControl` 变化弹出
+「重启 VPN」，与实际状态矛盾。
+
+实现：
+
+- `patches/0008-root-log-connection-history.patch` 取代
+  `0008-root-connections-history-default.patch`：`_tab` 保持
+  `_ConnectionsTab.active`，只保留 `_startTrackRequests()` 的 try/catch
+  与 `connections history: N item(s)` 日志——加载失败不再让
+  `_isTrackingRequests` 卡住，且能在日志里定位条目数。
+- 新增 `patches/0034-root-access-reload-tip.patch`：`rootMode=true` 且本次
+  变化只有 `accessControl` 时不弹重启提示；`rootMode=false` 仍保留原提示，
+  因为应用名单固定在 `VpnService.Builder`，必须重建接口。
+- 0009–0033 不重编号，历史 BUILD-NOTES 引用仍有效；补丁栈 34 个。
+- 0034 是 Dart 侧判断，无 Kotlin 行为改动。
+
+验证：
+
+- 补丁重放 34/34；工作树 `_tab` 为 `_ConnectionsTab.active`，
+  `vpn_manager.dart` 含 `onlyRootAccessChanged`。
+- `RootCapturePolicyTest` 32 passed；`test-root-access`、
+  `test-root-capture-policy`、`test-root-uid`、`test-root-dns6`、
+  `test-tun2socks-dns` 全部通过。
+- `verify-apk.sh` 与 `verify-apk.sh --slim` 全过：v2 签名、单一
+  `arm64-v8a`、zipalign `-P 16 4`、16 KB ELF 对齐、helper 存在。
+- 构建环境：Flutter 3.47.9（Dart 3.13.7）、NDK 28.2.13676358、JDK 21。
+- 首次构建在 Go core 阶段被内存压力杀掉（日志无 `build rc=`）；停掉旧
+  Gradle 守护进程、以 `GOMAXPROCS=4 GOFLAGS=-p=2` 重建后通过。
+
+交付 APK（2026-12-13，slim 已发送）：
+
+- full: `Bettbox-1.20.4-root.35-arm64-v8a.apk`, 50,744,674 字节,
+  sha256 `3c431fdcc54ef31f2799cab9a524d14f1f0703047ce00c22dbd05ba978145a5c`；
+  v2 签名, cert SHA-256 `857b5056…1278b9`。
+- slim（已发送）: `Bettbox-1.20.4-root.35-arm64-v8a-slim.apk`,
+  50,796,289 字节, sha256 `317710ed8210ceefcd04dae4baf74fdd9fd022154b01dfb0f3f7f1929bc6a357`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，native-code 仅 `arm64-v8a`。
+  与 root.34 slim 同为 50,796,289 字节是 4096 对齐后的巧合，sha256 不同。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.35`,
+  versionCode `2026120936`。
+- helper: 60,576 字节, sha256 `5c718ca0b8f4e3ce57106fbb145b3f1830bc2826ad2bf7221a349f816385bb52`，
+  LOAD 对齐 `0x4000`。
+- bot5 日志确认
+  `tg outbox sent (name=Bettbox-1.20.4-root.35-arm64-v8a-slim.apk,
+  bytes=50796289)` 于 2026-12-13 09:49:00 UTC。

@@ -118,10 +118,10 @@ App 自身 UID 和 root 始终绕过捕获，避免核心自己的 dial 回环�
   实际使用 TUN2SOCKS，但设置仍保留用户选择；IPv4 恢复后不会自动切回，
   重启代理或手动切换时按当时网络重新判断。
 - **访问控制**：ROOT 模式下按应用分流真正生效。离开访问控制页时，只有
-  `enable`、模式、白名单或黑名单发生变化才会在 300ms 后热重载捕获层；
-  代理未运行时只保存，下次启动生效。只改排序或过滤条件不触发。
-- **连接页**（补丁 0008）：默认 tab 从「活动」改为「全部」，让浏览器
-  页面加载后立即关闭的连接仍可见。这是唯一与 ROOT 无关的行为改动。
+  `enable`、模式、白名单或黑名单发生变化才会在 300ms 后热重载捕获层，
+  不再弹「重启 VPN」；代理未运行时只保存，下次启动生效。只改排序或
+  过滤条件不触发。VpnService 模式仍按原版提示重启（应用列表在
+  `VpnService.Builder` 中固定）。
 - **应用名**：release 为 `Bettbox Root`，debug 为 `Bettbox Root Debug`，
   Quick Settings tile 使用同一名称。
 - **重启提示**：仅后端类型变化触发的热切换不再提示「重启 VPN」；
@@ -129,6 +129,25 @@ App 自身 UID 和 root 始终绕过捕获，避免核心自己的 dial 回环�
 
 其余补丁只影响 ROOT 捕获、按应用归属、DNS/QUIC 处理和诊断日志，不改变
 未开启 ROOT 时的行为。
+
+## 热重载边界
+
+Android 上原版大量设置必须重启，根因是 `VpnService`：
+
+- `VpnService.Builder` 的地址、路由、DNS、MTU、按应用允许/排除、
+  HTTP 代理和 `allowBypass` 都在 `establish()` 时一次性提交，之后没有
+  修改 API。改任意一项都要重新 `establish()`，把新的 TUN fd 交给核心。
+- 核心的 TUN 栈、fake-IP/DNS 缓存和规则引擎都绑定在这个 fd 上；换 fd
+  必须停读、重建栈并清理缓存，原版选择整体重启来保证状态一致。
+- 所以 VPN 运行中，这些设置会直接弹「重启 VPN」并跳过
+  `updateClashConfig`；不影响接口或核心路径的设置（智能休眠、快速响应、
+  通知类）才直接生效。桌面端没有 `VpnService`，同样的设置会走
+  `updateClashConfig` 热更新。
+
+ROOT 补丁只把**捕获层**做成可热替换：核心进程、fake-IP/DNS 缓存和
+mixed 监听保持不动，只换 root helper / TUN / iptables 规则。因此
+`rootModeType` 和访问控制能热生效；端口、TUN 栈、DNS 模式等核心级设置
+仍然沿用原版的重启语义，没有假装能热更。
 
 ## 版本与历史
 
