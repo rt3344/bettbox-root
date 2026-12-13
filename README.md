@@ -124,6 +124,9 @@ vendor/patches/          bpf2socks（GPL-3.0）与 hev TPROXY/TUNNEL（MIT）的
 vendor/tests/            UID/令牌解析的主机回归测试（无需设备或 root）
 scripts/build.sh         拉取上游 tag → 打补丁 → 构建 helper 与 APK
 scripts/slim-apk.sh      剔除未使用的 v7a/x86 库并重签，生成 <50 MB 的 Telegram 可发版本
+scripts/check-apk-align.sh  校验 APK 内 arm64 原生库的 16 KB LOAD 对齐
+scripts/check-ndk-match.sh  校验 ANDROID_NDK 与 Gradle ndkVersion 一致
+scripts/verify-apk.sh    交付前校验：包名、ABI、v2 签名、zipalign、16 KB、helper、体积
 scripts/build-hev-tproxy.sh   从固定提交重建 hev TPROXY 二进制（可复现校验）
 scripts/build-hev-tunnel.sh  从固定提交重建 hev-socks5-tunnel 二进制（可复现校验）
 scripts/test-hev-tproxy.sh    准备打过补丁的 hev TPROXY 树并运行 UID/令牌主机测试
@@ -163,6 +166,25 @@ scripts/build.sh
 ```
 
 产物在 `dist/Bettbox-<version>-root.<ROOT_REV>-arm64-v8a.apk`。
+
+`build.sh` 依赖补丁 `0033-root-arm64-only.patch` 里的 `abiFilters =
+arm64-v8a`：Flutter 的 `--target-platform` 只决定引擎，插件自带的
+v7a/x86_64 库仍会被打进单一 APK，使安装包声明了没有引擎可用的 ABI。
+Flutter 的 Gradle 插件还会在 `afterEvaluate` 里把 `abiFilters` 重置为
+全部 ABI，所以 `build.sh` 必须同时传
+`-Pdisable-abi-filtering=true`（`--android-project-arg`）；两者缺一，
+full 就会重新声明三个 ABI。root.34 起 full 与 slim 都只声明
+arm64-v8a。发布前用同一份清单校验：
+
+```bash
+scripts/verify-apk.sh dist/Bettbox-1.20.4-root.34-arm64-v8a.apk
+scripts/slim-apk.sh  dist/Bettbox-1.20.4-root.34-arm64-v8a.apk
+scripts/verify-apk.sh --slim dist/Bettbox-1.20.4-root.34-arm64-v8a-slim.apk
+```
+
+`verify-apk.sh` 检查包名、`<上游>-root.<n>` 版本名、唯一的 arm64-v8a
+ABI、v2 签名、`zipalign -P 16 4`、每个 arm64 库的 16 KB ELF 对齐、
+root helper 是否存在，`--slim` 额外检查 Telegram 的 50 MiB 上限。
 
 ## 主机测试
 

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# slim-apk.sh — turn the full arm64 release APK into the version that fits
-# Telegram's 50 MB document limit.
+# slim-apk.sh — prepare the Telegram copy of the full arm64 release APK.
 #
-# The Flutter build only ships libflutter.so for arm64-v8a, but several plugin
-# dependencies bundle prebuilt libraries for armeabi-v7a and x86_64 too. They
-# cannot run without an arm64 Flutter engine, so dropping them is safe and
-# saves ~9 MB compressed. The APK is re-aligned (16 KB page size) and re-signed
-# with the same key, so it still updates over previous root builds.
+# root.34 (patch 0033) makes Gradle package only arm64-v8a, so a current full
+# APK has no v7a/x86_64 libraries left to strip. The script still removes them
+# when an older or differently configured build carries them (they cannot run
+# without an arm64 Flutter engine, so dropping them is safe), then re-aligns
+# (16 KB pages) and re-signs with the same key, so it still updates over
+# previous root builds and stays under the Bot API 50 MiB limit.
 #
 # Usage:
 #   scripts/slim-apk.sh <full.apk> [out.apk]
@@ -53,8 +53,14 @@ unzip -l "$IN" 'lib/arm64-v8a/libflutter.so' \
   || die "input has no lib/arm64-v8a/libflutter.so; refusing to strip other ABIs"
 
 cp "$IN" "$work/stripped.apk"
-zip -q -d "$work/stripped.apk" 'lib/armeabi-v7a/*' 'lib/x86/*' 'lib/x86_64/*' \
-  || die "zip -d failed"
+# zip -d exits 12 when nothing matches ("Nothing to do!"), which is the normal
+# case for a root.34+ build. Only invoke it when a foreign ABI is present; the
+# native-code assertion below still rejects any leftover ABI.
+if unzip -l "$IN" | awk '{print $4}' \
+    | grep -E '^lib/(armeabi-v7a|x86|x86_64)/' >/dev/null; then
+  zip -q -d "$work/stripped.apk" 'lib/armeabi-v7a/*' 'lib/x86/*' 'lib/x86_64/*' \
+    || die "zip -d failed"
+fi
 
 "$ZIPALIGN" -P 16 -f 4 "$work/stripped.apk" "$work/aligned.apk" \
   || die "zipalign failed"

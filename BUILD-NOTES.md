@@ -1892,3 +1892,53 @@ NDK 27.3 编译，该 NDK 仍以 4KB 作为最大页大小，包内 LOAD 段最�
 - bot5 日志确认
   `tg outbox sent (name=Bettbox-1.20.4-root.33-arm64-v8a-slim.apk,
   bytes=50796289)` 于 2026-12-13 08:46:38 UTC。
+
+## root.34 — 只打包 arm64-v8a（2026-12-13）
+
+问题：full APK 声明了 `arm64-v8a`、`armeabi-v7a`、`x86_64` 三个 ABI。
+`--target-platform android-arm64` 只决定 Flutter 引擎，其他 ABI 没有
+`libflutter.so`/`libapp.so`；但插件 AAR 仍带 v7a/x86_64 的 6 个库，
+Gradle 把它们打进单一 APK，manifest 的 native-code 因此列出三个 ABI。
+32 位或 x86_64 设备会安装成功、启动即崩，arm64 设备不受影响但多背约
+4.4 MB。slim 脚本靠事后剔库掩盖了这一点，full 一直保留。
+
+实现：
+
+- 新增 `patches/0033-root-arm64-only.patch`：在
+  `android/app/build.gradle.kts` 的 `defaultConfig` 加
+  `ndk { abiFilters += "arm64-v8a" }`，从打包阶段就只保留 arm64。
+- `scripts/build.sh` 追加
+  `--android-project-arg=disable-abi-filtering=true`。只加 `abiFilters`
+  不够：Flutter 的 Gradle 插件在 `afterEvaluate` 里会把它清空并写入全部
+  支持的 ABI（`FlutterPlugin.configureAbis`），第一次 root.34 构建因此
+  仍是三 ABI；该属性是插件留给项目的逃生阀。
+- `scripts/slim-apk.sh`：没有可剔 ABI 时不再调用 `zip -d`（空匹配以
+  12 退出），仍重对齐、重签，并断言 native-code 只剩 `arm64-v8a`。
+- 无 Kotlin/Dart 行为改动；补丁栈 33 个。
+
+验证：
+
+- 安装包 native-code 仅 `'arm64-v8a'`，`lib/` 下不存在其他 ABI 目录；
+  full 由 55,200,760 字节降到 50,744,790 字节（不再背 12 个无效库）。
+- 16 KB 对齐门禁与 `scripts/verify-apk.sh` 全通过（见下）。
+- 同一校验跑 root.33：full 仅 `native-code` 一项 FAIL（三 ABI），slim
+  9 项全过——证明门禁能抓住本次问题。
+- `RootCapturePolicyTest` 32 passed、`NdkMatchTest` 21 passed；
+  `test-root-access`、`test-root-uid`、`test-root-dns6`、
+  `test-tun2socks-dns` 全部通过（hev 两套未改，沿用 root.32 结果）。
+- 构建环境：Flutter 3.47.9（Dart 3.13.7）、NDK 28.2.13676358
+  （`check-ndk-match.sh` 校验通过）、JDK 21、SDK 37 build-tools。
+
+交付 APK（2026-12-13，slim 已发送）：
+
+- full: `Bettbox-1.20.4-root.34-arm64-v8a.apk`, 50,744,790 字节,
+  sha256 `f006dc3214fbaa85b76ce3ce11d90d0180a74aa1147d4517e51a29d25e629f6f`；v2 签名, cert SHA-256 `857b5056…1278b9`。
+- slim（已发送）: `Bettbox-1.20.4-root.34-arm64-v8a-slim.apk`,
+  50,796,289 字节, sha256 `562cf665e768aec21ac64c9f064c45fd6ac54c30df8c36307e4d41f7df123690`；v2+v3 签名，
+  `zipalign -c -P 16 4` 通过，native-code 仅 `arm64-v8a`。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.34`,
+  versionCode `2026120935`。
+- helper: 60,576 字节, sha256 `5c718ca0b8f4e3ce57106fbb145b3f1830bc2826ad2bf7221a349f816385bb52`，LOAD 对齐 `0x4000`。
+- bot5 日志确认
+  `tg outbox sent (name=Bettbox-1.20.4-root.34-arm64-v8a-slim.apk,
+  bytes=50796289)` 于 2026-12-13 09:09:22 UTC。

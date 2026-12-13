@@ -139,7 +139,12 @@ esac
 export BETTBOX_ROOT_REV="$ROOT_REV"
 "$DART" run setup.dart android --arch arm64 --out core
 
-"$FLUTTER" build apk --release --target-platform android-arm64 --no-pub
+# Flutter's Gradle plugin rewrites defaultConfig.ndk.abiFilters in
+# afterEvaluate with every ABI Flutter supports, which re-adds the v7a/x86_64
+# plugin libraries that have no matching engine. This property makes the
+# plugin leave the filter from patches/0033 in place.
+"$FLUTTER" build apk --release --target-platform android-arm64 --no-pub \
+  --android-project-arg=disable-abi-filtering=true
 
 # Android 15 can run with 16 KB pages; a library linked with the 4 KB default
 # is rejected at load/exec time. NDK 27 still defaults to 4 KB, so the helper

@@ -10,7 +10,7 @@
 - 从 root.28 起每次交付：提交源码后打 annotated tag `root.N`，tag message
   记录 versionCode 与全量/slim 产物的 sha256。
 - `work/` 与 `dist/` 是可重建的构建缓存与产物，不进入 git。
-- root.1–root.33 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
+- root.1–root.34 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
   对应小节；导入前的真实代码提交历史见 `history/`。
 
 ## 补丁栈索引
@@ -49,16 +49,22 @@
 | 0030 | `0030-root-ipv6-only-fallback.patch` | root: fall back from REDIRECT on IPv6-only networks |
 | 0031 | `0031-root-network-adapt.patch` | root: adapt capture backend when the network becomes IPv6-only |
 | 0032 | `0032-root-switch-noncancel.patch` | root: finish automatic backend swap when a network update cancels the check |
+| 0033 | `0033-root-arm64-only.patch` | root: package only arm64-v8a |
 
 root.33 不含新补丁，只修复 helper 的 16KB 页对齐并在构建时校验全部
 arm64 原生库。
 
+root.34 新增 0033：Gradle 打包只保留 arm64-v8a。此前 full APK 因插件
+AAR 带入 armeabi-v7a/x86_64 库而声明了三个 ABI，但这些 ABI 没有 Flutter
+引擎，安装后启动即崩溃；slim 靠事后剔库掩盖了这一点。root.34 起 full 与
+slim 都只声明 arm64-v8a，full 也从约 55.2 MB 降到与 slim 相当。
+
 ## 最近交付
 
-root.33（2026-12-13），tag `root.33`：
+root.34（2026-12-13），tag `root.34`：
 
-- full `Bettbox-1.20.4-root.33-arm64-v8a.apk`，55,200,760 B，sha256
-  `35fb23dafaf469e5024f0dc453d66f958bfabdd0e361e558a4cd24e2500d6b01`
-- slim `Bettbox-1.20.4-root.33-arm64-v8a-slim.apk`，50,796,289 B，sha256
-  `374907e1f3fe63f41827a42660bdf4d74887198fa323980d0dd5f4fc917903f2`
-- versionCode `2026120934`，cert SHA-256 `857b5056…1278b9`
+- full `Bettbox-1.20.4-root.34-arm64-v8a.apk`，50,744,790 B，sha256
+  `f006dc3214fbaa85b76ce3ce11d90d0180a74aa1147d4517e51a29d25e629f6f`
+- slim `Bettbox-1.20.4-root.34-arm64-v8a-slim.apk`，50,796,289 B，sha256
+  `562cf665e768aec21ac64c9f064c45fd6ac54c30df8c36307e4d41f7df123690`
+- versionCode `2026120935`，cert SHA-256 `857b5056…1278b9`

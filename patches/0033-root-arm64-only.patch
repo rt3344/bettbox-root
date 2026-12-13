@@ -1,0 +1,32 @@
+From 9571594289de2d77ffb95892d51c1d807101036f Mon Sep 17 00:00:00 2001
+From: BettboxRoot <bettbox-root@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 08:58:01 +0000
+Subject: [PATCH] root: package only arm64-v8a
+
+---
+ android/app/build.gradle.kts | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 707c8ac..9d00e73 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -35,6 +35,18 @@ android {
+         applicationId = "com.appshub.bettbox"
+         minSdk = 24
+         targetSdk = 36
++        // The root stack (helper, hev CLIs, bpf2socks) is arm64-only. Plugin
++        // AARs also ship armeabi-v7a and x86_64 libraries; without a filter the
++        // single fat APK advertises those ABIs while containing no Flutter
++        // engine for them, so it installs on a 32-bit or x86_64 device and
++        // crashes at startup.
++        //
++        // Flutter's Gradle plugin rewrites abiFilters in afterEvaluate with
++        // every supported ABI unless the build passes
++        // -Pdisable-abi-filtering=true; scripts/build.sh does.
++        ndk {
++            abiFilters += "arm64-v8a"
++        }
+         // Independent root line. Upstream already uses date-based version
+         // codes near the Android maximum, so reserve a small patch offset
+         // instead of multiplying: root.N = upstream + N.
