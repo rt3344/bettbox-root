@@ -146,6 +146,9 @@ jobs:
       - name: Root access-control regression
         run: bash scripts/test-root-access.sh
 
+      - name: Root capture policy regression
+        run: bash scripts/test-root-capture-policy.sh
+
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

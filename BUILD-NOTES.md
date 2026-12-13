@@ -1598,3 +1598,76 @@ REDIRECT 的 IPv6 由 REJECT 保护、强制回落 IPv4，不受影响。
   bytes=50755329)` 于 2026-12-13 04:48:15 UTC。
 
 
+
+## root.29 — 访问控制热生效（2026-12-13）
+
+问题：root.28 让 ROOT 模式支持按应用分流，但修改访问列表后必须重新连接
+或手动切换一次后端才会生效，运行中修改不会刷新已有规则。另外启动阶段
+首选后端失败并回退到其他后端时，`VpnPlugin.options` 仍保留失败的首选
+值：连接归属会按错误的后端选择 `/proc/net` 或 `uid:` 令牌查找路径，后续
+热切换与日志也会把失败后端当成正在运行的后端。
+
+实现：
+
+- 新增 `RootCapturePolicy.kt`（无 Android 依赖的纯决策模块）：
+  - `attemptOrder(preferred)`：首选后端在前，回退顺序
+    `tun2socks → tun → redir`，去重；
+  - `effectiveBackend(requested, started)`：返回真正启动成功的后端；
+    未知值或空值回落到 `tun2socks`；
+  - `reloadPlan(...)`：只有运行中、ROOT 模式且访问选择确实变化时才
+    重装捕获层，后端一律使用实际生效的那个。
+- `VpnPlugin` 启动回退循环改用 `RootCapturePolicy.attemptOrder`，成功后
+  把实际后端写回 `options.rootModeType`；启动日志也打印实际后端。
+- 新增 `VpnPlugin.reloadRootAccess(AccessControl)`：复用现有
+  `applyRootCapture` 的“停捕获层、保留核心”热切换路径。先更新
+  `options.accessControl`（`RootPlugin.start` 会把 UID 区间重新写入
+  `filesDir/root/access-*`），再按实际后端重装。代理停止时只保存选择；
+  重装失败会重试一次，仍失败则停止代理并通知，避免留下无捕获状态。
+- `ServicePlugin` 新增 `reloadRootAccess` 通道（解析 Dart 传来的
+  AccessControl JSON，后台线程执行），`Service.reloadRootAccess` 对应
+  封装。
+- `AccessView` 打开时记录访问选择，退出页面时比较 `enable`、模式、
+  白名单、黑名单；只有真正影响捕获集合的字段变化才调用
+  `AppController.scheduleRootAccessReload()`（300 ms 延迟）。排序/过滤
+  变化不触发重装。核心、fake-IP/DNS 缓存与 mixed 监听不重启，重装瞬间
+  的连接会断开重连。
+- 访问选择直接由 Dart 传入，不从核心 `getAndroidVpnOptions` 读取：核心
+  的 `CurrentState.VpnProps` 只在 `setupConfig` 时刷新，运行中可能仍是
+  旧列表。
+
+测试：
+
+- 新增 `scripts/test-root-capture-policy.sh` +
+  `scripts/tests/RootCapturePolicyTest.kt`：编译真实
+  `RootCapturePolicy.kt`，14 项断言覆盖回退顺序、去重、未知值、回退后
+  实际后端记忆、运行中/停止/非 ROOT/无变化的热重载门控。
+- 现有 `test-root-access`、`test-root-uid`、`test-tun2socks-dns`、
+  `test-root-dns6` 全部通过；改动过的 3 个 Dart 文件 `dart analyze` 无
+  问题；CI 在访问控制回归后新增 `Root capture policy regression`。
+
+交付 APK（2026-12-13，slim 已发送）：
+
+- full: `Bettbox-1.20.4-root.29-arm64-v8a.apk`, 55,162,792 字节,
+  sha256 `e46ca70aaa847ea49987c410655ed5e40bc5e02ea1c14b71f12b8d4f263a266c`；
+  v2 签名，cert SHA-256 `857b5056…1278b9`。
+- slim（已发送）: `Bettbox-1.20.4-root.29-arm64-v8a-slim.apk`,
+  50,759,425 字节, sha256
+  `1f6cc303611fe3c5981e3ca2dd65713e167347a55d9fed270f98b9804f992f4c`；
+  v2+v3 签名, cert SHA-256 `857b5056…1278b9`，
+  `zipalign -c -P 16 4` 通过，native-code 仅 `arm64-v8a`。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.29`,
+  versionCode `2026120930`。
+- `patches/0029-root-access-reload.patch`（397 行，6 个文件，+241/-8）：
+  新增 `RootCapturePolicy.kt`，修改 `VpnPlugin.kt`、`ServicePlugin.kt`、
+  `controller.dart`、`plugins/service.dart`、`views/access.dart`。构建后
+  工作树内容与本文件一致。
+- APK 内 helper 为 60,576 字节，sha256
+  `5c718ca0b8f4e3ce57106fbb145b3f1830bc2826ad2bf7221a349f816385bb52`，
+  `strings` 含 `access-mode/access-uids/access-ranges/access-prefs`。
+  helper 源码自 root.28 未变；该二进制由本机 NDK 现场链接，同一源码
+  重复编译的 ELF 重定位表也不完全一致，因此 hash 与 root.28 包内不同。
+- `classes.dex` 含 `Access control changed`、`Access control applied`、
+  `Access control reload failed` 与 `reloadRootAccess`，确认新代码已进包。
+- bot5 日志确认
+  `tg outbox sent (name=Bettbox-1.20.4-root.29-arm64-v8a-slim.apk,
+  bytes=50759425)` 于 2026-12-13 06:29:11 UTC。

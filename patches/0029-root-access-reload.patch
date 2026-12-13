@@ -1,0 +1,397 @@
+From b9ae14421141d9f01ab8500a4546b645180ad426 Mon Sep 17 00:00:00 2001
+From: BettboxRoot <bettbox-root@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 06:19:28 +0000
+Subject: [PATCH] root: apply access-control changes without restarting the
+ proxy
+
+---
+ .../bettbox/plugins/RootCapturePolicy.kt      |  66 ++++++++++++
+ .../appshub/bettbox/plugins/ServicePlugin.kt  |  22 ++++
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 102 +++++++++++++++++-
+ lib/controller.dart                           |  30 ++++++
+ lib/plugins/service.dart                      |  11 +-
+ lib/views/access.dart                         |  18 ++++
+ 6 files changed, 241 insertions(+), 8 deletions(-)
+ create mode 100644 android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+new file mode 100644
+index 0000000..bc937d2
+--- /dev/null
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+@@ -0,0 +1,66 @@
++package com.appshub.bettbox.plugins
++
++/**
++ * Pure decisions shared by the ROOT capture supervisor.
++ *
++ * Kept free of Android types so fallback order, effective-backend tracking
++ * and live access-control reload gating can be exercised on the host
++ * (scripts/test-root-capture-policy.sh).
++ */
++internal object RootCapturePolicy {
++    const val DEFAULT_BACKEND = "tun2socks"
++
++    private val FALLBACK_BACKENDS = listOf("tun2socks", "tun", "redir")
++
++    private val KNOWN_BACKENDS = setOf(
++        "tun2socks",
++        "tun",
++        "redir",
++        "tproxy",
++        "hybrid",
++        "bpf2socks",
++    )
++
++    /** Backends to try, preferred first, without duplicates. */
++    fun attemptOrder(preferred: String?): List<String> {
++        val first = preferred?.takeIf { it.isNotBlank() }
++        return (listOfNotNull(first) + FALLBACK_BACKENDS).distinct()
++    }
++
++    /**
++     * The backend that actually owns the capture.
++     *
++     * A failed preference must not keep being reported (and must not select
++     * the wrong UID lookup path) after the supervisor fell back to another
++     * backend. Unknown values also fall back instead of making a live reload
++     * address a capture that does not exist.
++     */
++    fun effectiveBackend(requested: String?, started: String?): String {
++        started?.takeIf { it in KNOWN_BACKENDS }?.let { return it }
++        requested?.takeIf { it in KNOWN_BACKENDS }?.let { return it }
++        return DEFAULT_BACKEND
++    }
++
++    data class Reload(
++        val reload: Boolean,
++        val backend: String,
++    )
++
++    /**
++     * Whether a changed access selection must reinstall the live capture.
++     *
++     * When the proxy is stopped there is no capture to touch; the selection
++     * is stored and used on the next start. When nothing changed the capture
++     * is left alone. The backend comes from the effective runtime backend,
++     * not from the requested setting, because startup may have fallen back.
++     */
++    fun reloadPlan(
++        running: Boolean,
++        rootMode: Boolean,
++        backend: String?,
++        accessChanged: Boolean,
++    ): Reload = Reload(
++        reload = running && rootMode && accessChanged,
++        backend = effectiveBackend(backend, null),
++    )
++}
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
+index 6a0df7b..2ac36ef 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
+@@ -6,6 +6,7 @@ import android.util.Log
+ import com.appshub.bettbox.ColdStart
+ import com.appshub.bettbox.GlobalState
+ import com.appshub.bettbox.RunState
++import com.appshub.bettbox.models.AccessControl
+ import com.appshub.bettbox.models.VpnOptions
+ import com.google.gson.Gson
+ import io.flutter.embedding.engine.plugins.FlutterPlugin
+@@ -87,6 +88,27 @@ class ServicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
+                     mainHandler.post { result.success(ok) }
+                 }.start()
+             }
++            "reloadRootAccess" -> {
++                val data = call.argument<String>("accessControl")
++                if (data.isNullOrBlank()) {
++                    result.success(false)
++                } else {
++                    runCatching { gson.fromJson(data, AccessControl::class.java) }
++                        .onSuccess { access ->
++                            Thread {
++                                val ok = VpnPlugin.reloadRootAccessBlocking(access)
++                                mainHandler.post { result.success(ok) }
++                            }.start()
++                        }
++                        .onFailure {
++                            Log.e(
++                                TAG,
++                                "reloadRootAccess parse error: ${it.message}"
++                            )
++                            result.success(false)
++                        }
++                }
++            }
+             "isSmartStopped" -> result.success(GlobalState.isSmartStopped)
+             "requestSmartAutoStopCheck" -> {
+                 VpnPlugin.requestSmartAutoStopCheck()
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index c47366a..62997e9 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -25,6 +25,7 @@ import com.appshub.bettbox.extensions.awaitResult
+ import com.appshub.bettbox.extensions.asSocketAddressText
+ import com.appshub.bettbox.extensions.resolveDns
+ import com.appshub.bettbox.extensions.trafficSpeedInfo
++import com.appshub.bettbox.models.AccessControl
+ import com.appshub.bettbox.models.StartForegroundParams
+ import com.appshub.bettbox.models.VpnOptions
+ import com.appshub.bettbox.modules.SmartAutoStop
+@@ -694,10 +695,10 @@ data object VpnPlugin {
+             // handoff can be blocked by SELinux while TUN2SOCKS/REDIRECT
+             // still work, and TUN2SOCKS can fail on devices where the core
+             // TUN is fine.
+-            val preferred = currentOptions.rootModeType ?: "tun2socks"
+-            val order = listOf(preferred, "tun2socks", "tun", "redir").distinct()
++            val preferred = currentOptions.rootModeType ?: RootCapturePolicy.DEFAULT_BACKEND
+             var rootStarted = false
+-            for ((index, backend) in order.withIndex()) {
++            var effectiveBackend = preferred
++            for ((index, backend) in RootCapturePolicy.attemptOrder(preferred).withIndex()) {
+                 if (index > 0) {
+                     ServicePlugin.appWarn(
+                         "VpnPlugin",
+@@ -714,7 +715,10 @@ data object VpnPlugin {
+                     )
+                     false
+                 }
+-                if (rootStarted) break
++                if (rootStarted) {
++                    effectiveBackend = backend
++                    break
++                }
+             }
+             if (!rootStarted) {
+                 ServicePlugin.appError("VpnPlugin", "Start root capture failed")
+@@ -724,6 +728,14 @@ data object VpnPlugin {
+                 }
+                 return
+             }
++            // Remember the backend that actually captured. Keeping the
++            // requested but unavailable preference here would send UID
++            // lookups down the wrong path and make a later access-control
++            // reload try the broken backend again.
++            val active = options ?: currentOptions
++            if (active.rootModeType != effectiveBackend) {
++                options = active.copy(rootModeType = effectiveBackend)
++            }
+         }
+ 
+         val canStart = GlobalState.runLock.withLock {
+@@ -764,9 +776,11 @@ data object VpnPlugin {
+         }
+ 
+         if (currentOptions.rootMode) {
++            val activeType = options?.rootModeType ?: currentOptions.rootModeType
++                ?: RootCapturePolicy.DEFAULT_BACKEND
+             ServicePlugin.appWarn(
+                 "VpnPlugin",
+-                "Root ${currentOptions.rootModeType ?: "tun2socks"} network: " +
++                "Root $activeType network: " +
+                     (defaultNetwork?.let { describeNetwork(it) } ?: "none")
+             )
+         }
+@@ -956,6 +970,84 @@ data object VpnPlugin {
+     fun switchRootBackendBlocking(newType: String): Boolean =
+         runBlocking { switchRootBackend(newType) }
+ 
++    /**
++     * Applies a changed access-control selection to the live ROOT capture.
++     *
++     * The core, its fake-IP/DNS cache and its mixed listener keep running;
++     * only the kernel capture is torn down and reinstalled so the helper
++     * rewrites the per-UID rules. Connections in flight are dropped and
++     * reconnect. When the proxy is stopped the selection is stored and used
++     * on the next start, so leaving the access page while stopped is cheap.
++     */
++    suspend fun reloadRootAccess(accessControl: AccessControl): Boolean =
++        backendSwitchLock.withLock {
++            val current = options ?: return@withLock false
++            if (!current.rootMode) return@withLock false
++            val plan = RootCapturePolicy.reloadPlan(
++                running = GlobalState.currentRunState == RunState.START,
++                rootMode = current.rootMode,
++                backend = current.rootModeType,
++                accessChanged = current.accessControl != accessControl,
++            )
++            val updated = current.copy(accessControl = accessControl)
++            if (!plan.reload) {
++                options = updated
++                return@withLock true
++            }
++
++            val type = plan.backend
++            options = updated.copy(rootModeType = type)
++            ServicePlugin.appWarn(
++                "VpnPlugin",
++                "Access control changed, reloading $type capture"
++            )
++            if (applyRootCapture(type)) {
++                ServicePlugin.appWarn(
++                    "VpnPlugin",
++                    "Access control applied to $type capture"
++                )
++                return@withLock true
++            }
++            if (GlobalState.currentRunState != RunState.START) {
++                // Stopped while the capture was being replaced; there is
++                // nothing to restore.
++                return@withLock false
++            }
++
++            // applyRootCapture already removed the old capture. Retry once;
++            // a second failure would otherwise leave the device with no
++            // capture at all.
++            ServicePlugin.appWarn(
++                "VpnPlugin",
++                "Retrying $type capture after access-control reload"
++            )
++            if (applyRootCapture(type)) {
++                ServicePlugin.appWarn(
++                    "VpnPlugin",
++                    "Access control applied to $type capture (retry)"
++                )
++                return@withLock true
++            }
++
++            ServicePlugin.appError(
++                "VpnPlugin",
++                "Access control reload failed, stopping proxy"
++            )
++            Core.stopTun()
++            RootUidResolver.stop()
++            RootPlugin.stop()
++            GlobalState.runLock.withLock {
++                GlobalState.updateRunState(RunState.STOP)
++            }
++            ServicePlugin.notifyRunStateChanged(RunState.STOP)
++            ServicePlugin.notifyVpnStartFailed()
++            false
++        }
++
++    /** Blocking entry point for the MethodChannel worker thread. */
++    fun reloadRootAccessBlocking(accessControl: AccessControl): Boolean =
++        runBlocking { reloadRootAccess(accessControl) }
++
+     /**
+      * Replaces the running capture with [type]. Returns false with the old
+      * capture already torn down; the caller decides whether to roll back.
+diff --git a/lib/controller.dart b/lib/controller.dart
+index 7c4ab39..7d2e3b4 100644
+--- a/lib/controller.dart
++++ b/lib/controller.dart
+@@ -237,6 +237,36 @@ class AppController {
+     return ok;
+   }
+ 
++  Timer? _rootAccessReloadTimer;
++
++  /// Applies an edited ROOT access selection without a full proxy restart.
++  ///
++  /// Called when the access page is left. The native side reinstalls only
++  /// the capture layer; the core and its fake-IP/DNS caches stay alive, so
++  /// in-flight connections reconnect but the proxy does not restart.
++  void scheduleRootAccessReload() {
++    _rootAccessReloadTimer?.cancel();
++    _rootAccessReloadTimer = Timer(const Duration(milliseconds: 300), () {
++      unawaited(_reloadRootAccess());
++    });
++  }
++
++  Future<void> _reloadRootAccess() async {
++    if (!globalState.isStart) return;
++    if (!globalState.config.vpnProps.rootMode) return;
++    try {
++      final access = globalState.config.vpnProps.accessControl;
++      final ok = await vpn_service.service?.reloadRootAccess(
++        json.encode(access.toJson()),
++      );
++      if (ok == false) {
++        commonPrint.warn('ROOT access-control reload failed', module: 'Vpn');
++      }
++    } catch (e) {
++      commonPrint.warn('ROOT access-control reload error: $e', module: 'Vpn');
++    }
++  }
++
+   Future<void> updateStatus(bool isStart) {
+     _autoStartPending = false;
+     return _coreLifecycleLock.synchronized(() => _updateStatus(isStart));
+diff --git a/lib/plugins/service.dart b/lib/plugins/service.dart
+index 78f1c2f..63df5e7 100644
+--- a/lib/plugins/service.dart
++++ b/lib/plugins/service.dart
+@@ -110,9 +110,14 @@ class Service {
+ 
+   /// Replaces the root capture backend without restarting the core.
+   /// Returns false when the device could not switch and a restart is needed.
+-  Future<bool?> switchRootBackend(String rootModeType) =>
+-      methodChannel.invokeMethod<bool>('switchRootBackend', {
+-        'rootModeType': rootModeType,
++  Future<bool?> switchRootBackend(String rootModeType) => methodChannel
++      .invokeMethod<bool>('switchRootBackend', {'rootModeType': rootModeType});
++
++  /// Reinstalls the ROOT capture layer with [accessControlJson] so a changed
++  /// per-app selection takes effect without restarting the core.
++  Future<bool?> reloadRootAccess(String accessControlJson) =>
++      methodChannel.invokeMethod<bool>('reloadRootAccess', {
++        'accessControl': accessControlJson,
+       });
+ }
+ 
+diff --git a/lib/views/access.dart b/lib/views/access.dart
+index c177d9a..6ba81cf 100644
+--- a/lib/views/access.dart
++++ b/lib/views/access.dart
+@@ -9,6 +9,7 @@ import 'package:bett_box/plugins/app.dart';
+ import 'package:bett_box/providers/providers.dart';
+ import 'package:bett_box/state.dart';
+ import 'package:bett_box/widgets/widgets.dart';
++import 'package:collection/collection.dart';
+ import 'package:material_ui/material_ui.dart';
+ import 'package:flutter/services.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+@@ -72,11 +73,13 @@ class _AccessViewState extends ConsumerState<AccessView>
+   bool _notifiedPackageListPermissionDenied = false;
+   bool _isCheckingPermissionOrLoading = false;
+   bool _packageListPermissionDenied = false;
++  late AccessControl _accessAtOpen;
+ 
+   @override
+   void initState() {
+     super.initState();
+     _updateInitList();
++    _accessAtOpen = globalState.config.vpnProps.accessControl;
+     _controller = ScrollController();
+     WidgetsBinding.instance.addObserver(this);
+     _prefetchPackages();
+@@ -292,10 +295,25 @@ class _AccessViewState extends ConsumerState<AccessView>
+     }
+   }
+ 
++  bool _sameRootSelection(AccessControl a, AccessControl b) {
++    return a.enable == b.enable &&
++        a.mode == b.mode &&
++        const ListEquality<String>().equals(a.acceptList, b.acceptList) &&
++        const ListEquality<String>().equals(a.rejectList, b.rejectList);
++  }
++
+   @override
+   void dispose() {
+     WidgetsBinding.instance.removeObserver(this);
+     _controller.dispose();
++    // Leaving the page is the natural "apply" moment: edits are batched
++    // while the list is being changed instead of restarting the capture on
++    // every checkbox. Sorting/filtering does not alter the captured UID set,
++    // so it must not trigger a reload.
++    final access = globalState.config.vpnProps.accessControl;
++    if (!_sameRootSelection(_accessAtOpen, access)) {
++      globalState.appController.scheduleRootAccessReload();
++    }
+     super.dispose();
+   }
+ 
+-- 
+2.56.1
+

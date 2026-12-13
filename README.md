@@ -48,7 +48,7 @@ TUN 复用核心自己的 TUN 栈，REDIRECT/hybrid 的 IPv4 TCP 保留原始五
 TUN2SOCKS、TPROXY/hybrid 的 TCP/UDP 与 BPF2SOCKS 由 hev/bpf2socks 用
 `uid:` SOCKS5 用户名（附带 helper 每次启动生成的令牌）交给核心。
 
-### 按应用分流（root.28）
+### 按应用分流（root.28）与热生效（root.29）
 
 设置页的「访问控制」在 ROOT 模式下不再被忽略。App 启动时把包名解析成
 UID，生成捕获区间后写入 `filesDir/root/access-*`，六个后端共用同一份
@@ -70,9 +70,18 @@ UID，生成捕获区间后写入 `filesDir/root/access-*`，六个后端共用�
 - BPF2SOCKS：写入 bpf2socks 原生 `policy.mode`（0 黑名单 / 1 白名单 /
   2 全局）、`policy.uids` 与 `policy.bypassUids`（始终含 App 自身 UID）。
 
-App 自身 UID 和 root 始终绕过捕获，避免核心自己的 dial 回环。访问列表
-变更在下次连接（或切换后端）时生效；运行中修改不会热更新已有规则。
-白名单为空表示「不捕获任何 App」，而不是回退到全部。
+App 自身 UID 和 root 始终绕过捕获，避免核心自己的 dial 回环。白名单为空
+表示「不捕获任何 App」，而不是回退到全部。
+
+从 root.29 起，修改访问列表后不需要手动重连：退出访问控制页时，若
+`enable`、模式、白名单或黑名单真的发生变化，App 会在后台重装一次捕获
+层（核心、fake-IP/DNS 缓存与 mixed 监听保持运行），约 300 ms 后生效；
+正在传输的连接会断开并自动重连。只改排序/过滤条件不会触发重装；代理
+未运行时只保存选择，下次启动生效。
+
+启动时如果首选后端不可用（例如 SELinux 拒绝 TUN fd 交接），App 会记住
+实际回退到的后端；连接归属和后续热重载都按实际后端处理，不再沿用失败
+的首选值。
 
 产物与官方 Bettbox 共存：
 
@@ -106,6 +115,7 @@ scripts/test-hev-tunnel.sh    准备打过补丁的 hev TUN2SOCKS 树并运行 U
 scripts/test-tun2socks-dns.sh TUN2SOCKS IPv4/IPv6 DNS NAT 规则主机回归（无需 root）
 scripts/test-root-dns6.sh    TPROXY/hybrid IPv6 DNS DNAT 规则主机回归（无需 root）
 scripts/test-root-access.sh  ROOT 按应用分流的 UID 区间与规则生成主机回归（构建后运行，需 kotlinc）
+scripts/test-root-capture-policy.sh  ROOT 后端回退与访问控制热重载决策主机回归（构建后运行，需 kotlinc）
 scripts/test-root-uid.sh     RootUidResolver /proc/net 解析与匹配主机回归（构建后运行，需 kotlinc）
 .github/workflows/       每日检查上游 release，自动构建并发布
 upstream-base            补丁栈对应的上游提交
@@ -210,9 +220,10 @@ git format-patch --binary --no-signature -o ../BettboxRoot/patches \
   socket；连接在核心查询前已关闭，或 UID 没有对应包名（isolated/system）
   时仍可能为空。UDP 绑定通配地址时按本地端口兜底，`SO_REUSEPORT` 共用
   同一端口时可能取到其中一个所有者；
-- 按应用分流在连接建立时写入；修改访问列表后需要重新连接（或切换一次
-  后端）才会生效。BPF2SOCKS 的 UID 列表上限为 8192（含绕过 UID），
-  其余后端为 1024 个连续区间；
+- 按应用分流在连接建立时写入。root.29 起退出访问控制页会自动重装捕获
+  层使其生效，但重装瞬间的现有连接会断开重连；代理未运行时仍在下一次
+  启动生效。BPF2SOCKS 的 UID 列表上限为 8192（含绕过 UID），其余后端
+  为 1024 个连续区间；
 - 分流以 UID 为单位：声明了同一 `sharedUserId` 的多个包会一起被选中或
   排除；工作资料/多用户里的 App UID 与主用户不同，需在对应资料内配置；
 - ICMP 不走代理；TUN2SOCKS、TUN (ROOT)、TPROXY 与 hybrid 已同时劫持
