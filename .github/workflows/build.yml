@@ -162,11 +162,14 @@ jobs:
             echo
             echo "- 包名: com.appshub.bettbox.root，可与官方版共存"
             echo "- 版本: ${VERSION}-root.${ROOT_REV}（versionCode = 上游 + ${ROOT_REV}）"
-            echo "- 后端: TUN (ROOT) / TUN2SOCKS（默认 TUN(ROOT)）"
-            echo "- 需要 root（su）；默认仍走 VpnService"
+            echo "- 默认不启用 ROOT，仍走系统 VpnService"
+            echo "- 开启后可选: TUN(ROOT)（默认）/ TUN2SOCKS / REDIRECT / TPROXY /"
+            echo "  REDIRECT+TPROXY / BPF2SOCKS；运行中可热切换"
+            echo "- 支持按应用分流，修改访问控制不需要重启代理"
+            echo "- 需要 root（su）"
             echo "- 仅 arm64-v8a"
             echo
-            echo "构建补丁与已知限制见仓库根目录 README 与 patch 中的 ROOT-MODE.md。"
+            echo "构建补丁与已知限制见仓库根目录 README 与 VERSIONS.md。"
           } > release-notes.md
           gh release create "$RELEASE_TAG" dist/*.apk dist/*.sha256 \
             --title "ROOT ${VERSION}-root.${ROOT_REV} (TUN(ROOT))" \

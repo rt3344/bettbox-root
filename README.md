@@ -272,7 +272,7 @@ git format-patch --binary --no-signature -o ../BettboxRoot/patches \
 
 ## 已知限制
 
-详见补丁中的 `ROOT-MODE.md`。要点：
+本仓库的已知限制如下：
 
 - ROOT 模式只捕获本机流量（`iif lo` + 表 100），不走 VpnService；
 - TUN (ROOT) 依赖 su 域向 App 通过 `SCM_RIGHTS` 传 fd；若设备
