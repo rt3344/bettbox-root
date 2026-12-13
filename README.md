@@ -185,6 +185,8 @@ scripts/verify-apk.sh --slim dist/Bettbox-1.20.4-root.34-arm64-v8a-slim.apk
 `verify-apk.sh` 检查包名、`<上游>-root.<n>` 版本名、唯一的 arm64-v8a
 ABI、v2 签名、`zipalign -P 16 4`、每个 arm64 库的 16 KB ELF 对齐、
 root helper 是否存在，`--slim` 额外检查 Telegram 的 50 MiB 上限。
+`build.sh` 在复制产物前会自动运行同一份清单（不含体积上限），
+校验失败即中止构建。
 
 ## 主机测试
 

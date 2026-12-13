@@ -152,6 +152,13 @@ export BETTBOX_ROOT_REV="$ROOT_REV"
 "$REPO_DIR/scripts/check-apk-align.sh" \
   build/app/outputs/flutter-apk/app-release.apk
 
+# Full release checklist (identity, sole arm64 ABI, v2, zipalign, 16 KB ELF,
+# root helper). root.29-root.33 shipped a fat APK that advertised unusable
+# ABIs because this was only checked by hand before sending; run it here so
+# the build fails instead of the publish step.
+"$REPO_DIR/scripts/verify-apk.sh" \
+  build/app/outputs/flutter-apk/app-release.apk
+
 VERSION=$(awk '/^version:/{print $2}' pubspec.yaml | cut -d+ -f1)
 [ -n "$VERSION" ] || VERSION=${TAG#v}
 APK_NAME=Bettbox-${VERSION}-root.${ROOT_REV}-arm64-v8a.apk
