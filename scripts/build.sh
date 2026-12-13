@@ -81,6 +81,11 @@ else
     exit 1
   }
   printf '%s\n' "$PATCH_HASH" > "$PATCH_MARKER"
+  # The patch stack changes Dart sources that drive freezed/json_serializable.
+  # A reused build_runner cache can keep outputs from the pre-patch tree after
+  # the hard reset, and the next build then fails with missing generated
+  # fields. Drop the cache with the patch stack so outputs are regenerated.
+  rm -rf .dart_tool/build
 fi
 
 VENDOR_DIR=$REPO_DIR/vendor/arm64-v8a

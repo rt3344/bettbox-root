@@ -1724,3 +1724,65 @@ IPv6 而没有 IPv4（例如没有 CLAT 的 IPv6-only Wi-Fi/蜂窝），就没�
 - bot5 日志确认
   `tg outbox sent (name=Bettbox-1.20.4-root.30-arm64-v8a-slim.apk,
   bytes=50759425)` 于 2026-12-13 06:39:24 UTC。
+
+## root.31 — 运行中网络变化的 ROOT 后端自适应（2026-12-13）
+
+问题：root.30 只在启动和手动热切换时检查地址族。代理已经以 REDIRECT
+运行后，如果默认网络从双栈切到纯 IPv6（Wi-Fi 换蜂窝、关闭 IPv4 的
+热点），内核里的 REDIRECT 规则仍会拒绝 IPv6，而新网络没有 IPv4 可回落，
+设备会持续无网，直到用户手动切换或重启代理。
+
+实现：
+
+- `RootCapturePolicy.networkChangeTarget(running, rootMode, backend,
+  hasIpv4, hasIpv6)`：纯函数；只有在运行的 ROOT 捕获、实际后端为
+  `redir`、IPv6 可用且 IPv4 不可用时返回 `tun2socks`，其余返回 null。
+- `VpnPlugin` 在默认网络上线或地址变化时调度复查：1.5 秒防抖，地址再次
+  变化会重新计时，避免 DHCP/SLAAC 尚未完成时把双栈网络误判为纯 IPv6。
+  复查只针对仍在运行的 REDIRECT，命中后在 `backendSwitchLock` 内复用
+  `switchRootBackend` 热切换；核心、fake-IP/DNS 缓存与 mixed 监听不重启。
+- 切换前在锁内重新读取地址族：等待期间 IPv4 已就绪时，目标仍是
+  `redir`，不会无谓热切换。IPv4 恢复后也不自动切回 REDIRECT，避免网络
+  抖动导致反复断开。
+- `switchRootBackend` 增加 `onlyIfRunning`：自动复查期间若代理已停止，
+  直接返回，不把用户保存的 `redir` 改写成 `tun2socks`。停止代理和注销
+  网络回调时取消待执行的复查。
+- 构建脚本在重新应用补丁栈后清理 `.dart_tool/build`：hard reset 会把
+  freezed/json_serializable 生成物退回上游版本，复用的 build_runner
+  缓存可能让下一次构建缺少 `rootMode/rootModeType` 字段。本次首次构建
+  即因此失败，清缓存后通过。
+
+测试：
+
+- `RootCapturePolicyTest.kt` 新增 9 项断言（共 32 项）：运行中 REDIRECT
+  纯 IPv6 触发，停止/非 ROOT/双栈/仅 IPv4/地址族未知/其他后端不触发，
+  空后端按 tun2socks 处理。
+- `test-root-capture-policy`（32 passed）、`test-root-access`、
+  `test-root-uid`、`test-tun2socks-dns`、`test-root-dns6` 全部通过。
+
+交付 APK（2026-12-13，slim 已发送）：
+
+- full: `Bettbox-1.20.4-root.31-arm64-v8a.apk`, 55,163,272 字节,
+  sha256 `e607723be7919dd08a82e1c0918e70fad77b9a29acce57dbd7bcb8568bb42210`；
+  v2 签名, cert SHA-256 `857b5056…1278b9`。
+- slim（已发送）: `Bettbox-1.20.4-root.31-arm64-v8a-slim.apk`,
+  50,759,425 字节, sha256
+  `2fe5461626edcb3c4f3e7ae5a7902433a80a977c3d233ee861994024d78fe514`；
+  v2+v3 签名, cert SHA-256 `857b5056…1278b9`，
+  `zipalign -c -P 16 4` 通过，native-code 仅 `arm64-v8a`。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.31`,
+  versionCode `2026120932`。
+- `patches/0031-root-network-adapt.patch`（196 行，2 个文件，+105/-2）：
+  修改 `RootCapturePolicy.kt`、`VpnPlugin.kt`。构建后工作树 HEAD 为
+  `76563af`（31 个 root 提交），补丁标记与 31 个 patch 的 sha256 一致；
+  `config.freezed.dart` 已重新生成并含 `rootModeType`。
+- APK 内 helper 为 60,576 字节，sha256
+  `5c718ca0b8f4e3ce57106fbb145b3f1830bc2826ad2bf7221a349f816385bb52`，
+  源码自 root.28 未变。
+- `classes.dex` 含 root.31 新增的 `Automatic root backend switch failed`，
+  确认新代码已进包。
+- bot5 日志确认
+  `tg outbox sent (name=Bettbox-1.20.4-root.31-arm64-v8a-slim.apk,
+  bytes=50759425)` 于 2026-12-13 06:59:23 UTC。发送期间桥有多个实例
+  处理同一 outbox，日志另出现 primary 与 bot5 的重复投递记录（文件相同）。
+

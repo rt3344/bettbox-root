@@ -109,6 +109,54 @@ fun main() {
         "tun2socks",
     )
 
+    // Default-network changes: only a live ROOT REDIRECT capture needs an
+    // automatic swap, and only when there is IPv6 but no IPv4.
+    expect(
+        "network change adapts live redir",
+        RootCapturePolicy.networkChangeTarget(true, true, "redir", false, true),
+        "tun2socks",
+    )
+    expect(
+        "network change ignored when stopped",
+        RootCapturePolicy.networkChangeTarget(false, true, "redir", false, true),
+        null,
+    )
+    expect(
+        "network change ignored outside root",
+        RootCapturePolicy.networkChangeTarget(true, false, "redir", false, true),
+        null,
+    )
+    expect(
+        "network change keeps redir on dual stack",
+        RootCapturePolicy.networkChangeTarget(true, true, "redir", true, true),
+        null,
+    )
+    expect(
+        "network change keeps redir on IPv4-only",
+        RootCapturePolicy.networkChangeTarget(true, true, "redir", true, false),
+        null,
+    )
+    expect(
+        "network change keeps redir while families unknown",
+        RootCapturePolicy.networkChangeTarget(true, true, "redir", false, false),
+        null,
+    )
+    expect(
+        "network change keeps tun2socks",
+        RootCapturePolicy.networkChangeTarget(true, true, "tun2socks", false, true),
+        null,
+    )
+    expect(
+        "network change keeps hybrid",
+        RootCapturePolicy.networkChangeTarget(true, true, "hybrid", false, true),
+        null,
+    )
+    expect(
+        "network change defaults missing backend",
+        RootCapturePolicy.networkChangeTarget(true, true, null, false, true),
+        null,
+    )
+
     // Live reload gating.
     expect(
         "reload when running and changed",

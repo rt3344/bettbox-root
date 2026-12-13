@@ -25,8 +25,8 @@ Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游
   REDIRECT 进去，DNS 用 DNAT 交给核心 DNS 监听，UDP 443（QUIC）拒绝以
   迫使客户端回落 TCP。不需要 TUN 设备或 fd 传递，兼容性最好；但只能代理
   TCP（DNS 除外），UDP 流量不走代理。当前网络只有 IPv6 而没有 IPv4
-  （例如没有 CLAT 的 IPv6-only Wi-Fi/蜂窝）时，启动或热切换会自动改用
-  TUN2SOCKS，避免 REDIRECT 把 IPv6 全部拒绝后无网可用。
+  （例如没有 CLAT 的 IPv6-only Wi-Fi/蜂窝）时，启动、热切换或网络变化后
+  会自动改用 TUN2SOCKS，避免 REDIRECT 把 IPv6 全部拒绝后无网可用。
 - **TPROXY (ROOT)**（`rootModeType=tproxy`）：hev-socks5-tproxy 在 root 侧
   绑定透明 TCP+UDP 监听，helper 用 mangle mark `0x4b42` + 表 1088 把本机
   TCP/UDP（含 QUIC 和 IPv6）送到监听器。TCP/UDP 都完整；hev 通过
@@ -85,14 +85,17 @@ App 自身 UID 和 root 始终绕过捕获，避免核心自己的 dial 回环�
 实际回退到的后端；连接归属和后续热重载都按实际后端处理，不再沿用失败
 的首选值。
 
-### 纯 REDIRECT 的 IPv6-only 回退（root.30）
+### 纯 REDIRECT 的 IPv6-only 回退（root.30/root.31）
 
 纯 REDIRECT 通过拒绝 IPv6 迫使客户端回落 IPv4；如果当前网络只有 IPv6
 （例如没有 CLAT 的 IPv6-only Wi-Fi/蜂窝），就没有可回落的 IPv4。root.30
 在启动和热切换前检查默认物理网络的地址族：IPv6 可用而 IPv4 不可用时把
 `redir` 自动换成 `tun2socks`（TCP/UDP 与 DNS 都覆盖 IPv4/IPv6），并在
-日志中说明原因。双栈、仅 IPv4 或地址族尚未取得时保持用户选择；设置里的
-值不被改写，下次启动或切换会按当时的网络重新判断。
+日志中说明原因。root.31 起，运行中默认网络或其地址变化也会触发复查：
+等新网络的地址稳定约 1.5 秒后，如果仍是纯 IPv6 就自动换到 TUN2SOCKS；
+如果 IPv4 已经就绪，则保持 REDIRECT 不动。双栈、仅 IPv4 或地址族尚未
+取得时保持用户选择；设置里的值不被改写，下次启动或切换会按当时的网络
+重新判断。
 
 产物与官方 Bettbox 共存：
 
@@ -239,8 +242,9 @@ git format-patch --binary --no-signature -o ../BettboxRoot/patches \
   排除；工作资料/多用户里的 App UID 与主用户不同，需在对应资料内配置；
 - ICMP 不走代理；TUN2SOCKS、TUN (ROOT)、TPROXY 与 hybrid 已同时劫持
   IPv4/IPv6 DNS；纯 REDIRECT 不能代理 IPv6（TCP/UDP 443/DNS 被 REJECT，
-  强制回落 IPv4）。root.30 起，当前网络仅有 IPv6 而没有 IPv4 时，启动和
-  热切换会自动改用 TUN2SOCKS，避免 REDIRECT 拒绝 IPv6 后无网可用。
+  强制回落 IPv4）。root.30/root.31 起，当前网络仅有 IPv6 而没有 IPv4 时，
+  启动、热切换或网络变化后会自动改用 TUN2SOCKS，避免 REDIRECT 拒绝
+  IPv6 后无网可用。
 
 ## 许可
 

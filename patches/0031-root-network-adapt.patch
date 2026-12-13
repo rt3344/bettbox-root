@@ -1,0 +1,196 @@
+From 591f9f0fa58ab91309cd2d8b7d057fda4071ddfe Mon Sep 17 00:00:00 2001
+From: BettboxRoot <bettbox-root@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 06:46:19 +0000
+Subject: [PATCH] root: adapt capture backend when the network becomes
+ IPv6-only
+
+---
+ .../bettbox/plugins/RootCapturePolicy.kt      | 23 +++++
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 84 ++++++++++++++++++-
+ 2 files changed, 105 insertions(+), 2 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+index 55d74aa..e6b2252 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+@@ -63,6 +63,29 @@ internal object RootCapturePolicy {
+         }
+     }
+ 
++    /**
++     * Backend to switch to after the default network changed, or null when
++     * the live capture must stay as it is.
++     *
++     * Only a running ROOT capture is re-evaluated: when the proxy is stopped
++     * the next start will look at the network anyway, and outside ROOT mode
++     * no root capture owns the traffic. The target comes from the effective
++     * runtime backend so an earlier startup fallback is not mistaken for the
++     * requested setting.
++     */
++    fun networkChangeTarget(
++        running: Boolean,
++        rootMode: Boolean,
++        backend: String?,
++        hasIpv4: Boolean,
++        hasIpv6: Boolean,
++    ): String? {
++        if (!running || !rootMode) return null
++        val current = effectiveBackend(backend, null)
++        return preferredForNetwork(current, hasIpv4, hasIpv6)
++            .takeIf { it != current }
++    }
++
+     data class Reload(
+         val reload: Boolean,
+         val backend: String,
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index d27a16d..de0c221 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -62,6 +62,17 @@ data object VpnPlugin {
+     /** Serializes capture-layer backend swaps triggered from settings. */
+     private val backendSwitchLock = Mutex()
+ 
++    /** Lets DHCP/SLAAC finish before an IPv6-only network is declared. */
++    private const val NETWORK_SETTLE_MS = 1500L
++
++    /**
++     * Pending re-evaluation after a default-network change. Cancelled and
++     * rescheduled while the new network's addresses are still settling, so
++     * an IPv6-only check does not fire before DHCP hands out IPv4.
++     */
++    @Volatile
++    private var rootNetworkCheckJob: Job? = null
++
+     @Volatile
+     private var isBind = false
+     private val isBinding = AtomicBoolean(false)
+@@ -362,6 +373,7 @@ data object VpnPlugin {
+             val dnsList = linkProperties.dnsServers.map { it.asSocketAddressText(53) }
+             networkDnsMap[network] = dnsList
+             onUpdateNetwork()
++            if (network == defaultNetwork) scheduleRootNetworkCheck()
+         }
+     }
+ 
+@@ -431,6 +443,8 @@ data object VpnPlugin {
+         }.onFailure {
+             android.util.Log.e("VpnPlugin", "Failed to unregister network callback: ${it.message}")
+         }.also {
++            rootNetworkCheckJob?.cancel()
++            rootNetworkCheckJob = null
+             networks.clear()
+             networkDnsMap.clear()
+             onUpdateNetwork()
+@@ -442,6 +456,10 @@ data object VpnPlugin {
+         defaultNetwork = network
+         defaultNetworkTracked = true
+         onUpdateNetwork()
++        // Also covers the first default network after a start that ran
++        // before DHCP/SLAAC finished: the capture may have kept REDIRECT
++        // because the address families were still unknown.
++        scheduleRootNetworkCheck()
+         if (!changed) return
+ 
+         defaultNetworkChangedAt = SystemClock.elapsedRealtime()
+@@ -457,6 +475,57 @@ data object VpnPlugin {
+         SmartAutoStop.check(defaultChanged = true)
+     }
+ 
++    /**
++     * Re-evaluates the ROOT capture backend after the default network or its
++     * addresses changed.
++     *
++     * root.30 adapted only at start and on an explicit backend switch. A
++     * REDIRECT capture that moves to an IPv6-only network keeps rejecting
++     * IPv6 with no IPv4 to fall back to, so the device loses connectivity.
++     * Wait for the new addresses to settle, then swap to a backend that
++     * carries both families. The requested setting is left untouched.
++     */
++    private fun scheduleRootNetworkCheck() {
++        if (GlobalState.currentRunState != RunState.START) return
++        val current = options ?: return
++        if (!current.rootMode) return
++        if (RootCapturePolicy.effectiveBackend(current.rootModeType, null) != "redir") {
++            return
++        }
++        rootNetworkCheckJob?.cancel()
++        rootNetworkCheckJob = scope.launch(Dispatchers.IO) {
++            delay(NETWORK_SETTLE_MS)
++            if (GlobalState.currentRunState != RunState.START) return@launch
++            val running = options ?: return@launch
++            if (!running.rootMode) return@launch
++            val (hasIpv4, hasIpv6) = defaultNetworkFamilies()
++            val requested = running.rootModeType
++                ?: RootCapturePolicy.DEFAULT_BACKEND
++            val target = RootCapturePolicy.networkChangeTarget(
++                running = true,
++                rootMode = true,
++                backend = requested,
++                hasIpv4 = hasIpv4,
++                hasIpv6 = hasIpv6,
++            )
++            if (target == null) return@launch
++            // Pass the requested backend, not the precomputed target:
++            // switchRootBackend re-checks the address families under the
++            // switch lock, so IPv4 appearing in the meantime leaves REDIRECT
++            // untouched instead of swapping needlessly.
++            val switched = switchRootBackend(
++                requested,
++                onlyIfRunning = true,
++            )
++            if (!switched && GlobalState.currentRunState == RunState.START) {
++                ServicePlugin.appError(
++                    "VpnPlugin",
++                    "Automatic root backend switch failed",
++                )
++            }
++        }
++    }
++
+     private fun describeNetwork(network: Network): String {
+         val cm = connectivity ?: return network.toString()
+         val caps = cm.getNetworkCapabilities(network)
+@@ -958,7 +1027,8 @@ data object VpnPlugin {
+ 
+     /**
+      * Capture-layer backend swap used when the user changes ROOT backend
+-     * while the proxy is running.
++     * while the proxy is running, or when the network makes REDIRECT
++     * unusable.
+      *
+      * The core keeps its config, fake-IP/DNS cache and mixed listener; only
+      * the kernel capture is replaced. The backends are mutually exclusive
+@@ -967,11 +1037,19 @@ data object VpnPlugin {
+      * coexist), so the old one is torn down first. Packets in flight are
+      * dropped and reconnect; a failed swap rolls back to the old backend
+      * before giving up.
++     *
++     * [onlyIfRunning] is set by the automatic network adaptation: if the
++     * proxy stopped while the check was pending, it must not rewrite the
++     * stored preference as if it were a user change.
+      */
+-    suspend fun switchRootBackend(newType: String): Boolean = backendSwitchLock.withLock {
++    suspend fun switchRootBackend(
++        newType: String,
++        onlyIfRunning: Boolean = false,
++    ): Boolean = backendSwitchLock.withLock {
+         val current = options ?: return@withLock false
+         if (!current.rootMode) return@withLock false
+         val running = GlobalState.currentRunState == RunState.START
++        if (onlyIfRunning && !running) return@withLock false
+         var targetType = newType
+         if (running) {
+             val (hasIpv4, hasIpv6) = defaultNetworkFamilies()
+@@ -1171,6 +1249,8 @@ data object VpnPlugin {
+         }
+ 
+         stopSpeedTicker()
++        rootNetworkCheckJob?.cancel()
++        rootNetworkCheckJob = null
+         suspendModule?.uninstall()
+         suspendModule = null
+         if (options?.rootMode == true || RootPlugin.isRunning()) {
+-- 
+2.56.1
+
