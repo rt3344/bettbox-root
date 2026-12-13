@@ -1,0 +1,516 @@
+From 837064741be93c268152afaa6291503f1881cf9b Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 21:18:25 +0000
+Subject: [PATCH] root: unlock TV outbound mode switching
+
+---
+ .../dashboard/widgets/outbound_mode.dart      | 278 ++++++++++--------
+ lib/views/proxies/proxies.dart                |  47 ++-
+ .../dashboard/outbound_mode_tv_test.dart      | 109 +++++++
+ 3 files changed, 312 insertions(+), 122 deletions(-)
+ create mode 100644 test/views/dashboard/outbound_mode_tv_test.dart
+
+diff --git a/lib/views/dashboard/widgets/outbound_mode.dart b/lib/views/dashboard/widgets/outbound_mode.dart
+index fb290dbe..e1dadd24 100644
+--- a/lib/views/dashboard/widgets/outbound_mode.dart
++++ b/lib/views/dashboard/widgets/outbound_mode.dart
+@@ -38,66 +38,12 @@ class OutboundMode extends StatelessWidget {
+                   for (final item in Mode.values)
+                     Flexible(
+                       fit: FlexFit.tight,
+-                      child: Material(
+-                        color: Colors.transparent,
+-                        child: Focus(
+-                          child: Builder(
+-                            builder: (context) {
+-                              final isFocused = Focus.of(context).hasFocus;
+-                              return InkWell(
+-                                borderRadius: BorderRadius.circular(10),
+-                                onTap: () {
+-                                  globalState.appController.changeMode(item);
+-                                },
+-                                child: Container(
+-                                  decoration: BoxDecoration(
+-                                    borderRadius: BorderRadius.circular(10),
+-                                    color: isFocused && globalState.isAndroidTV
+-                                        ? context.colorScheme.primary
+-                                              .withValues(alpha: 0.15)
+-                                        : Colors.transparent,
+-                                    border: isFocused && globalState.isAndroidTV
+-                                        ? Border.all(
+-                                            color: context.colorScheme.primary,
+-                                            width: 2,
+-                                          )
+-                                        : null,
+-                                  ),
+-                                  padding: EdgeInsets.symmetric(
+-                                    horizontal: 16.ap,
+-                                    vertical: 8.ap,
+-                                  ),
+-                                  child: Row(
+-                                    children: [
+-                                      AppIcon(
+-                                        item == mode
+-                                            ? Icons.check_circle_rounded
+-                                            : Icons.circle_outlined,
+-                                        size: 21,
+-                                        color: item == mode
+-                                            ? context.colorScheme.primary
+-                                            : context
+-                                                  .colorScheme
+-                                                  .onSurfaceVariant
+-                                                  .withValues(alpha: 0.6),
+-                                      ),
+-                                      SizedBox(width: 12.ap),
+-                                      Expanded(
+-                                        child: Text(
+-                                          Intl.message(item.name),
+-                                          style: Theme.of(context)
+-                                              .textTheme
+-                                              .bodyMedium
+-                                              ?.toSoftBold,
+-                                        ),
+-                                      ),
+-                                    ],
+-                                  ),
+-                                ),
+-                              );
+-                            },
+-                          ),
+-                        ),
++                      child: OutboundModeOption(
++                        mode: item,
++                        selected: item == mode,
++                        onTap: () {
++                          globalState.appController.changeMode(item);
++                        },
+                       ),
+                     ),
+                 ],
+@@ -110,6 +56,75 @@ class OutboundMode extends StatelessWidget {
+   }
+ }
+ 
++/// One selectable row of the outbound mode card.
++///
++/// On TV the row must be activated with the remote's confirm key. Keep the
++/// focus on the [InkWell] itself: a plain [Focus] wrapper is focusable too
++/// but has no activation action, so the remote would stop on the row and the
++/// confirm key would do nothing.
++@visibleForTesting
++class OutboundModeOption extends StatelessWidget {
++  final Mode mode;
++  final bool selected;
++  final VoidCallback onTap;
++
++  const OutboundModeOption({
++    super.key,
++    required this.mode,
++    required this.selected,
++    required this.onTap,
++  });
++
++  @override
++  Widget build(BuildContext context) {
++    return FocusStateBuilder(
++      builder: (context, focused) {
++        final showFocus = globalState.isAndroidTV && focused;
++        final colorScheme = context.colorScheme;
++        return Material(
++          color: Colors.transparent,
++          child: InkWell(
++            borderRadius: BorderRadius.circular(10),
++            onTap: onTap,
++            child: Container(
++              decoration: BoxDecoration(
++                borderRadius: BorderRadius.circular(10),
++                color: showFocus
++                    ? colorScheme.primary.withValues(alpha: 0.15)
++                    : Colors.transparent,
++                border: showFocus
++                    ? Border.all(color: colorScheme.primary, width: 2)
++                    : null,
++              ),
++              padding: EdgeInsets.symmetric(horizontal: 16.ap, vertical: 8.ap),
++              child: Row(
++                children: [
++                  AppIcon(
++                    selected
++                        ? Icons.check_circle_rounded
++                        : Icons.circle_outlined,
++                    size: 21,
++                    color: selected
++                        ? colorScheme.primary
++                        : colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
++                  ),
++                  SizedBox(width: 12.ap),
++                  Expanded(
++                    child: Text(
++                      Intl.message(mode.name),
++                      style: Theme.of(context).textTheme.bodyMedium?.toSoftBold,
++                    ),
++                  ),
++                ],
++              ),
++            ),
++          ),
++        );
++      },
++    );
++  }
++}
++
+ class OutboundModeV2 extends StatelessWidget {
+   const OutboundModeV2({super.key});
+ 
+@@ -178,6 +193,48 @@ class _OutboundModeButton extends StatelessWidget {
+     required this.last,
+   });
+ 
++  @override
++  Widget build(BuildContext context) {
++    return LayoutBuilder(
++      builder: (context, constraints) {
++        final full = Radius.circular(constraints.maxHeight / 2);
++        const inner = Radius.circular(8);
++        final shape = RoundedRectangleBorder(
++          borderRadius: BorderRadius.horizontal(
++            left: selected || first ? full : inner,
++            right: selected || last ? full : inner,
++          ),
++        );
++        return OutboundModeSegment(
++          mode: mode,
++          selected: selected,
++          shape: shape,
++          onTap: () => globalState.appController.changeMode(mode),
++        );
++      },
++    );
++  }
++}
++
++/// One segment of the compact outbound mode control.
++///
++/// Uses the same focus-on-[InkWell] rule as [OutboundModeOption] so the TV
++/// confirm key activates the segment instead of focusing an inert wrapper.
++@visibleForTesting
++class OutboundModeSegment extends StatelessWidget {
++  final Mode mode;
++  final bool selected;
++  final OutlinedBorder shape;
++  final VoidCallback onTap;
++
++  const OutboundModeSegment({
++    super.key,
++    required this.mode,
++    required this.selected,
++    required this.shape,
++    required this.onTap,
++  });
++
+   IconData get _icon => switch (mode) {
+     Mode.rule => Icons.list_alt_rounded,
+     Mode.global => Icons.language_rounded,
+@@ -191,68 +248,51 @@ class _OutboundModeButton extends StatelessWidget {
+     final foreground = selected
+         ? colorScheme.primary
+         : colorScheme.onSurfaceVariant.withValues(alpha: 0.82);
+-    return LayoutBuilder(
+-      builder: (context, constraints) {
+-        final full = Radius.circular(constraints.maxHeight / 2);
+-        const inner = Radius.circular(8);
+-        final shape = RoundedRectangleBorder(
+-          borderRadius: BorderRadius.horizontal(
+-            left: selected || first ? full : inner,
+-            right: selected || last ? full : inner,
+-          ),
+-        );
+-        return Focus(
+-          child: Builder(
+-            builder: (context) {
+-              final isFocused =
+-                  globalState.isAndroidTV && Focus.of(context).hasFocus;
+-              return AnimatedContainer(
+-                duration: midDuration,
+-                curve: Curves.easeOutCubic,
+-                decoration: ShapeDecoration(
+-                  color: selected
+-                      ? colorScheme.primary.withValues(
+-                          alpha: isLight ? 0.12 : 0.20,
+-                        )
+-                      : colorScheme.onSurface.withValues(
+-                          alpha: isLight ? 0.04 : 0.06,
+-                        ),
+-                  shape: shape.copyWith(
+-                    side: isFocused
+-                        ? BorderSide(color: colorScheme.primary, width: 2)
+-                        : BorderSide.none,
++    return FocusStateBuilder(
++      builder: (context, focused) {
++        final showFocus = globalState.isAndroidTV && focused;
++        return AnimatedContainer(
++          duration: midDuration,
++          curve: Curves.easeOutCubic,
++          decoration: ShapeDecoration(
++            color: selected
++                ? colorScheme.primary.withValues(alpha: isLight ? 0.12 : 0.20)
++                : colorScheme.onSurface.withValues(
++                    alpha: isLight ? 0.04 : 0.06,
+                   ),
+-                ),
+-                child: Material(
+-                  color: Colors.transparent,
+-                  shape: shape,
+-                  clipBehavior: Clip.antiAlias,
+-                  child: InkWell(
+-                    onTap: () => globalState.appController.changeMode(mode),
+-                    child: Row(
+-                      mainAxisAlignment: MainAxisAlignment.center,
+-                      children: [
+-                        AppIcon(_icon, size: 17, color: foreground),
+-                        const SizedBox(width: 6),
+-                        Flexible(
+-                          child: Text(
+-                            Intl.message(mode.name),
+-                            maxLines: 1,
+-                            overflow: TextOverflow.ellipsis,
+-                            style: context.textTheme.bodyMedium?.copyWith(
+-                              color: foreground,
+-                              fontWeight: selected
+-                                  ? FontWeight.w600
+-                                  : FontWeight.w500,
+-                            ),
+-                          ),
+-                        ),
+-                      ],
++            shape: shape.copyWith(
++              side: showFocus
++                  ? BorderSide(color: colorScheme.primary, width: 2)
++                  : BorderSide.none,
++            ),
++          ),
++          child: Material(
++            color: Colors.transparent,
++            shape: shape,
++            clipBehavior: Clip.antiAlias,
++            child: InkWell(
++              onTap: onTap,
++              child: Row(
++                mainAxisAlignment: MainAxisAlignment.center,
++                children: [
++                  AppIcon(_icon, size: 17, color: foreground),
++                  const SizedBox(width: 6),
++                  Flexible(
++                    child: Text(
++                      Intl.message(mode.name),
++                      maxLines: 1,
++                      overflow: TextOverflow.ellipsis,
++                      style: context.textTheme.bodyMedium?.copyWith(
++                        color: foreground,
++                        fontWeight: selected
++                            ? FontWeight.w600
++                            : FontWeight.w500,
++                      ),
+                     ),
+                   ),
+-                ),
+-              );
+-            },
++                ],
++              ),
++            ),
+           ),
+         );
+       },
+diff --git a/lib/views/proxies/proxies.dart b/lib/views/proxies/proxies.dart
+index e5fef4df..3e9c45b1 100644
+--- a/lib/views/proxies/proxies.dart
++++ b/lib/views/proxies/proxies.dart
+@@ -11,6 +11,7 @@ import 'package:bett_box/widgets/widgets.dart';
+ import 'package:material_ui/material_ui.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
++import '../dashboard/widgets/quick_options.dart' show showOutboundModeSheet;
+ import '../profiles/managed_options.dart' show showManagedOptions;
+ import '../profiles/scripts.dart'
+     show showGroupSwitchOptions, showScriptCustomOptions;
+@@ -54,6 +55,22 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
+         !hasScriptCustom && ref.read(currentProfileIdProvider) != null;
+     final hasCustom = hasScriptCustom || hasGroupCustom;
+     return [
++      Consumer(
++        builder: (_, ref, _) {
++          final mode = ref.watch(
++            patchClashConfigProvider.select((state) => state.mode),
++          );
++          return IconButton(
++            onPressed: () => showOutboundModeSheet(context),
++            tooltip: appLocalizations.outboundMode,
++            icon: AppIcon(switch (mode) {
++              Mode.rule => Icons.alt_route_rounded,
++              Mode.global => Icons.language_rounded,
++              Mode.direct => Icons.east_rounded,
++            }),
++          );
++        },
++      ),
+       if (_isTab)
+         IconButton(
+           onPressed: () {
+@@ -289,9 +306,8 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
+             label: Text(appLocalizations.addProfile),
+           ),
+         ),
+-        true when isDirect => NullStatus(
+-          label: appLocalizations.directModeNoProxy,
+-          icon: Icons.cloud_off_outlined,
++        true when isDirect => DirectModeEmptyStatus(
++          onSwitchMode: () => showOutboundModeSheet(context),
+         ),
+         true => switch (proxiesType) {
+           ProxiesType.tab => ProxiesTabView(key: _proxiesTabKey),
+@@ -301,3 +317,28 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
+     );
+   }
+ }
++
++/// Empty state shown while direct mode hides every proxy group.
++///
++/// Direct mode is persisted, and a TV install may not have the outbound mode
++/// card on its dashboard, so without this action the remote user has no
++/// obvious way back to rule/global mode.
++@visibleForTesting
++class DirectModeEmptyStatus extends StatelessWidget {
++  final VoidCallback onSwitchMode;
++
++  const DirectModeEmptyStatus({super.key, required this.onSwitchMode});
++
++  @override
++  Widget build(BuildContext context) {
++    return NullStatus(
++      label: appLocalizations.directModeNoProxy,
++      icon: Icons.cloud_off_outlined,
++      action: FilledButton.tonalIcon(
++        onPressed: onSwitchMode,
++        icon: const AppIcon(Icons.call_split_sharp, size: 18),
++        label: Text(appLocalizations.outboundMode),
++      ),
++    );
++  }
++}
+diff --git a/test/views/dashboard/outbound_mode_tv_test.dart b/test/views/dashboard/outbound_mode_tv_test.dart
+new file mode 100644
+index 00000000..428f6909
+--- /dev/null
++++ b/test/views/dashboard/outbound_mode_tv_test.dart
+@@ -0,0 +1,109 @@
++import 'package:bett_box/common/common.dart';
++import 'package:bett_box/common/theme.dart';
++import 'package:bett_box/enum/enum.dart';
++import 'package:bett_box/l10n/l10n.dart';
++import 'package:bett_box/state.dart';
++import 'package:bett_box/views/dashboard/widgets/outbound_mode.dart';
++import 'package:bett_box/views/proxies/proxies.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:material_ui/material_ui.dart';
++
++Widget _host(Widget child) {
++  return MaterialApp(
++    home: Builder(
++      builder: (context) {
++        globalState.measure = Measure.of(context, 1);
++        globalState.theme = CommonTheme.of(context, 1);
++        return Scaffold(body: child);
++      },
++    ),
++  );
++}
++
++bool _focusIsInkWell() {
++  final context = FocusManager.instance.primaryFocus?.context;
++  return context?.findAncestorWidgetOfExactType<InkWell>() != null;
++}
++
++Future<void> _focusFirstAndConfirm(WidgetTester tester) async {
++  await tester.sendKeyEvent(LogicalKeyboardKey.tab);
++  await tester.pumpAndSettle();
++  expect(
++    _focusIsInkWell(),
++    isTrue,
++    reason: '遥控器焦点必须落在可点击的 InkWell 上，而不是无动作的 Focus 包装层',
++  );
++  await tester.sendKeyEvent(LogicalKeyboardKey.enter);
++  await tester.pumpAndSettle();
++}
++
++void main() {
++  setUpAll(() => AppLocalizations.load(const Locale('zh', 'CN')));
++  tearDown(() => globalState.isAndroidTV = false);
++
++  testWidgets('电视端出站模式卡片的条目可用确认键切换', (tester) async {
++    globalState.isAndroidTV = true;
++    Mode? tapped;
++    await tester.pumpWidget(
++      _host(
++        Column(
++          children: [
++            for (final mode in Mode.values)
++              OutboundModeOption(
++                mode: mode,
++                selected: mode == Mode.rule,
++                onTap: () => tapped = mode,
++              ),
++          ],
++        ),
++      ),
++    );
++    await tester.pumpAndSettle();
++
++    await _focusFirstAndConfirm(tester);
++    expect(tapped, Mode.rule);
++  });
++
++  testWidgets('电视端运行模式分段按钮可用确认键切换', (tester) async {
++    globalState.isAndroidTV = true;
++    Mode? tapped;
++    await tester.pumpWidget(
++      _host(
++        Column(
++          children: [
++            for (final mode in Mode.values)
++              OutboundModeSegment(
++                mode: mode,
++                selected: mode == Mode.rule,
++                shape: RoundedRectangleBorder(
++                  borderRadius: BorderRadius.circular(8),
++                ),
++                onTap: () => tapped = mode,
++              ),
++          ],
++        ),
++      ),
++    );
++    await tester.pumpAndSettle();
++
++    await _focusFirstAndConfirm(tester);
++    expect(tapped, Mode.rule);
++  });
++
++  testWidgets('直连模式空状态提供可聚焦的出站模式切换入口', (tester) async {
++    globalState.isAndroidTV = true;
++    var switched = false;
++    await tester.pumpWidget(
++      _host(DirectModeEmptyStatus(onSwitchMode: () => switched = true)),
++    );
++    await tester.pumpAndSettle();
++
++    expect(find.text(appLocalizations.outboundMode), findsOneWidget);
++    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
++    await tester.pumpAndSettle();
++    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
++    await tester.pumpAndSettle();
++    expect(switched, isTrue);
++  });
++}

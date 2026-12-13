@@ -68,6 +68,7 @@
 | 0049 | `0049-root-smart-stop-clock.patch` | root: clear the Dart clock when smart auto-stop suspends |
 | 0050 | `0050-root-profile-node-count.patch` | root: show parsed node count on profile cards |
 | 0051 | `0051-root-delay-expected-status.patch` | root: honor expected status when testing proxy delays |
+| 0052 | `0052-root-tv-outbound-mode-switch.patch` | root: unlock TV outbound mode switching |
 
 `vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
 由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，
@@ -151,6 +152,17 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.48（2026-12-13），tag `root.48`：
+
+- 新增 0052：TV 端出站模式可切换（上游 #745）。模式卡片条目与紧凑分段
+  按钮不再把 `InkWell` 包在无动作的 `Focus` 里，遥控器确认键可直接
+  切换；代理页新增出站模式按钮，直连空状态提供模式面板入口。
+- full `Bettbox-1.20.4-root.48-arm64-v8a.apk`，50760022 B，sha256
+  `0108dd0ef0693651ef1bce45f1b042d9c5f44d1a37e4049ca769123809267dc0`
+- slim `Bettbox-1.20.4-root.48-arm64-v8a-slim.apk`，50812673 B，sha256
+  `7fd7bd711ec36ca5c5a196cce174d0674894057eae36734d3c0b8365ed5dbf94`
+- versionCode `2026120949`，cert SHA-256 `857b5056…1278b9`
 
 root.47（2026-12-13），tag `root.47`：
 

@@ -2246,6 +2246,54 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.48 — TV 端出站模式可切换（2026-12-13）
+
+上游 issue #745：电视端一旦启用直连模式就切不回去。出站模式卡片的每个
+条目（V1）和紧凑分段按钮（V2）都在 `InkWell` 外再包了一层可聚焦的
+`Focus`：遥控器方向键会把焦点停在这层没有动作的包装上，高亮正常但确认
+键不触发 `changeMode`。同时电视默认首页没有出站模式卡片，直连模式下
+代理页只剩一行提示，缺少可聚焦的切换入口。
+
+实现（`0052`）：
+
+- 卡片条目与分段按钮改用 `FocusStateBuilder`（`canRequestFocus: false`
+  + `skipTraversal: true`），焦点直接落在 `InkWell`，确认键走标准
+  `ActivateIntent` 触发切换；TV 高亮样式保持不变。
+- 代理页 AppBar 新增出站模式按钮，图标随当前模式变化；直连模式隐藏全部
+  分组时仍然可用。
+- 直连模式空状态从纯文字 `NullStatus` 改为 `DirectModeEmptyStatus`，
+  带一个「出站模式」按钮，遥控器可直接打开模式面板。
+- 抽出 `OutboundModeOption` / `OutboundModeSegment` /
+  `DirectModeEmptyStatus`，便于做真实焦点与按键测试。
+
+验证（2026-12-13）：
+
+- 补丁栈 0001–0052 在干净 `v1.20.4` 树上 `git am --3way` 通过。
+- `flutter analyze` 无问题。
+- 新增 `test/views/dashboard/outbound_mode_tv_test.dart`（3 项）：卡片
+  条目、分段按钮、直连空状态按钮都用 Tab + Enter 验证焦点落在
+  `InkWell` 且回调被触发；`test/pages/home_tv_test.dart` 同时通过。
+- 本环境没有 Android TV 真机，遥控器路径用 widget test 覆盖（Tab 代替
+  方向键、Enter 代替确认键），未做真机联调。
+- 十三个主机回归全部通过：`test-root-access`、`test-root-dns6`、
+  `test-root-capture-policy`（54 项）、`test-rule-batching`、
+  `test-stale-listener`、`test-root-uid`、`test-tether-clients`、
+  `test-tun2socks-batch`、`test-tun2socks-dns`、`test-hev-tunnel`、
+  `test-hev-tproxy`、`test-hev-tproxy-shape`、`test-ndk-match`
+  （21 项，NDK 28.2.13676358）。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok，versionName
+  `1.20.4-root.48`，versionCode `2026120949`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign
+  `-P 16 4` 通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.48-arm64-v8a.apk`，50760022 字节，
+  sha256 `0108dd0ef0693651ef1bce45f1b042d9c5f44d1a37e4049ca769123809267dc0`。
+- slim（安装用）: `Bettbox-1.20.4-root.48-arm64-v8a-slim.apk`，50812673
+  字节，sha256
+  `7fd7bd711ec36ca5c5a196cce174d0674894057eae36734d3c0b8365ed5dbf94`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- bot5 于 2026-12-13 21:26 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
+
 ## root.47 — 延迟测试支持期望状态码（2026-12-13）
 
 上游 issue #724：代理页的延迟测试只要收到任意 HTTP 响应就判定节点可用，
