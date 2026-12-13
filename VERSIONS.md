@@ -10,7 +10,7 @@
 - 从 root.28 起每次交付：提交源码后打 annotated tag `root.N`，tag message
   记录 versionCode 与全量/slim 产物的 sha256。
 - `work/` 与 `dist/` 是可重建的构建缓存与产物，不进入 git。
-- root.1–root.45 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
+- root.1–root.46 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
   对应小节；导入前的真实代码提交历史见 `history/`。
 
 ## 补丁栈索引
@@ -67,6 +67,7 @@
 | 0048 | `0048-root-smart-stop-no-wake.patch` | root: keep smart auto-stop suspended on mode changes |
 | 0049 | `0049-root-smart-stop-clock.patch` | root: clear the Dart clock when smart auto-stop suspends |
 | 0050 | `0050-root-profile-node-count.patch` | root: show parsed node count on profile cards |
+| 0051 | `0051-root-delay-expected-status.patch` | root: honor expected status when testing proxy delays |
 
 `vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
 由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，
@@ -150,6 +151,18 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.47（2026-12-13），tag `root.47`：
+
+- 新增 0051：延迟测试支持配置期望状态码（上游 #724）。设置 → 内核配置
+  → 常规 → 测试链接下可填 `204`、`200/204`、`200-299`、`*` 或留空；
+  默认留空等同接受任意 HTTP 响应，非法输入由对话框拦截；修改后清空
+  旧延迟结果。单节点与批量测速都会把该值传给原生 URLTest。
+- full `Bettbox-1.20.4-root.47-arm64-v8a.apk`，50724270 B，sha256
+  `92890fc047bf474b3db46a062431834b7320a104bf7f711d81f27232c88421df`
+- slim `Bettbox-1.20.4-root.47-arm64-v8a-slim.apk`，50775809 B，sha256
+  `ceaa4ab19519359337a2a4e7918c73a927f360515b38381d739b6a7e1aee9a0c`
+- versionCode `2026120948`，cert SHA-256 `857b5056…1278b9`
 
 root.46（2026-12-13），tag `root.46`：
 

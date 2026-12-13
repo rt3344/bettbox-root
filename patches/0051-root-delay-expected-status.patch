@@ -1,0 +1,784 @@
+From 3d9d995c3b4bae9f322e7b83a6935334dd82452e Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 20:44:36 +0000
+Subject: [PATCH] root: honor expected status when testing proxy delays
+
+Upstream issue #724 asks delay tests to accept only the configured HTTP
+status codes, so a captive portal or a blocked node that still returns
+200/403 is not shown as healthy. Mihomo's URLTest already supports
+expected ranges; plumb the setting through the Dart bridge and the native
+single/batch delay paths.
+
+Add a general settings field (204, 200/204, 200-299, * or blank) and
+clear cached delay values when it changes so stale results do not survive.
+Invalid legacy values fall back to accepting any response.
+---
+ arb/intl_en.arb                               |  2 +
+ arb/intl_fa.arb                               |  2 +
+ arb/intl_ja.arb                               |  2 +
+ arb/intl_ko.arb                               |  2 +
+ arb/intl_ru.arb                               |  2 +
+ arb/intl_zh_CN.arb                            |  2 +
+ arb/intl_zh_TC.arb                            |  2 +
+ core/constant.go                              |  1 +
+ core/delays.go                                |  9 +++-
+ core/delays_test.go                           | 31 +++++++++++
+ core/hub.go                                   | 30 ++++++++---
+ lib/clash/core.dart                           | 14 ++++-
+ lib/clash/interface.dart                      | 13 ++++-
+ lib/common/string.dart                        | 21 ++++++++
+ lib/controller.dart                           |  8 +++
+ lib/l10n/intl/messages_en.dart                |  4 ++
+ lib/l10n/intl/messages_fa.dart                |  4 ++
+ lib/l10n/intl/messages_ja.dart                |  4 ++
+ lib/l10n/intl/messages_ko.dart                |  4 ++
+ lib/l10n/intl/messages_ru.dart                |  4 ++
+ lib/l10n/intl/messages_zh_CN.dart             |  4 ++
+ lib/l10n/intl/messages_zh_TC.dart             |  4 ++
+ lib/l10n/l10n.dart                            | 20 +++++++
+ lib/models/config.dart                        |  1 +
+ lib/views/config/general.dart                 | 40 ++++++++++++++
+ lib/views/proxies/common.dart                 | 52 +++++++++++++++----
+ test/common/string_test.dart                  | 30 +++++++++++
+ .../proxies/delay_test_coordinator_test.dart  | 15 ++++++
+ 28 files changed, 305 insertions(+), 22 deletions(-)
+
+diff --git a/arb/intl_en.arb b/arb/intl_en.arb
+index cf2c37de..07e88992 100644
+--- a/arb/intl_en.arb
++++ b/arb/intl_en.arb
+@@ -313,6 +313,8 @@
+   "copy": "Copy",
+   "paste": "Paste",
+   "testUrl": "Test URL",
++  "expectedStatus": "Expected Status",
++  "expectedStatusInvalid": "Use status codes or ranges such as 204, 200/204 or 200-299",
+   "startTest": "Delay Test",
+   "addProfile": "Add Profile",
+   "customUrl": "Custom URL",
+diff --git a/arb/intl_fa.arb b/arb/intl_fa.arb
+index c6195e9c..42a32319 100644
+--- a/arb/intl_fa.arb
++++ b/arb/intl_fa.arb
+@@ -313,6 +313,8 @@
+   "copy": "کپی",
+   "paste": "جایگذاری",
+   "testUrl": "آدرس تست",
++  "expectedStatus": "وضعیت مورد انتظار",
++  "expectedStatusInvalid": "کدها یا بازه‌هایی مانند 204، 200/204 یا 200-299 وارد کنید",
+   "startTest": "تست تاخیر",
+   "addProfile": "افزودن پروفایل",
+   "customUrl": "آدرس URL سفارشی",
+diff --git a/arb/intl_ja.arb b/arb/intl_ja.arb
+index 3c63df2f..2a43a1be 100644
+--- a/arb/intl_ja.arb
++++ b/arb/intl_ja.arb
+@@ -313,6 +313,8 @@
+   "copy": "コピー",
+   "paste": "貼り付け",
+   "testUrl": "テストURL",
++  "expectedStatus": "期待ステータス",
++  "expectedStatusInvalid": "204、200/204、200-299 などのステータスコードまたは範囲を入力してください",
+   "startTest": "レイテンシテスト",
+   "addProfile": "プロファイル追加",
+   "customUrl": "カスタムURL",
+diff --git a/arb/intl_ko.arb b/arb/intl_ko.arb
+index eac511ac..05b3998c 100644
+--- a/arb/intl_ko.arb
++++ b/arb/intl_ko.arb
+@@ -313,6 +313,8 @@
+   "copy": "복사",
+   "paste": "붙여넣기",
+   "testUrl": "테스트 URL",
++  "expectedStatus": "기대 상태 코드",
++  "expectedStatusInvalid": "204, 200/204, 200-299 같은 상태 코드나 범위를 입력하세요",
+   "startTest": "지연 시간 테스트",
+   "addProfile": "프로필 추가",
+   "customUrl": "사용자 지정 URL",
+diff --git a/arb/intl_ru.arb b/arb/intl_ru.arb
+index bcb5716c..fcdca256 100644
+--- a/arb/intl_ru.arb
++++ b/arb/intl_ru.arb
+@@ -313,6 +313,8 @@
+   "copy": "Копировать",
+   "paste": "Вставить",
+   "testUrl": "URL теста",
++  "expectedStatus": "Ожидаемый статус",
++  "expectedStatusInvalid": "Укажите коды или диапазоны, например 204, 200/204 или 200-299",
+   "startTest": "Тест задержки",
+   "addProfile": "Добавить профиль",
+   "customUrl": "Пользовательский URL",
+diff --git a/arb/intl_zh_CN.arb b/arb/intl_zh_CN.arb
+index c2c3f637..aa5621e3 100644
+--- a/arb/intl_zh_CN.arb
++++ b/arb/intl_zh_CN.arb
+@@ -313,6 +313,8 @@
+   "copy": "复制",
+   "paste": "粘贴",
+   "testUrl": "测试链接",
++  "expectedStatus": "期望状态码",
++  "expectedStatusInvalid": "请填写状态码或范围，例如 204、200/204 或 200-299",
+   "startTest": "延迟测试",
+   "addProfile": "添加配置",
+   "customUrl": "自定义URL",
+diff --git a/arb/intl_zh_TC.arb b/arb/intl_zh_TC.arb
+index c07b787a..85473cda 100644
+--- a/arb/intl_zh_TC.arb
++++ b/arb/intl_zh_TC.arb
+@@ -313,6 +313,8 @@
+   "copy": "複製",
+   "paste": "貼上",
+   "testUrl": "測試連結",
++  "expectedStatus": "期望狀態碼",
++  "expectedStatusInvalid": "請填寫狀態碼或範圍，例如 204、200/204 或 200-299",
+   "startTest": "延遲測試",
+   "addProfile": "新增配置",
+   "customUrl": "自訂 URL",
+diff --git a/core/constant.go b/core/constant.go
+index 1e0906c6..a7aa1bf1 100644
+--- a/core/constant.go
++++ b/core/constant.go
+@@ -97,6 +97,7 @@ type TestDelayParams struct {
+ 	ProxyName string `json:"proxy-name"`
+ 	TestUrl   string `json:"test-url"`
+ 	Timeout   int64  `json:"timeout"`
++	Expected  string `json:"expected"`
+ }
+ 
+ type ExternalProvider struct {
+diff --git a/core/delays.go b/core/delays.go
+index 560e0012..84daf926 100644
+--- a/core/delays.go
++++ b/core/delays.go
+@@ -30,6 +30,7 @@ type testDelaysParams struct {
+ 	Targets     []delayTarget `json:"targets"`
+ 	Timeout     int64         `json:"timeout"`
+ 	Concurrency int           `json:"concurrency"`
++	Expected    string        `json:"expected"`
+ }
+ 
+ var (
+@@ -330,7 +331,13 @@ func testDelays(ctx context.Context, params testDelaysParams) []Delay {
+ 		go func(i int, target delayTarget) {
+ 			defer wg.Done()
+ 			defer func() { <-semaphore }()
+-			results[i] = testProxyDelay(ctx, target.Name, target.Url, params.Timeout)
++			results[i] = testProxyDelay(
++				ctx,
++				target.Name,
++				target.Url,
++				params.Timeout,
++				params.Expected,
++			)
+ 		}(i, target)
+ 	}
+ 	wg.Wait()
+diff --git a/core/delays_test.go b/core/delays_test.go
+index d4ea38f0..72786adf 100644
+--- a/core/delays_test.go
++++ b/core/delays_test.go
+@@ -13,6 +13,37 @@ func pendingDelayCount() int {
+ 	return len(pendingDelays)
+ }
+ 
++func TestExpectedStatusRanges(t *testing.T) {
++	tests := []struct {
++		expected string
++		status   uint16
++		want     bool
++	}{
++		{"", 404, true},
++		{"*", 500, true},
++		{"204", 204, true},
++		{"204", 200, false},
++		{"200/204", 204, true},
++		{"200,404", 404, true},
++		{"200-299", 250, true},
++		{"200-299", 300, false},
++		// Invalid values fall back to the upstream default: accept any status.
++		{"bogus", 500, true},
++	}
++	for _, test := range tests {
++		ranges := expectedStatusRanges(test.expected)
++		if got := ranges.Check(test.status); got != test.want {
++			t.Fatalf(
++				"expected %q admits %d = %v, want %v",
++				test.expected,
++				test.status,
++				got,
++				test.want,
++			)
++		}
++	}
++}
++
+ func TestDelayPushFollowsForeground(t *testing.T) {
+ 	defer handleSetForeground(true)
+ 	handleSetForeground(false)
+diff --git a/core/hub.go b/core/hub.go
+index 2558b927..f76a98fb 100644
+--- a/core/hub.go
++++ b/core/hub.go
+@@ -470,17 +470,29 @@ func handleResetTraffic() {
+ 	statistic.DefaultManager.ResetStatistic()
+ }
+ 
+-func testProxyDelay(ctx context.Context, name, testUrl string, timeout int64) Delay {
++func expectedStatusRanges(expected string) utils.IntRanges[uint16] {
++	ranges, err := utils.NewUnsignedRanges[uint16](expected)
++	if err != nil {
++		// Old clients and hand-edited preferences may carry an invalid value;
++		// fall back to the upstream default (accept any HTTP response).
++		return nil
++	}
++	return ranges
++}
++
++func testProxyDelay(
++	ctx context.Context,
++	name, testUrl string,
++	timeout int64,
++	expected string,
++) Delay {
+ 	testUrl = delayTestURL(testUrl)
+ 	delay := Delay{Name: name, Url: testUrl, Value: -1}
+ 	proxy, _ := toolbox.FindProxy(name)
+ 	if proxy == nil {
+ 		return delay
+ 	}
+-	expectedStatus, err := utils.NewUnsignedRanges[uint16]("")
+-	if err != nil {
+-		return delay
+-	}
++	expectedStatus := expectedStatusRanges(expected)
+ 	ctx, cancel := context.WithTimeout(ctx, time.Millisecond*time.Duration(timeout))
+ 	defer cancel()
+ 	value, err := proxy.URLTest(ctx, testUrl, expectedStatus)
+@@ -499,7 +511,13 @@ func handleAsyncTestDelay(paramsString string, fn func(string)) {
+ 		}
+ 		testUrl := delayTestURL(params.TestUrl)
+ 		ctx, batch := startDelayBatch([]delayTarget{{Name: params.ProxyName, Url: testUrl}})
+-		delay := testProxyDelay(ctx, params.ProxyName, testUrl, params.Timeout)
++		delay := testProxyDelay(
++			ctx,
++			params.ProxyName,
++			testUrl,
++			params.Timeout,
++			params.Expected,
++		)
+ 		finishDelayBatch(batch)
+ 		data, _ := json.Marshal(delay)
+ 		fn(string(data))
+diff --git a/lib/clash/core.dart b/lib/clash/core.dart
+index ae9fb5f4..c074dfd0 100644
+--- a/lib/clash/core.dart
++++ b/lib/clash/core.dart
+@@ -449,8 +449,16 @@ class ClashCore {
+     await clashInterface.stopListener();
+   }
+ 
+-  Future<Delay> getDelay(String url, String proxyName) async {
+-    final data = await clashInterface.asyncTestDelay(url, proxyName);
++  Future<Delay> getDelay(
++    String url,
++    String proxyName, {
++    String expected = '',
++  }) async {
++    final data = await clashInterface.asyncTestDelay(
++      url,
++      proxyName,
++      expected: expected,
++    );
+     if (data.isEmpty) {
+       throw Exception('Empty delay response');
+     }
+@@ -465,6 +473,7 @@ class ClashCore {
+   Future<List<Delay>> getDelays(
+     List<({String name, String url})> targets, {
+     required int concurrency,
++    String expected = '',
+   }) async {
+     if (targets.isEmpty) return const [];
+     final effective = concurrency.clamp(1, maxDelayTestConcurrency);
+@@ -477,6 +486,7 @@ class ClashCore {
+         ],
+         'timeout': httpTimeoutDuration.inMilliseconds,
+         'concurrency': effective,
++        'expected': expected,
+       }),
+       (httpTimeoutDuration + const Duration(seconds: 1)) * rounds +
+           const Duration(seconds: 10),
+diff --git a/lib/clash/interface.dart b/lib/clash/interface.dart
+index ae85c7cc..d61405b7 100644
+--- a/lib/clash/interface.dart
++++ b/lib/clash/interface.dart
+@@ -56,7 +56,11 @@ mixin ClashInterface {
+ 
+   Future<Result<String>> convertAgeSecretKeyToPublicKey(String secretKey);
+ 
+-  Future<String> asyncTestDelay(String url, String proxyName);
++  Future<String> asyncTestDelay(
++    String url,
++    String proxyName, {
++    String expected = '',
++  });
+ 
+   Future<String> asyncTestDelays(String params, Duration timeout);
+ 
+@@ -709,11 +713,16 @@ abstract class ClashHandlerInterface with ClashInterface {
+   }
+ 
+   @override
+-  Future<String> asyncTestDelay(String url, String proxyName) {
++  Future<String> asyncTestDelay(
++    String url,
++    String proxyName, {
++    String expected = '',
++  }) {
+     final delayParams = {
+       'proxy-name': proxyName,
+       'timeout': httpTimeoutDuration.inMilliseconds,
+       'test-url': url,
++      'expected': expected,
+     };
+     return invoke<String>(
+       method: ActionMethod.asyncTestDelay,
+diff --git a/lib/common/string.dart b/lib/common/string.dart
+index 5c73492e..a1ee8eec 100644
+--- a/lib/common/string.dart
++++ b/lib/common/string.dart
+@@ -26,6 +26,27 @@ extension StringExtension on String {
+     return isRemoteUrl || isLocalUrl;
+   }
+ 
++  /// Validates the mihomo `expected` status expression used by delay tests.
++  ///
++  /// Accepts a single code (204), slash/comma separated codes (200/204),
++  /// inclusive ranges (200-299) and `*`; an empty value accepts any status.
++  bool get isValidExpectedStatus {
++    final input = trim();
++    if (input.isEmpty || input == '*') return true;
++    final parts = input.replaceAll(',', '/').split('/');
++    if (parts.length > 28) return false;
++    for (final raw in parts) {
++      final part = raw.trim();
++      if (part.isEmpty) return false;
++      final match = RegExp(r'^(\d{1,3})(?:-(\d{1,3}))?$').firstMatch(part);
++      if (match == null) return false;
++      final start = int.parse(match.group(1)!);
++      final end = match.group(2) == null ? start : int.parse(match.group(2)!);
++      if (start < 100 || end > 599 || start > end) return false;
++    }
++    return true;
++  }
++
+   dynamic get splitByMultipleSeparators {
+     final parts = split(RegExp(r'[, ;]+'))
+         .where((part) => part.isNotEmpty)
+diff --git a/lib/controller.dart b/lib/controller.dart
+index 4188017f..99ea8652 100644
+--- a/lib/controller.dart
++++ b/lib/controller.dart
+@@ -1306,6 +1306,14 @@ class AppController {
+     return _ref.read(getRealTestUrlProvider(url));
+   }
+ 
++  String getExpectedStatus() {
++    return _ref.read(appSettingProvider).expectedStatus.trim();
++  }
++
++  void clearDelayData() {
++    _ref.read(delayDataSourceProvider.notifier).clear();
++  }
++
+   int getProxiesColumns() {
+     return _ref.read(getProxiesColumnsProvider);
+   }
+diff --git a/lib/l10n/intl/messages_en.dart b/lib/l10n/intl/messages_en.dart
+index a1cddc69..5db37f96 100644
+--- a/lib/l10n/intl/messages_en.dart
++++ b/lib/l10n/intl/messages_en.dart
+@@ -961,6 +961,10 @@ class MessageLookup extends MessageLookupByLibrary {
+     "existsTip": m31,
+     "exit": MessageLookupByLibrary.simpleMessage("Exit"),
+     "expand": MessageLookupByLibrary.simpleMessage("Standard"),
++    "expectedStatus": MessageLookupByLibrary.simpleMessage("Expected Status"),
++    "expectedStatusInvalid": MessageLookupByLibrary.simpleMessage(
++      "Use status codes or ranges such as 204, 200/204 or 200-299",
++    ),
+     "experimental": MessageLookupByLibrary.simpleMessage("Experimental"),
+     "experimentalDesc": MessageLookupByLibrary.simpleMessage(
+       "Use with caution",
+diff --git a/lib/l10n/intl/messages_fa.dart b/lib/l10n/intl/messages_fa.dart
+index 3b580119..727d2a78 100644
+--- a/lib/l10n/intl/messages_fa.dart
++++ b/lib/l10n/intl/messages_fa.dart
+@@ -961,6 +961,10 @@ class MessageLookup extends MessageLookupByLibrary {
+     "existsTip": m31,
+     "exit": MessageLookupByLibrary.simpleMessage("خروج"),
+     "expand": MessageLookupByLibrary.simpleMessage("استاندارد"),
++    "expectedStatus": MessageLookupByLibrary.simpleMessage("وضعیت مورد انتظار"),
++    "expectedStatusInvalid": MessageLookupByLibrary.simpleMessage(
++      "کدها یا بازه‌هایی مانند 204، 200/204 یا 200-299 وارد کنید",
++    ),
+     "experimental": MessageLookupByLibrary.simpleMessage("ویژگی‌های آزمایشی"),
+     "experimentalDesc": MessageLookupByLibrary.simpleMessage(
+       "تنظیمات آزمایشی با احتیاط استفاده شود",
+diff --git a/lib/l10n/intl/messages_ja.dart b/lib/l10n/intl/messages_ja.dart
+index 9810a100..f1547252 100644
+--- a/lib/l10n/intl/messages_ja.dart
++++ b/lib/l10n/intl/messages_ja.dart
+@@ -808,6 +808,10 @@ class MessageLookup extends MessageLookupByLibrary {
+     "existsTip": m31,
+     "exit": MessageLookupByLibrary.simpleMessage("終了"),
+     "expand": MessageLookupByLibrary.simpleMessage("標準"),
++    "expectedStatus": MessageLookupByLibrary.simpleMessage("期待ステータス"),
++    "expectedStatusInvalid": MessageLookupByLibrary.simpleMessage(
++      "204、200/204、200-299 などのステータスコードまたは範囲を入力してください",
++    ),
+     "experimental": MessageLookupByLibrary.simpleMessage("実験的機能"),
+     "experimentalDesc": MessageLookupByLibrary.simpleMessage(
+       "実験的設定（注意してご使用ください）",
+diff --git a/lib/l10n/intl/messages_ko.dart b/lib/l10n/intl/messages_ko.dart
+index 12f133de..259f64f1 100644
+--- a/lib/l10n/intl/messages_ko.dart
++++ b/lib/l10n/intl/messages_ko.dart
+@@ -812,6 +812,10 @@ class MessageLookup extends MessageLookupByLibrary {
+     "existsTip": m31,
+     "exit": MessageLookupByLibrary.simpleMessage("종료"),
+     "expand": MessageLookupByLibrary.simpleMessage("표준"),
++    "expectedStatus": MessageLookupByLibrary.simpleMessage("기대 상태 코드"),
++    "expectedStatusInvalid": MessageLookupByLibrary.simpleMessage(
++      "204, 200/204, 200-299 같은 상태 코드나 범위를 입력하세요",
++    ),
+     "experimental": MessageLookupByLibrary.simpleMessage("실험적 기능"),
+     "experimentalDesc": MessageLookupByLibrary.simpleMessage(
+       "실험적 설정 (주의해서 사용하세요)",
+diff --git a/lib/l10n/intl/messages_ru.dart b/lib/l10n/intl/messages_ru.dart
+index cbf478d0..f5c55bdc 100644
+--- a/lib/l10n/intl/messages_ru.dart
++++ b/lib/l10n/intl/messages_ru.dart
+@@ -989,6 +989,10 @@ class MessageLookup extends MessageLookupByLibrary {
+     "existsTip": m31,
+     "exit": MessageLookupByLibrary.simpleMessage("Выход"),
+     "expand": MessageLookupByLibrary.simpleMessage("Максимальная"),
++    "expectedStatus": MessageLookupByLibrary.simpleMessage("Ожидаемый статус"),
++    "expectedStatusInvalid": MessageLookupByLibrary.simpleMessage(
++      "Укажите коды или диапазоны, например 204, 200/204 или 200-299",
++    ),
+     "experimental": MessageLookupByLibrary.simpleMessage("Экспериментальное"),
+     "experimentalDesc": MessageLookupByLibrary.simpleMessage(
+       "Экспериментальные настройки, используйте с осторожностью",
+diff --git a/lib/l10n/intl/messages_zh_CN.dart b/lib/l10n/intl/messages_zh_CN.dart
+index 96c1ae14..21936181 100644
+--- a/lib/l10n/intl/messages_zh_CN.dart
++++ b/lib/l10n/intl/messages_zh_CN.dart
+@@ -733,6 +733,10 @@ class MessageLookup extends MessageLookupByLibrary {
+     "existsTip": m31,
+     "exit": MessageLookupByLibrary.simpleMessage("退出"),
+     "expand": MessageLookupByLibrary.simpleMessage("标准"),
++    "expectedStatus": MessageLookupByLibrary.simpleMessage("期望状态码"),
++    "expectedStatusInvalid": MessageLookupByLibrary.simpleMessage(
++      "请填写状态码或范围，例如 204、200/204 或 200-299",
++    ),
+     "experimental": MessageLookupByLibrary.simpleMessage("Experimental"),
+     "experimentalDesc": MessageLookupByLibrary.simpleMessage("实验性配置请谨慎使用"),
+     "expirationTime": MessageLookupByLibrary.simpleMessage("到期时间"),
+diff --git a/lib/l10n/intl/messages_zh_TC.dart b/lib/l10n/intl/messages_zh_TC.dart
+index 78d8d28d..aaf22e46 100644
+--- a/lib/l10n/intl/messages_zh_TC.dart
++++ b/lib/l10n/intl/messages_zh_TC.dart
+@@ -735,6 +735,10 @@ class MessageLookup extends MessageLookupByLibrary {
+     "existsTip": m31,
+     "exit": MessageLookupByLibrary.simpleMessage("退出"),
+     "expand": MessageLookupByLibrary.simpleMessage("標準"),
++    "expectedStatus": MessageLookupByLibrary.simpleMessage("期望狀態碼"),
++    "expectedStatusInvalid": MessageLookupByLibrary.simpleMessage(
++      "請填寫狀態碼或範圍，例如 204、200/204 或 200-299",
++    ),
+     "experimental": MessageLookupByLibrary.simpleMessage("Experimental"),
+     "experimentalDesc": MessageLookupByLibrary.simpleMessage("實驗性配置請謹慎使用"),
+     "expirationTime": MessageLookupByLibrary.simpleMessage("到期時間"),
+diff --git a/lib/l10n/l10n.dart b/lib/l10n/l10n.dart
+index e5031bf2..2417fc08 100644
+--- a/lib/l10n/l10n.dart
++++ b/lib/l10n/l10n.dart
+@@ -2670,6 +2670,26 @@ class AppLocalizations {
+     return Intl.message('Test URL', name: 'testUrl', desc: '', args: []);
+   }
+ 
++  /// `Expected Status`
++  String get expectedStatus {
++    return Intl.message(
++      'Expected Status',
++      name: 'expectedStatus',
++      desc: '',
++      args: [],
++    );
++  }
++
++  /// `Use status codes or ranges such as 204, 200/204 or 200-299`
++  String get expectedStatusInvalid {
++    return Intl.message(
++      'Use status codes or ranges such as 204, 200/204 or 200-299',
++      name: 'expectedStatusInvalid',
++      desc: '',
++      args: [],
++    );
++  }
++
+   /// `Delay Test`
+   String get startTest {
+     return Intl.message('Delay Test', name: 'startTest', desc: '', args: []);
+diff --git a/lib/models/config.dart b/lib/models/config.dart
+index c72fb9ba..e1bff8bf 100644
+--- a/lib/models/config.dart
++++ b/lib/models/config.dart
+@@ -212,6 +212,7 @@ abstract class AppSettingProps with _$AppSettingProps {
+     @Default(true) bool closeConnections,
+     @Default(true) bool logAiSearch,
+     @Default(defaultTestUrl) String testUrl,
++    @Default('') String expectedStatus,
+     @Default(true) bool showStartSwitch,
+     @Default(StartSwitchStyle.outlined) StartSwitchStyle startSwitchStyle,
+     String? startSwitchOnLabel,
+diff --git a/lib/views/config/general.dart b/lib/views/config/general.dart
+index 19bf1e6a..93fb97ca 100644
+--- a/lib/views/config/general.dart
++++ b/lib/views/config/general.dart
+@@ -216,6 +216,45 @@ class _TestUrlDialog extends ConsumerWidget {
+   }
+ }
+ 
++class ExpectedStatusItem extends ConsumerWidget {
++  const ExpectedStatusItem({super.key});
++
++  @override
++  Widget build(BuildContext context, ref) {
++    final expectedStatus = ref.watch(
++      appSettingProvider.select((state) => state.expectedStatus),
++    );
++
++    return ListItem.input(
++      leading: const AppIcon(Icons.check_circle_outline),
++      title: Text(appLocalizations.expectedStatus),
++      subtitle: Text(
++        expectedStatus.isEmpty ? appLocalizations.defaultText : expectedStatus,
++      ),
++      delegate: InputDelegate(
++        title: appLocalizations.expectedStatus,
++        value: expectedStatus,
++        hintText: '204 / 200-299',
++        resetValue: '',
++        validator: (value) {
++          if (!(value ?? '').isValidExpectedStatus) {
++            return appLocalizations.expectedStatusInvalid;
++          }
++          return null;
++        },
++        onChanged: (value) {
++          if (value == null) return;
++          final next = value.trim();
++          ref
++              .read(appSettingProvider.notifier)
++              .updateState((state) => state.copyWith(expectedStatus: next));
++          globalState.appController.clearDelayData();
++        },
++      ),
++    );
++  }
++}
++
+ class PortItem extends ConsumerWidget {
+   const PortItem({super.key});
+ 
+@@ -701,6 +740,7 @@ List<Widget> get generalItems => generateSection(
+     const UaItem(),
+     if (system.isDesktop) const KeepAliveIntervalItem(),
+     const TestUrlItem(),
++    const ExpectedStatusItem(),
+     const PortItem(),
+     const FindProcessItem(),
+     const Ipv6Item(),
+diff --git a/lib/views/proxies/common.dart b/lib/views/proxies/common.dart
+index 57e3f63f..c2497116 100644
+--- a/lib/views/proxies/common.dart
++++ b/lib/views/proxies/common.dart
+@@ -53,16 +53,24 @@ final delayTestCoordinator = DelayTestCoordinator();
+ class DelayTestTarget {
+   final String name;
+   final String url;
++  final String expected;
+ 
+-  const DelayTestTarget({required this.name, required this.url});
++  const DelayTestTarget({
++    required this.name,
++    required this.url,
++    this.expected = '',
++  });
+ 
+   @override
+   bool operator ==(Object other) {
+-    return other is DelayTestTarget && other.name == name && other.url == url;
++    return other is DelayTestTarget &&
++        other.name == name &&
++        other.url == url &&
++        other.expected == expected;
+   }
+ 
+   @override
+-  int get hashCode => Object.hash(name, url);
++  int get hashCode => Object.hash(name, url, expected);
+ }
+ 
+ class DelayTestRequestPool {
+@@ -125,7 +133,13 @@ Future<void> proxyDelayTest(Proxy proxy, [String? testUrl]) async {
+   if (state.proxyName.isEmpty) {
+     return;
+   }
+-  await _testProxyDelay(DelayTestTarget(name: state.proxyName, url: url));
++  await _testProxyDelay(
++    DelayTestTarget(
++      name: state.proxyName,
++      url: url,
++      expected: appController.getExpectedStatus(),
++    ),
++  );
+   appController.addSortNum();
+ }
+ 
+@@ -134,7 +148,11 @@ Future<Delay> _testProxyDelay(DelayTestTarget target) {
+   return _delayTestRequestPool.run(target, () async {
+     final appController = globalState.appController;
+     appController.setDelay(Delay(url: target.url, name: target.name, value: 0));
+-    final delay = await clashCore.getDelay(target.url, target.name);
++    final delay = await clashCore.getDelay(
++      target.url,
++      target.name,
++      expected: target.expected,
++    );
+     if (epoch == delayTestCoordinator.epoch) {
+       appController.setDelay(delay);
+     }
+@@ -155,6 +173,7 @@ class _DelayProgressListener with AppMessageListener {
+ 
+ Future<void> _testProxyDelays(
+   Iterable<DelayTestTarget> targets, {
++  String expected = '',
+   Future<void> Function()? onDelayUpdated,
+ }) async {
+   final appController = globalState.appController;
+@@ -181,13 +200,19 @@ Future<void> _testProxyDelays(
+         );
+       }
+       final results = clashCore
+-          .getDelays([
+-            for (final target in batch) (name: target.name, url: target.url),
+-          ], concurrency: globalState.config.proxiesStyle.concurrencyLimit)
++          .getDelays(
++            [for (final target in batch) (name: target.name, url: target.url)],
++            concurrency: globalState.config.proxiesStyle.concurrencyLimit,
++            expected: expected,
++          )
+           .then(
+             (delays) => {
+               for (final delay in delays)
+-                DelayTestTarget(name: delay.name, url: delay.url): delay,
++                DelayTestTarget(
++                  name: delay.name,
++                  url: delay.url,
++                  expected: expected,
++                ): delay,
+             },
+             onError: (Object e) {
+               commonPrint.warn('Batch delay test failed: $e');
+@@ -237,6 +262,7 @@ Future<void> delayTest(
+ }) async {
+   Future<void> runTest() async {
+     final appController = globalState.appController;
++    final expected = appController.getExpectedStatus();
+     final currentGroups = appController.getCurrentGroups();
+     final testProxies = (groupName != null && groupName.isNotEmpty)
+         ? currentGroups.getGroup(groupName)?.all ?? proxies
+@@ -257,9 +283,13 @@ Future<void> delayTest(
+               currentGroups.getRematchProxy(name) != null)) {
+         continue;
+       }
+-      targets.add(DelayTestTarget(name: name, url: url));
++      targets.add(DelayTestTarget(name: name, url: url, expected: expected));
+     }
+-    await _testProxyDelays(targets, onDelayUpdated: onDelayUpdated);
++    await _testProxyDelays(
++      targets,
++      expected: expected,
++      onDelayUpdated: onDelayUpdated,
++    );
+     appController.addSortNum();
+   }
+ 
+diff --git a/test/common/string_test.dart b/test/common/string_test.dart
+index 136d4ec8..03d85e33 100644
+--- a/test/common/string_test.dart
++++ b/test/common/string_test.dart
+@@ -14,4 +14,34 @@ void main() {
+     expect('data:image/png;base64,'.getBase64, isNull);
+     expect('data:image/png;base64,@@@'.getBase64, isNull);
+   });
++
++  test('期望状态码支持单个、列表与范围', () {
++    for (final input in [
++      '',
++      '*',
++      '204',
++      '200/204',
++      '200,404',
++      '200-299',
++      '200 / 299',
++    ]) {
++      expect(input.isValidExpectedStatus, isTrue, reason: input);
++    }
++  });
++
++  test('期望状态码拒绝非法格式与越界值', () {
++    for (final input in [
++      'abc',
++      '99',
++      '600',
++      '0',
++      '300-200',
++      '200-',
++      '200//204',
++      '200 204',
++      '200/204/',
++    ]) {
++      expect(input.isValidExpectedStatus, isFalse, reason: input);
++    }
++  });
+ }
+diff --git a/test/views/proxies/delay_test_coordinator_test.dart b/test/views/proxies/delay_test_coordinator_test.dart
+index 178640ac..64b780cc 100644
+--- a/test/views/proxies/delay_test_coordinator_test.dart
++++ b/test/views/proxies/delay_test_coordinator_test.dart
+@@ -153,4 +153,19 @@ void main() {
+ 
+     expect({first, second}, hasLength(2));
+   });
++
++  test('keeps targets with different expected statuses independent', () {
++    const first = DelayTestTarget(
++      name: 'resolved-proxy',
++      url: 'https://example.com/a',
++      expected: '204',
++    );
++    const second = DelayTestTarget(
++      name: 'resolved-proxy',
++      url: 'https://example.com/a',
++      expected: '200-299',
++    );
++
++    expect({first, second}, hasLength(2));
++  });
+ }
+-- 
+2.56.1
+

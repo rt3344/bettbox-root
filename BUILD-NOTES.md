@@ -2246,6 +2246,58 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.47 — 延迟测试支持期望状态码（2026-12-13）
+
+上游 issue #724：代理页的延迟测试只要收到任意 HTTP 响应就判定节点可用，
+Captive Portal 或拦截页返回的 200/403 也会显示为绿色，无法反映真实
+连通性。Mihomo 的 URLTest 本身支持 expected 状态码范围，应用此前没有
+暴露设置，原生单测与批量测速也都没有传该参数。
+
+实现（`0051`）：
+
+- 设置 → 内核配置 → 常规 → 测试链接下新增「期望状态码」输入项：支持
+  单个 `204`、列表 `200/204` 或 `200,204`、范围 `200-299`、`*` 或
+  留空；最多 28 段，状态码限制 100–599，范围起点不得大于终点。非法
+  输入由输入对话框校验拦截，并提示合法示例。
+- `expectedStatus` 存入 `AppSettingProps`，默认空字符串（等同于上游
+  「接受任意 HTTP 响应」）。值变化时清空已缓存的延迟结果，避免旧设置
+  下的绿色数值继续显示。
+- Dart 桥的 `getDelay` / `getDelays` 与 `ClashInterface.asyncTestDelay`
+  新增 `expected` 参数；单节点测速、整组测速与批量请求池把同一份设置
+  写进 `DelayTestTarget` 并参与相等/哈希，不同期望值的同名目标不会
+  互相复用缓存结果。
+- 原生侧 `testProxyDelay` 用 `utils.NewUnsignedRanges[uint16]` 解析
+  `expected`；解析失败（旧配置或手改偏好）回退为 nil，即接受任意状态，
+  不会让整次测速失败。
+
+验证（2026-12-13）：
+
+- 补丁栈 0001–0051 在干净树 `git am` 通过；`build_runner` 与
+  `intl_utils:generate` 重新生成后，`flutter analyze` 无错误。
+- `test/common/string_test.dart` 新增合法格式与非法格式/越界值两组用例；
+  `test/views/proxies/delay_test_coordinator_test.dart` 新增「不同期望
+  状态的目标互不复用」用例；`core/delays_test.go` 的
+  `TestExpectedStatusRanges` 覆盖空值、`*`、单值、列表、范围与非法值
+  回退。
+- 十三个主机回归全部通过：`test-root-access`、`test-root-dns6`、
+  `test-root-capture-policy`（54 项）、`test-rule-batching`、
+  `test-stale-listener`、`test-root-uid`、`test-tether-clients`、
+  `test-tun2socks-batch`、`test-tun2socks-dns`、`test-hev-tunnel`、
+  `test-hev-tproxy`、`test-hev-tproxy-shape`、`test-ndk-match`
+  （21 项，NDK 28.2.13676358）。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok，versionName
+  `1.20.4-root.47`，versionCode `2026120948`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign
+  `-P 16 4` 通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.47-arm64-v8a.apk`，50724270 字节，
+  sha256 `92890fc047bf474b3db46a062431834b7320a104bf7f711d81f27232c88421df`。
+- slim（安装用）: `Bettbox-1.20.4-root.47-arm64-v8a-slim.apk`，50775809
+  字节，sha256
+  `ceaa4ab19519359337a2a4e7918c73a927f360515b38381d739b6a7e1aee9a0c`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- bot5 于 2026-12-13 20:57 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
+
 ## root.46 — 配置卡片显示节点数（2026-12-13）
 
 上游 issue #746：配置页的单条订阅卡片只显示流量与更新时间，无法一眼
