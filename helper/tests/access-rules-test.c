@@ -65,7 +65,10 @@ int main(int argc, char **argv) {
     install_redir_rules("7892", "10123", "127.0.0.1:15353", true);
     install_tproxy_rules("10123", "7895", "127.0.0.1:15353", "[::1]:15353",
                          true, true);
-    install_tether_rules("7896", "127.0.0.1:15353");
+    install_tether_rules("7896", "127.0.0.1:15353", "deny",
+                         "02:11:22:33:44:55");
+    install_tether_rules("7896", "127.0.0.1:15353", "allow",
+                         "02:11:22:33:44:66,02:11:22:33:44:77");
     cleanup_rules(CLEAN_TETHER);
 
     char bpf[PATH_MAX];

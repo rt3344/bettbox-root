@@ -10,7 +10,7 @@
 - 从 root.28 起每次交付：提交源码后打 annotated tag `root.N`，tag message
   记录 versionCode 与全量/slim 产物的 sha256。
 - `work/` 与 `dist/` 是可重建的构建缓存与产物，不进入 git。
-- root.1–root.36 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
+- root.1–root.37 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
   对应小节；导入前的真实代码提交历史见 `history/`。
 
 ## 补丁栈索引
@@ -52,6 +52,7 @@
 | 0033 | `0033-root-arm64-only.patch` | root: package only arm64-v8a |
 | 0034 | `0034-root-access-reload-tip.patch` | root: suppress restart tip after access-control reload |
 | 0035 | `0035-root-tether-capture.patch` | root: proxy hotspot and USB tethering clients |
+| 0036 | `0036-root-tether-mac-filter.patch` | root: add optional MAC filter for tether capture |
 
 root.33 不含新补丁，只修复 helper 的 16KB 页对齐并在构建时校验全部
 arm64 原生库。
@@ -74,7 +75,22 @@ PREROUTING DNAT 到核心回环监听，并按接口临时打开 `route_localnet
 再用 INPUT 链只放行该 DNS、丢弃其余 127/8 访问。设置中默认关闭，切换后
 需重启 VPN；主捕获后端不受影响，tether helper 失败只记警告。
 
+root.37 新增 0036：热点捕获的可选客户端 MAC 过滤，支持「关闭」「仅列表
+内」「排除列表内」三种模式，最多 16 个 MAC。过滤在 TPROXY 与 DNS DNAT
+之前执行：未进入代理的客户端仍可正常上网，但不会被代理或 DNS 劫持。
+过滤只决定是否进入代理，不阻断客户端联网，也不应作为强安全边界。
+
 ## 最近交付
+
+root.37（2026-12-13），tag `root.37`：
+
+- 新增 0036：热点捕获的可选客户端 MAC 过滤（关闭 / 仅列表内 /
+  排除列表内，最多 16 个）；未进入代理的客户端仍可正常上网。
+- full `Bettbox-1.20.4-root.37-arm64-v8a.apk`，50,775,182 B，sha256
+  `f4097d4395c6a9719283e99a7b0fed8b6f10f3274db0b54755cec0164b93f088`
+- slim `Bettbox-1.20.4-root.37-arm64-v8a-slim.apk`，50,829,057 B，sha256
+  `6a5bc24e9fe7b5f5bd889e46341ab5eb5db845d3aefbd7be81328d6e805bc560`
+- versionCode `2026120938`，cert SHA-256 `857b5056…1278b9`
 
 root.36（2026-12-13），tag `root.36`：
 

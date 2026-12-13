@@ -92,6 +92,8 @@
 #define PREF_TETHER4 "8840"
 #define PREF_TETHER6 "8841"
 #define MAX_TETHER_IFACES 32
+/* Keep the allowlist in one iptables rule below the legacy 1 KB rule limit. */
+#define MAX_TETHER_MACS 16
 
 /*
  * Access-control capture rules. IPv4 and IPv6 use the same preference
@@ -453,13 +455,15 @@ static const char *iptables_path(int family) {
 }
 
 static int run_iptables(int family, const char *const *args) {
-    const char *argv[24];
+    /* The tether MAC allowlist puts one negated match per address in a
+     * single rule; 24 slots would silently truncate it. */
+    const char *argv[128];
     int n = 0;
     argv[n++] = iptables_path(family);
     /* netd may hold the xtables lock; don't let the helper hang forever. */
     argv[n++] = "-w";
     argv[n++] = "2";
-    for (int i = 0; args[i] != NULL && n < 23; i++) {
+    for (int i = 0; args[i] != NULL && n < 127; i++) {
         argv[n++] = args[i];
     }
     argv[n] = NULL;
@@ -586,6 +590,51 @@ static bool is_tether_iface(const char *name) {
         }
     }
     return false;
+}
+
+static bool normalize_tether_mac(const char *text, char out[18]) {
+    unsigned int parts[6];
+    int consumed = 0;
+    if (sscanf(text, "%2x:%2x:%2x:%2x:%2x:%2x%n",
+               &parts[0], &parts[1], &parts[2], &parts[3], &parts[4],
+               &parts[5], &consumed) != 6 ||
+        consumed != 17) {
+        return false;
+    }
+    snprintf(out, 18, "%02x:%02x:%02x:%02x:%02x:%02x", parts[0], parts[1],
+             parts[2], parts[3], parts[4], parts[5]);
+    return true;
+}
+
+static size_t parse_tether_macs(const char *list, char macs[][18],
+                                size_t max) {
+    if (list == NULL || list[0] == '\0') {
+        return 0;
+    }
+    char buffer[1024];
+    if (strlen(list) >= sizeof(buffer)) {
+        log_msg("tether: MAC list is too long; filter disabled");
+        return 0;
+    }
+    snprintf(buffer, sizeof(buffer), "%s", list);
+    size_t count = 0;
+    char *saveptr = NULL;
+    for (char *token = strtok_r(buffer, ", \t\r\n", &saveptr);
+         token != NULL;
+         token = strtok_r(NULL, ", \t\r\n", &saveptr)) {
+        char normalized[18];
+        if (!normalize_tether_mac(token, normalized)) {
+            log_msg("tether: ignoring invalid MAC %s", token);
+            continue;
+        }
+        if (count >= max) {
+            log_msg("tether: more than %zu MACs; extra ignored", max);
+            break;
+        }
+        snprintf(macs[count], 18, "%s", normalized);
+        count++;
+    }
+    return count;
 }
 
 static bool write_route_localnet(const char *iface, bool enable) {
@@ -2413,8 +2462,57 @@ static void add_tether_bypasses(int family, const char *iface,
     }
 }
 
+/*
+ * MAC filtering happens before TPROXY and before the DNS DNAT. In deny mode
+ * each listed client exits the chain; in allow mode one rule with negated
+ * matches returns every unlisted client, so both modes mean "use the network
+ * directly", not "drop".
+ */
+static size_t add_tether_mac_bypass(int family, const char *table,
+                                    const char *chain, const char *mode,
+                                    const char *list) {
+    if (mode == NULL || list == NULL ||
+        (strcmp(mode, "allow") != 0 && strcmp(mode, "deny") != 0)) {
+        return 0;
+    }
+    char macs[MAX_TETHER_MACS][18];
+    size_t count = parse_tether_macs(list, macs, MAX_TETHER_MACS);
+    if (count == 0) {
+        return 0;
+    }
+    if (strcmp(mode, "deny") == 0) {
+        for (size_t i = 0; i < count; i++) {
+            const char *args[] = {"-t", table, "-A", chain, "-m", "mac",
+                                  "--mac-source", macs[i], "-j", "RETURN",
+                                  NULL};
+            run_iptables(family, args);
+        }
+        return count;
+    }
+
+    const char *args[8 + MAX_TETHER_MACS * 5];
+    size_t n = 0;
+    args[n++] = "-t";
+    args[n++] = table;
+    args[n++] = "-A";
+    args[n++] = chain;
+    for (size_t i = 0; i < count; i++) {
+        args[n++] = "-m";
+        args[n++] = "mac";
+        args[n++] = "!";
+        args[n++] = "--mac-source";
+        args[n++] = macs[i];
+    }
+    args[n++] = "-j";
+    args[n++] = "RETURN";
+    args[n++] = NULL;
+    run_iptables(family, args);
+    return count;
+}
+
 static bool install_tether_family(int family, const char *port,
-                                  bool dns_hijack) {
+                                  bool dns_hijack, const char *mac_mode,
+                                  const char *mac_list) {
     bool ok = true;
     const char *create[] = {"-t", "mangle", "-N", TETHER_CHAIN, NULL};
     run_iptables(family, create);
@@ -2422,6 +2520,12 @@ static bool install_tether_family(int family, const char *port,
     run_iptables(family, flush);
     if (!ensure_pre_hook(family, "mangle", "PREROUTING", TETHER_CHAIN)) {
         ok = false;
+    }
+    size_t mac_count = add_tether_mac_bypass(family, "mangle", TETHER_CHAIN,
+                                             mac_mode, mac_list);
+    if (mac_count > 0) {
+        log_msg("tether: %s MAC filter on %zu address(es) (family=%d)",
+                mac_mode, mac_count, family);
     }
 
     char mark[64];
@@ -2452,7 +2556,8 @@ static bool install_tether_family(int family, const char *port,
  * listener and guard INPUT: only traffic to that listener is accepted, every
  * other attempt to reach loopback from a tether client is dropped.
  */
-static bool install_tether_dns_guard(const char *dest) {
+static bool install_tether_dns_guard(const char *dest, const char *mac_mode,
+                                     const char *mac_list) {
     const char *colon = strrchr(dest, ':');
     if (colon == NULL || colon == dest || colon[1] == '\0') {
         log_msg("tether: unusable DNS destination %s", dest);
@@ -2474,6 +2579,10 @@ static bool install_tether_dns_guard(const char *dest) {
     run_iptables(4, flush);
     if (!ensure_pre_hook(4, "nat", "PREROUTING", TETHER_DNS_CHAIN)) {
         ok = false;
+    }
+    if (add_tether_mac_bypass(4, "nat", TETHER_DNS_CHAIN, mac_mode,
+                              mac_list) > 0) {
+        log_msg("tether: %s MAC filter installed on tether DNS", mac_mode);
     }
 
     const char *input_create[] = {"-t", "filter", "-N", TETHER_IN_CHAIN, NULL};
@@ -2522,7 +2631,8 @@ static bool install_tether_dns_guard(const char *dest) {
     return ok;
 }
 
-static bool install_tether_rules(const char *port, const char *dns) {
+static bool install_tether_rules(const char *port, const char *dns,
+                                 const char *mac_mode, const char *mac_list) {
     bool ok = true;
     char dest[128] = {0};
     bool dns_hijack = dns_destination(dns, dest, sizeof(dest));
@@ -2530,10 +2640,10 @@ static bool install_tether_rules(const char *port, const char *dns) {
         log_msg("tether: core DNS listener unavailable, DNS goes through TPROXY");
     }
 
-    if (!install_tether_family(4, port, dns_hijack)) {
+    if (!install_tether_family(4, port, dns_hijack, mac_mode, mac_list)) {
         ok = false;
     }
-    if (!install_tether_family(6, port, false)) {
+    if (!install_tether_family(6, port, false, mac_mode, mac_list)) {
         ok = false;
     }
 
@@ -2559,7 +2669,7 @@ static bool install_tether_rules(const char *port, const char *dns) {
         ok = false;
     }
 
-    if (dns_hijack && !install_tether_dns_guard(dest)) {
+    if (dns_hijack && !install_tether_dns_guard(dest, mac_mode, mac_list)) {
         ok = false;
     }
 
@@ -2588,8 +2698,9 @@ static bool install_tether_rules(const char *port, const char *dns) {
         ok = false;
     }
     if (ok) {
-        log_msg("tether rules installed: port=%s dns=%s", port,
-                dns_hijack ? dest : "tproxy");
+        log_msg("tether rules installed: port=%s dns=%s filter=%s", port,
+                dns_hijack ? dest : "tproxy",
+                (mac_mode != NULL && mac_mode[0] != '\0') ? mac_mode : "off");
     }
     return ok;
 }
@@ -2651,7 +2762,7 @@ static int cmd_tether(int argc, char **argv) {
     if (argc < 8) {
         fprintf(stderr,
                 "usage: %s tether <work> <mixed> <port> <uid> <pid> "
-                "<hev-tproxy-binary> [dns]\n",
+                "<hev-tproxy-binary> [dns] [mac-mode] [mac-list]\n",
                 argv[0]);
         return 2;
     }
@@ -2663,6 +2774,8 @@ static int cmd_tether(int argc, char **argv) {
     const char *pid_text = argv[6];
     const char *binary = argv[7];
     const char *dns = argc > 8 ? argv[8] : "";
+    const char *mac_mode = argc > 9 ? argv[9] : "";
+    const char *mac_list = argc > 10 ? argv[10] : "";
 
     g_scope = CLEAN_TETHER;
     snprintf(g_work, sizeof(g_work), "%s", work);
@@ -2724,7 +2837,7 @@ static int cmd_tether(int argc, char **argv) {
         log_file_tail(log_path, 6);
         fail("tether listener did not listen on port %ld", port_value);
     }
-    if (!install_tether_rules(port_text, dns)) {
+    if (!install_tether_rules(port_text, dns, mac_mode, mac_list)) {
         fail("cannot install essential tether rules; see root-tun.log");
     }
     refresh_tether_sysctls();

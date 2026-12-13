@@ -1,0 +1,548 @@
+From 539ec9d4bff3275a046f6f7faeccff8d7d65c442 Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:52:29 +0000
+Subject: [PATCH] root: add optional MAC filter for tether capture
+
+---
+ .../com/appshub/bettbox/plugins/RootPlugin.kt |  17 +-
+ arb/intl_en.arb                               |  10 +
+ arb/intl_zh_CN.arb                            |  10 +
+ arb/intl_zh_TC.arb                            |  10 +
+ lib/l10n/intl/messages_en.dart                |  26 +++
+ lib/l10n/intl/messages_zh_CN.dart             |  18 ++
+ lib/l10n/intl/messages_zh_TC.dart             |  18 ++
+ lib/l10n/l10n.dart                            |  95 +++++++++
+ lib/views/config/network.dart                 | 193 ++++++++++++++++++
+ 9 files changed, 396 insertions(+), 1 deletion(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index dfcf497..e5f414c 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -103,6 +103,8 @@ object RootPlugin {
+     private const val STATUS_FILE = "root.status"
+     private const val TETHER_DIR = "tether"
+     private const val TETHER_PREF = "flutter.root_tether_capture"
++    private const val TETHER_MAC_MODE_PREF = "flutter.root_tether_mac_mode"
++    private const val TETHER_MACS_PREF = "flutter.root_tether_macs"
+ 
+     /** Serializes start/stop so two backend starts cannot run at once. */
+     private val lifecycle = Mutex()
+@@ -288,6 +290,15 @@ object RootPlugin {
+             .getBoolean(TETHER_PREF, false)
+     }.getOrDefault(false)
+ 
++    /** Returns (mode, comma-separated MACs); empty mode means no filtering. */
++    private fun tetherMacFilter(): Pair<String, String> = runCatching {
++        val prefs = BettboxApplication.getAppContext()
++            .getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
++        val mode = prefs.getString(TETHER_MAC_MODE_PREF, "off") ?: "off"
++        val macs = prefs.getString(TETHER_MACS_PREF, "") ?: ""
++        if (mode == "allow" || mode == "deny") mode to macs else "off" to ""
++    }.getOrDefault("off" to "")
++
+     private suspend fun startTetherLocked(options: VpnOptions): Boolean {
+         val context = BettboxApplication.getAppContext()
+         val workDir = File(context.filesDir, "root/$TETHER_DIR").apply { mkdirs() }
+@@ -325,6 +336,7 @@ object RootPlugin {
+         val dns = waitForDnsListen().v4
+         val uid = Process.myUid().toString()
+         val pid = Process.myPid().toString()
++        val (macMode, macs) = tetherMacFilter()
+ 
+         val command = buildString {
+             append(shellQuote(TETHER_TMP_BINARY))
+@@ -336,11 +348,14 @@ object RootPlugin {
+             append(' ').append(shellQuote(pid))
+             append(' ').append(shellQuote(TETHER_TPROXY_TMP_BINARY))
+             append(' ').append(shellQuote(dns))
++            append(' ').append(shellQuote(macMode))
++            append(' ').append(shellQuote(macs))
+         }
+ 
+         Log.i(
+             TAG,
+-            "Root tether DNS listener: ${dns.ifBlank { "(none)" }}"
++            "Root tether DNS listener: ${dns.ifBlank { "(none)" }}, " +
++                "MAC filter: ${macMode.ifBlank { "off" }}"
+         )
+         Log.i(TAG, "Starting root tether capture: $command")
+         val child = try {
+diff --git a/arb/intl_en.arb b/arb/intl_en.arb
+index b5f8130..9790c52 100644
+--- a/arb/intl_en.arb
++++ b/arb/intl_en.arb
+@@ -425,6 +425,16 @@
+   "rootModeType": "ROOT backend",
+   "rootTether": "Tether capture",
+   "rootTetherDesc": "Proxy Wi-Fi hotspot and USB-tethered clients. Requires root access. Restart VPN after changing.",
++  "rootTetherFilter": "Tether client filter",
++  "rootTetherFilterMode": "Filter mode",
++  "rootTetherFilterOff": "Off",
++  "rootTetherFilterAllow": "Only listed",
++  "rootTetherFilterDeny": "Except listed",
++  "rootTetherFilterMacs": "MAC addresses",
++  "rootTetherFilterHint": "AA:BB:CC:DD:EE:FF, one per line",
++  "rootTetherFilterInvalid": "Invalid MAC address",
++  "rootTetherFilterEmpty": "Enter at least one MAC address",
++  "rootTetherFilterTooMany": "At most 16 MAC addresses",
+   "options": "Options",
+   "loopback": "Loopback Unlock",
+   "loopbackDesc": "UWP loopback unlocking tool",
+diff --git a/arb/intl_zh_CN.arb b/arb/intl_zh_CN.arb
+index 2c4b1ef..5b0a192 100644
+--- a/arb/intl_zh_CN.arb
++++ b/arb/intl_zh_CN.arb
+@@ -425,6 +425,16 @@
+   "rootModeType": "ROOT 后端",
+   "rootTether": "热点共享捕获",
+   "rootTetherDesc": "代理 Wi-Fi 热点和 USB 共享网络中的客户端，需要 root 权限。修改后请重启 VPN。",
++  "rootTetherFilter": "热点客户端过滤",
++  "rootTetherFilterMode": "过滤模式",
++  "rootTetherFilterOff": "关闭",
++  "rootTetherFilterAllow": "仅列表内",
++  "rootTetherFilterDeny": "排除列表内",
++  "rootTetherFilterMacs": "MAC 地址",
++  "rootTetherFilterHint": "AA:BB:CC:DD:EE:FF，每行一个",
++  "rootTetherFilterInvalid": "MAC 地址格式无效",
++  "rootTetherFilterEmpty": "至少输入一个 MAC 地址",
++  "rootTetherFilterTooMany": "最多 16 个 MAC 地址",
+   "options": "选项",
+   "loopback": "回环解锁工具",
+   "loopbackDesc": "用于 UWP 回环解锁",
+diff --git a/arb/intl_zh_TC.arb b/arb/intl_zh_TC.arb
+index 192412e..092f9c0 100644
+--- a/arb/intl_zh_TC.arb
++++ b/arb/intl_zh_TC.arb
+@@ -425,6 +425,16 @@
+   "rootModeType": "ROOT 後端",
+   "rootTether": "熱點分享擷取",
+   "rootTetherDesc": "代理 Wi-Fi 熱點和 USB 分享網路中的用戶端，需要 root 權限。修改後請重啟 VPN。",
++  "rootTetherFilter": "熱點用戶端過濾",
++  "rootTetherFilterMode": "過濾模式",
++  "rootTetherFilterOff": "關閉",
++  "rootTetherFilterAllow": "僅列表內",
++  "rootTetherFilterDeny": "排除列表內",
++  "rootTetherFilterMacs": "MAC 位址",
++  "rootTetherFilterHint": "AA:BB:CC:DD:EE:FF，每行一個",
++  "rootTetherFilterInvalid": "MAC 位址格式無效",
++  "rootTetherFilterEmpty": "至少輸入一個 MAC 位址",
++  "rootTetherFilterTooMany": "最多 16 個 MAC 位址",
+   "options": "選項",
+   "loopback": "迴環解鎖工具",
+   "loopbackDesc": "用於 UWP 迴環解鎖",
+diff --git a/lib/l10n/intl/messages_en.dart b/lib/l10n/intl/messages_en.dart
+index 378063b..0e79948 100644
+--- a/lib/l10n/intl/messages_en.dart
++++ b/lib/l10n/intl/messages_en.dart
+@@ -2293,6 +2293,32 @@ class MessageLookup extends MessageLookupByLibrary {
+     "rootTetherDesc": MessageLookupByLibrary.simpleMessage(
+       "Proxy Wi-Fi hotspot and USB-tethered clients. Requires root access. Restart VPN after changing.",
+     ),
++    "rootTetherFilter": MessageLookupByLibrary.simpleMessage(
++      "Tether client filter",
++    ),
++    "rootTetherFilterAllow": MessageLookupByLibrary.simpleMessage(
++      "Only listed",
++    ),
++    "rootTetherFilterDeny": MessageLookupByLibrary.simpleMessage(
++      "Except listed",
++    ),
++    "rootTetherFilterEmpty": MessageLookupByLibrary.simpleMessage(
++      "Enter at least one MAC address",
++    ),
++    "rootTetherFilterHint": MessageLookupByLibrary.simpleMessage(
++      "AA:BB:CC:DD:EE:FF, one per line",
++    ),
++    "rootTetherFilterInvalid": MessageLookupByLibrary.simpleMessage(
++      "Invalid MAC address",
++    ),
++    "rootTetherFilterMacs": MessageLookupByLibrary.simpleMessage(
++      "MAC addresses",
++    ),
++    "rootTetherFilterMode": MessageLookupByLibrary.simpleMessage("Filter mode"),
++    "rootTetherFilterOff": MessageLookupByLibrary.simpleMessage("Off"),
++    "rootTetherFilterTooMany": MessageLookupByLibrary.simpleMessage(
++      "At most 16 MAC addresses",
++    ),
+     "rotatingCircle": MessageLookupByLibrary.simpleMessage("Rotating Circle"),
+     "rotatingPlain": MessageLookupByLibrary.simpleMessage("Rotating Plain"),
+     "routeAddCount": m75,
+diff --git a/lib/l10n/intl/messages_zh_CN.dart b/lib/l10n/intl/messages_zh_CN.dart
+index 9c5fa3b..da392de 100644
+--- a/lib/l10n/intl/messages_zh_CN.dart
++++ b/lib/l10n/intl/messages_zh_CN.dart
+@@ -1721,6 +1721,24 @@ class MessageLookup extends MessageLookupByLibrary {
+     "rootTetherDesc": MessageLookupByLibrary.simpleMessage(
+       "代理 Wi-Fi 热点和 USB 共享网络中的客户端，需要 root 权限。修改后请重启 VPN。",
+     ),
++    "rootTetherFilter": MessageLookupByLibrary.simpleMessage("热点客户端过滤"),
++    "rootTetherFilterAllow": MessageLookupByLibrary.simpleMessage("仅列表内"),
++    "rootTetherFilterDeny": MessageLookupByLibrary.simpleMessage("排除列表内"),
++    "rootTetherFilterEmpty": MessageLookupByLibrary.simpleMessage(
++      "至少输入一个 MAC 地址",
++    ),
++    "rootTetherFilterHint": MessageLookupByLibrary.simpleMessage(
++      "AA:BB:CC:DD:EE:FF，每行一个",
++    ),
++    "rootTetherFilterInvalid": MessageLookupByLibrary.simpleMessage(
++      "MAC 地址格式无效",
++    ),
++    "rootTetherFilterMacs": MessageLookupByLibrary.simpleMessage("MAC 地址"),
++    "rootTetherFilterMode": MessageLookupByLibrary.simpleMessage("过滤模式"),
++    "rootTetherFilterOff": MessageLookupByLibrary.simpleMessage("关闭"),
++    "rootTetherFilterTooMany": MessageLookupByLibrary.simpleMessage(
++      "最多 16 个 MAC 地址",
++    ),
+     "rotatingCircle": MessageLookupByLibrary.simpleMessage("单圆自转"),
+     "rotatingPlain": MessageLookupByLibrary.simpleMessage("灵板翻转"),
+     "routeAddCount": m75,
+diff --git a/lib/l10n/intl/messages_zh_TC.dart b/lib/l10n/intl/messages_zh_TC.dart
+index 96015c3..f024639 100644
+--- a/lib/l10n/intl/messages_zh_TC.dart
++++ b/lib/l10n/intl/messages_zh_TC.dart
+@@ -1731,6 +1731,24 @@ class MessageLookup extends MessageLookupByLibrary {
+     "rootTetherDesc": MessageLookupByLibrary.simpleMessage(
+       "代理 Wi-Fi 熱點和 USB 分享網路中的用戶端，需要 root 權限。修改後請重啟 VPN。",
+     ),
++    "rootTetherFilter": MessageLookupByLibrary.simpleMessage("熱點用戶端過濾"),
++    "rootTetherFilterAllow": MessageLookupByLibrary.simpleMessage("僅列表內"),
++    "rootTetherFilterDeny": MessageLookupByLibrary.simpleMessage("排除列表內"),
++    "rootTetherFilterEmpty": MessageLookupByLibrary.simpleMessage(
++      "至少輸入一個 MAC 位址",
++    ),
++    "rootTetherFilterHint": MessageLookupByLibrary.simpleMessage(
++      "AA:BB:CC:DD:EE:FF，每行一個",
++    ),
++    "rootTetherFilterInvalid": MessageLookupByLibrary.simpleMessage(
++      "MAC 位址格式無效",
++    ),
++    "rootTetherFilterMacs": MessageLookupByLibrary.simpleMessage("MAC 位址"),
++    "rootTetherFilterMode": MessageLookupByLibrary.simpleMessage("過濾模式"),
++    "rootTetherFilterOff": MessageLookupByLibrary.simpleMessage("關閉"),
++    "rootTetherFilterTooMany": MessageLookupByLibrary.simpleMessage(
++      "最多 16 個 MAC 位址",
++    ),
+     "rotatingCircle": MessageLookupByLibrary.simpleMessage("單圓自轉"),
+     "rotatingPlain": MessageLookupByLibrary.simpleMessage("靈板翻轉"),
+     "routeAddCount": m75,
+diff --git a/lib/l10n/l10n.dart b/lib/l10n/l10n.dart
+index 8fb4d32..ed59503 100644
+--- a/lib/l10n/l10n.dart
++++ b/lib/l10n/l10n.dart
+@@ -3505,6 +3505,101 @@ class AppLocalizations {
+     );
+   }
+ 
++  /// `Tether client filter`
++  String get rootTetherFilter {
++    return Intl.message(
++      'Tether client filter',
++      name: 'rootTetherFilter',
++      desc: '',
++      args: [],
++    );
++  }
++
++  /// `Filter mode`
++  String get rootTetherFilterMode {
++    return Intl.message(
++      'Filter mode',
++      name: 'rootTetherFilterMode',
++      desc: '',
++      args: [],
++    );
++  }
++
++  /// `Off`
++  String get rootTetherFilterOff {
++    return Intl.message('Off', name: 'rootTetherFilterOff', desc: '', args: []);
++  }
++
++  /// `Only listed`
++  String get rootTetherFilterAllow {
++    return Intl.message(
++      'Only listed',
++      name: 'rootTetherFilterAllow',
++      desc: '',
++      args: [],
++    );
++  }
++
++  /// `Except listed`
++  String get rootTetherFilterDeny {
++    return Intl.message(
++      'Except listed',
++      name: 'rootTetherFilterDeny',
++      desc: '',
++      args: [],
++    );
++  }
++
++  /// `MAC addresses`
++  String get rootTetherFilterMacs {
++    return Intl.message(
++      'MAC addresses',
++      name: 'rootTetherFilterMacs',
++      desc: '',
++      args: [],
++    );
++  }
++
++  /// `AA:BB:CC:DD:EE:FF, one per line`
++  String get rootTetherFilterHint {
++    return Intl.message(
++      'AA:BB:CC:DD:EE:FF, one per line',
++      name: 'rootTetherFilterHint',
++      desc: '',
++      args: [],
++    );
++  }
++
++  /// `Invalid MAC address`
++  String get rootTetherFilterInvalid {
++    return Intl.message(
++      'Invalid MAC address',
++      name: 'rootTetherFilterInvalid',
++      desc: '',
++      args: [],
++    );
++  }
++
++  /// `Enter at least one MAC address`
++  String get rootTetherFilterEmpty {
++    return Intl.message(
++      'Enter at least one MAC address',
++      name: 'rootTetherFilterEmpty',
++      desc: '',
++      args: [],
++    );
++  }
++
++  /// `At most 16 MAC addresses`
++  String get rootTetherFilterTooMany {
++    return Intl.message(
++      'At most 16 MAC addresses',
++      name: 'rootTetherFilterTooMany',
++      desc: '',
++      args: [],
++    );
++  }
++
+   /// `Options`
+   String get options {
+     return Intl.message('Options', name: 'options', desc: '', args: []);
+diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
+index 5ca06f4..f6c9b58 100644
+--- a/lib/views/config/network.dart
++++ b/lib/views/config/network.dart
+@@ -190,6 +190,198 @@ class _RootTetherItemState extends ConsumerState<RootTetherItem> {
+   }
+ }
+ 
++class RootTetherFilterItem extends ConsumerStatefulWidget {
++  const RootTetherFilterItem({super.key});
++
++  @override
++  ConsumerState<RootTetherFilterItem> createState() =>
++      _RootTetherFilterItemState();
++}
++
++class _RootTetherFilterItemState extends ConsumerState<RootTetherFilterItem> {
++  static const _modeKey = 'root_tether_mac_mode';
++  static const _macsKey = 'root_tether_macs';
++  static const _maxMacs = 16;
++  static final _macPattern = RegExp(r'^[0-9a-f]{2}(:[0-9a-f]{2}){5}$');
++
++  String _mode = 'off';
++  String _macs = '';
++  bool _loaded = false;
++
++  @override
++  void initState() {
++    super.initState();
++    preferences.sharedPreferencesCompleter.future.then((prefs) {
++      if (!mounted) return;
++      setState(() {
++        final mode = prefs?.getString(_modeKey) ?? 'off';
++        _mode = mode == 'allow' || mode == 'deny' ? mode : 'off';
++        _macs = prefs?.getString(_macsKey) ?? '';
++        _loaded = true;
++      });
++    });
++  }
++
++  List<String>? _parseMacs(String input) {
++    final tokens = input
++        .split(RegExp(r'[\s,]+'))
++        .where((token) => token.isNotEmpty)
++        .toList();
++    final result = <String>[];
++    for (final token in tokens) {
++      final mac = token.toLowerCase();
++      if (!_macPattern.hasMatch(mac)) return null;
++      result.add(mac);
++    }
++    return result;
++  }
++
++  String _subtitle() {
++    final count = _macs.isEmpty ? 0 : _macs.split(',').length;
++    return switch (_mode) {
++      'allow' => '${appLocalizations.rootTetherFilterAllow} ($count)',
++      'deny' => '${appLocalizations.rootTetherFilterDeny} ($count)',
++      _ => appLocalizations.rootTetherFilterOff,
++    };
++  }
++
++  Future<void> _edit() async {
++    var mode = _mode;
++    String? error;
++    final controller = TextEditingController(text: _macs.replaceAll(',', '\n'));
++    final result = await globalState.showCommonDialog<bool>(
++      child: StatefulBuilder(
++        builder: (context, setDialogState) {
++          return CommonDialog(
++            title: appLocalizations.rootTetherFilter,
++            actions: [
++              TextButton(
++                onPressed: () => Navigator.of(context).pop(false),
++                child: Text(appLocalizations.cancel),
++              ),
++              TextButton(
++                onPressed: () {
++                  final macs = _parseMacs(controller.text);
++                  if (mode == 'off') {
++                    // Turning filtering off must not require a valid list;
++                    // keep it only when it still parses.
++                    Navigator.of(context).pop(true);
++                    return;
++                  }
++                  if (macs == null) {
++                    setDialogState(() {
++                      error = appLocalizations.rootTetherFilterInvalid;
++                    });
++                    return;
++                  }
++                  if (macs.isEmpty) {
++                    setDialogState(() {
++                      error = appLocalizations.rootTetherFilterEmpty;
++                    });
++                    return;
++                  }
++                  if (macs.length > _maxMacs) {
++                    setDialogState(() {
++                      error = appLocalizations.rootTetherFilterTooMany;
++                    });
++                    return;
++                  }
++                  Navigator.of(context).pop(true);
++                },
++                child: Text(appLocalizations.confirm),
++              ),
++            ],
++            child: Column(
++              mainAxisSize: MainAxisSize.min,
++              crossAxisAlignment: CrossAxisAlignment.stretch,
++              spacing: 12,
++              children: [
++                DropdownButtonFormField<String>(
++                  initialValue: mode,
++                  decoration: InputDecoration(
++                    labelText: appLocalizations.rootTetherFilterMode,
++                  ),
++                  items: [
++                    DropdownMenuItem(
++                      value: 'off',
++                      child: Text(appLocalizations.rootTetherFilterOff),
++                    ),
++                    DropdownMenuItem(
++                      value: 'allow',
++                      child: Text(appLocalizations.rootTetherFilterAllow),
++                    ),
++                    DropdownMenuItem(
++                      value: 'deny',
++                      child: Text(appLocalizations.rootTetherFilterDeny),
++                    ),
++                  ],
++                  onChanged: (value) {
++                    setDialogState(() {
++                      mode = value ?? 'off';
++                      error = null;
++                    });
++                  },
++                ),
++                IdleFocusBuilder(
++                  builder: (_, focusNode) => TvTextField(
++                    focusNode: focusNode,
++                    builder: (tv) => TextField(
++                      controller: controller,
++                      focusNode: tv.focusNode,
++                      readOnly: tv.readOnly,
++                      showCursor: tv.showCursor,
++                      minLines: 3,
++                      maxLines: 6,
++                      keyboardType: TextInputType.text,
++                      decoration: InputDecoration(
++                        labelText: appLocalizations.rootTetherFilterMacs,
++                        hintText: appLocalizations.rootTetherFilterHint,
++                        errorText: error,
++                        errorMaxLines: 2,
++                      ),
++                      onChanged: (_) {
++                        if (error != null) {
++                          setDialogState(() => error = null);
++                        }
++                      },
++                    ),
++                  ),
++                ),
++              ],
++            ),
++          );
++        },
++      ),
++    );
++    final input = controller.text;
++    if (result != true || !mounted) return;
++    final macs = _parseMacs(input) ?? const <String>[];
++    final normalized = macs.join(',');
++    final prefs = await preferences.sharedPreferencesCompleter.future;
++    await prefs?.setString(_modeKey, mode);
++    await prefs?.setString(_macsKey, normalized);
++    if (!mounted) return;
++    setState(() {
++      _mode = mode;
++      _macs = normalized;
++    });
++    showVpnRestartTip(ref);
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final rootMode = ref.watch(
++      vpnSettingProvider.select((state) => state.rootMode),
++    );
++    if (!rootMode) return const SizedBox.shrink();
++    return ListItem(
++      title: Text(appLocalizations.rootTetherFilter),
++      subtitle: Text(_subtitle()),
++      onTap: _loaded ? _edit : null,
++    );
++  }
++}
++
+ class TUNItem extends ConsumerWidget {
+   const TUNItem({super.key});
+ 
+@@ -860,6 +1052,7 @@ class NetworkListView extends ConsumerWidget {
+             RootModeItem(),
+             RootModeTypeItem(),
+             RootTetherItem(),
++            RootTetherFilterItem(),
+           ],
+         ),
+       if (system.isAndroid)
+-- 
+2.56.1
+

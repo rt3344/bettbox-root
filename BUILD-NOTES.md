@@ -2053,3 +2053,58 @@ App UID，原有规则完全覆盖不到。
 - bot5 日志确认
   `tg outbox sent (name=Bettbox-1.20.4-root.36-arm64-v8a-slim.apk,
   bytes=50800385)` 于 2026-12-13 10:42:23 UTC。
+
+## root.37 — 热点捕获的客户端 MAC 过滤（2026-12-13）
+
+需求：root.36 的热点捕获会代理所有热点/USB/蓝牙客户端；需要能只代理
+指定设备，或排除指定设备，同时不能让被排除的设备断网。
+
+实现（`patches/0036-root-tether-mac-filter.patch` + `helper/root-tun.c`）：
+
+- 新增客户端过滤模式：`off`（默认）、`allow`（仅列表内）、`deny`
+  （排除列表内）；MAC 列表最多 16 个，逗号/空格/换行分隔，统一规范为
+  小写 `aa:bb:cc:dd:ee:ff`。
+- 过滤规则挂在 tether 自己的 mangle `BETTBOX_TETHER` 与 nat
+  `BETTBOX_TETHER_DNS` 链最前面，先于 TPROXY / DNS DNAT 执行：
+  `deny` 为每个 MAC 生成一条 `-m mac --mac-source MAC -j RETURN`；
+  `allow` 生成一条同时否定所有 MAC 的规则再 RETURN，未列出的客户端
+  直接走系统转发，仍可正常上网，只是不进入代理。
+- 只按源 MAC 过滤，不阻断客户端联网；MAC 可被伪造或随机化，不能当作
+  强安全边界。IPv4 与 IPv6、TPROXY 与 DNS 劫持使用同一份列表。
+- Kotlin 侧读取 `flutter.root_tether_mac_mode` 与
+  `flutter.root_tether_macs`，作为可选参数传给 `tether` 子命令；未设置
+  或解析失败时退回 `off`，不影响主代理。
+- Dart 设置项「热点客户端过滤」仅在 ROOT 模式显示；三种模式下拉框 +
+  多行 MAC 编辑对话框，校验格式、空列表与 16 个上限；关闭过滤时不再
+  要求列表合法。修改后沿用重启 VPN 提示。
+- `run_iptables` argv 缓冲从 24 扩到 128，容纳 allow 模式的整条
+  多 MAC 规则。
+
+验证：
+
+- 在 `unshare -n` 命名空间里加载真实 helper，实际检查 deny 模式单
+  MAC、allow 模式 2 MAC 与 16 MAC：IPv4/IPv6 mangle 与 IPv4 DNS nat
+  均出现预期的 MAC 规则，规则位于 TPROXY/DNAT 之前；allow 16 时
+  规则内正好 16 个 `--mac-source`。
+- 同命名空间执行真实 `CLEAN_TETHER`：hook、策略路由与 MAC 规则全部
+  移除，`route_localnet` 从 1 恢复为 0。
+- `scripts/test-root-access.sh` 全部通过（新增 deny/allow、v4/v6
+  mangle 与 DNS nat 断言）。
+- Flutter `analyze` 无问题；补丁栈重放 36/36。
+- APK 内 helper 76,472 字节，sha256
+  `14d1651d762dec9331ee522d0ba7bc138f098c9961839fad05d63e41c981800c`，
+  含 `--mac-source` 过滤与三模式参数解析。
+
+交付 APK（2026-12-13，slim 已发送）：
+
+- full: `Bettbox-1.20.4-root.37-arm64-v8a.apk`, 50,775,182 字节,
+  sha256 `f4097d4395c6a9719283e99a7b0fed8b6f10f3274db0b54755cec0164b93f088`；
+  v2 签名, cert SHA-256 `857b5056…1278b9`。
+- slim（已发送）: `Bettbox-1.20.4-root.37-arm64-v8a-slim.apk`,
+  50,829,057 字节, sha256 `6a5bc24e9fe7b5f5bd889e46341ab5eb5db845d3aefbd7be81328d6e805bc560`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，native-code 仅 `arm64-v8a`。
+- identity: `com.appshub.bettbox.root`, versionName `1.20.4-root.37`,
+  versionCode `2026120938`。
+- bot5 日志确认
+  `tg outbox sent (name=Bettbox-1.20.4-root.37-arm64-v8a-slim.apk,
+  bytes=50829057)` 于 2026-12-13 10:59:12 UTC。
