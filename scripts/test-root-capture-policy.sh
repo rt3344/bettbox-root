@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Host regression for ROOT capture fallback order, effective-backend tracking
-# and live access-control reload gating.
+# Host regression for ROOT capture fallback order, effective-backend tracking,
+# live access-control reload gating and dead-capture recovery.
 #
 # Compiles the real RootCapturePolicy.kt against a patched checkout
 # (BETTBOX_SRC, work/Bettbox-*, or the CI build tree). No device, root or
@@ -10,6 +10,7 @@ set -euo pipefail
 REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 POLICY_REL=android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
 VPN_REL=android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+ROOT_REL=android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 KOTLIN_TEST=$REPO_DIR/scripts/tests/RootCapturePolicyTest.kt
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -42,24 +43,83 @@ java -jar "$TMP/policy-test.jar"
 # the debounced check, otherwise the capture layer can be left half-replaced
 # (old backend stopped, new one not installed). Host tests cannot drive the
 # Android lifecycle, so assert the call relationship in the real source.
-if [ ! -f "$SRC/$VPN_REL" ]; then
-  echo "test-root-capture-policy: VpnPlugin.kt not found under $SRC" >&2
-  exit 1
-fi
-python3 - "$SRC/$VPN_REL" <<'PY'
+for rel in "$VPN_REL" "$ROOT_REL"; do
+  if [ ! -f "$SRC/$rel" ]; then
+    echo "test-root-capture-policy: $rel not found under $SRC" >&2
+    exit 1
+  fi
+done
+python3 - "$SRC/$VPN_REL" "$SRC/$ROOT_REL" <<'PY'
 import re
 import sys
 
-path = sys.argv[1]
-src = open(path, encoding="utf-8").read()
-start = src.find("private fun scheduleRootNetworkCheck()")
-if start < 0:
-    sys.exit("VpnPlugin: scheduleRootNetworkCheck not found")
-end = src.find("\n    private fun ", start + 10)
-body = src[start : end if end >= 0 else len(src)]
+
+def body_of(source, signature):
+    start = source.find(signature)
+    if start < 0:
+        sys.exit(f"source: {signature} not found")
+    rest = source[start + len(signature):]
+    match = re.search(r"\n    (?:private |)(?:suspend )?fun ", rest)
+    end = start + len(signature)
+    if match:
+        end += match.start()
+    return source[start:end]
+
+
+vpn = open(sys.argv[1], encoding="utf-8").read()
+root = open(sys.argv[2], encoding="utf-8").read()
+
+body = body_of(vpn, "private fun scheduleRootNetworkCheck()")
 if not re.search(r"withContext\(NonCancellable\)\s*\{\s*switchRootBackend\(", body):
     sys.exit("VpnPlugin: automatic backend swap is not cancellation-safe")
 if "RootCapturePolicy.requiresIpv4ForTcp(current.rootModeType)" not in body:
     sys.exit("VpnPlugin: network re-check does not cover all IPv4-TCP-only backends")
+
+# Dead-capture watchdog: the poll must use the helper lifetime token, the
+# recovery must go through the pure policy and the shared switch lock, and a
+# stop must cancel it.
+watchdog = body_of(vpn, "private fun scheduleRootWatchdog()")
+for needle in (
+    "RootPlugin.isCaptureAlive()",
+    "recoverRootCapture()",
+    "ROOT_WATCHDOG_INTERVAL_MS",
+    "rootRecoveryTried.clear()",
+):
+    if needle not in watchdog:
+        sys.exit(f"VpnPlugin: watchdog is missing {needle}")
+recovery = body_of(vpn, "private suspend fun recoverRootCapture()")
+for needle in (
+    "backendSwitchLock.withLock",
+    "RootCapturePolicy.recoveryOrder(",
+    "applyRootCapture(",
+    "RootPlugin.isCaptureAlive()",
+):
+    if needle not in recovery:
+        sys.exit(f"VpnPlugin: recovery is missing {needle}")
+stop = body_of(vpn, "fun handleStop(")
+for needle in ("rootWatchdogJob?.cancel()", "rootRecoveryTried.clear()"):
+    if needle not in stop:
+        sys.exit(f"VpnPlugin: handleStop is missing {needle}")
+if vpn.count("scheduleRootWatchdog()") < 3:
+    sys.exit("VpnPlugin: watchdog is not scheduled after start and switches")
+
+alive = body_of(root, "fun isCaptureAlive()")
+for needle in (
+    "tunHelper?.isAlive",
+    "hybridHelper?.isAlive",
+    "tproxyHelper?.isAlive",
+    "redirHelper?.isAlive",
+    "bpf2socksHelper?.isAlive",
+    "process?.isAlive",
+):
+    if needle not in alive:
+        sys.exit(f"RootPlugin: isCaptureAlive is missing {needle}")
+if alive.find("isHybridMode() ->") > alive.find("isRedirMode() ->"):
+    sys.exit("RootPlugin: hybrid must be checked before isRedirMode() covers it")
+if "if (!running) return false" not in alive:
+    sys.exit("RootPlugin: isCaptureAlive must not treat a stopped capture as a crash")
+
 print("VpnPlugin: automatic backend swap runs under NonCancellable")
+print("VpnPlugin: dead-capture watchdog recovers through the pure policy")
+print("RootPlugin: isCaptureAlive covers every backend helper")
 PY

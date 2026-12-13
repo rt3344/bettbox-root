@@ -37,6 +37,37 @@ fun main() {
         listOf("bogus", "tun2socks", "tun", "redir"),
     )
 
+    // Recovery after the live helper exited: retry the requested backend
+    // once, then fall back, and never loop over a backend already tried.
+    expect(
+        "recovery retries the requested backend first",
+        RootCapturePolicy.recoveryOrder("tproxy", emptySet()),
+        listOf("tproxy", "tun2socks", "tun", "redir"),
+    )
+    expect(
+        "recovery skips a backend already tried",
+        RootCapturePolicy.recoveryOrder("tproxy", setOf("tproxy")),
+        listOf("tun2socks", "tun", "redir"),
+    )
+    expect(
+        "recovery default order",
+        RootCapturePolicy.recoveryOrder(null, setOf("tun2socks")),
+        listOf("tun", "redir"),
+    )
+    expect(
+        "recovery keeps an unknown preference first",
+        RootCapturePolicy.recoveryOrder("bogus", emptySet()),
+        listOf("bogus", "tun2socks", "tun", "redir"),
+    )
+    expect(
+        "recovery stops when everything was tried",
+        RootCapturePolicy.recoveryOrder(
+            "hybrid",
+            setOf("hybrid", "tun2socks", "tun", "redir"),
+        ),
+        emptyList<String>(),
+    )
+
     // Effective backend tracking: a successful fallback must replace the
     // failed preference, otherwise UID lookup and later reloads use the
     // wrong capture path.

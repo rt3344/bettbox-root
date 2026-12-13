@@ -2246,6 +2246,60 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.44 — 捕获 helper 死亡后的自动恢复（2026-12-13）
+
+REDIRECT、TPROXY、hybrid 与 tether helper 会在代理子进程退出时自行
+退出并清理规则，TUN/TUN2SOCKS helper 会在 app 进程消失时退出。app 侧
+此前没有观察者：core 继续运行、通知栏与界面仍显示“已连接”，但内核
+捕获已经消失，所有流量被静默黑洞，用户只能手动断开再重连。root.30
+的启动族选择与 root.32 的网络变化检查只处理后端选择，不处理运行期
+helper 死亡。
+
+实现（`0047`）：
+
+- `RootCapturePolicy.recoveryOrder(preferred, tried)` 给出恢复候选：
+  请求的后端排第一，允许一次瞬时崩溃后的重启；`tried` 里已经失败的
+  后端被排除；返回空列表表示本轮已经试遍，调用方必须停止而不能无限
+  重启。
+- `RootPlugin.isCaptureAlive()` 按当前后端检查真正持有捕获的 helper
+  进程（TUN、TUN2SOCKS、REDIRECT、TPROXY、hybrid、BPF2SOCKS）；
+  `running == false` 时直接返回 false，避免把正常停止误判为崩溃。
+- `VpnPlugin` 新增看门狗：启动宽限 4 秒后每 5 秒检查一次 helper；
+  死亡时在 `backendSwitchLock` 内重新确认存活，先重启请求的后端一次，
+  再按正常回退顺序尝试。任一后端连续存活 60 秒才清空“已尝试”集合，
+  因此立即崩溃的后端不会被无限重试。全部候选失败时停止 core、
+  root 捕获与 UID resolver，把运行态置 `STOP` 并通知启动失败，而不是
+  继续显示已连接。
+- `handleStop()` 取消看门狗并清空集合；启动成功和每次
+  `applyRootCapture()` 成功后重新调度；用户手动切换后端成功时清空
+  集合，让下一次故障可以重新尝试之前失败的后端。
+
+验证（2026-12-13）：
+
+- `RootCapturePolicyTest` 增至 54 项，覆盖恢复顺序、已尝试排除与候选
+  耗尽；`test-root-capture-policy.sh` 接线断言覆盖看门狗的恢复路径、
+  锁内复核，以及 `RootPlugin` 对每个后端的存活检查。
+- 十三个主机回归全部通过：`test-root-access`、`test-root-dns6`、
+  `test-root-capture-policy`（54 项）、`test-rule-batching`、
+  `test-stale-listener`、`test-root-uid`、`test-tether-clients`、
+  `test-tun2socks-batch`、`test-tun2socks-dns`、`test-hev-tunnel`、
+  `test-hev-tproxy`、`test-hev-tproxy-shape`、`test-ndk-match`
+  （21 项，NDK 28.2.13676358）。
+- 补丁栈 0001–0047 在干净树 `git am` 通过；恢复逻辑使用真实
+  `RootCapturePolicy.kt` 编译运行，不是源码字符串断言。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok，versionName
+  `1.20.4-root.44`，versionCode `2026120945`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign
+  `-P 16 4` 通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.44-arm64-v8a.apk`，50,711,674 字节，
+  sha256 `d09a08ab417d4affc2eddeef74e0e5eea6b406ac04115785013942f56fc18a27`。
+- slim（安装用）: `Bettbox-1.20.4-root.44-arm64-v8a-slim.apk`，
+  50,763,521 字节，sha256
+  `db195d2f58e47a304d8a5be5b80b9d73eca670ec45b10ed53e81708975bbddc4`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- bot5 于 2026-12-13 19:29 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
+
 ## root.43 — 纯 IPv6 网络回退与分应用选择清空（2026-12-13）
 
 root.42 让 TPROXY/hybrid 的本机 IPv4 TCP 改走 REDIRECT，并对选中 UID

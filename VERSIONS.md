@@ -10,7 +10,7 @@
 - 从 root.28 起每次交付：提交源码后打 annotated tag `root.N`，tag message
   记录 versionCode 与全量/slim 产物的 sha256。
 - `work/` 与 `dist/` 是可重建的构建缓存与产物，不进入 git。
-- root.1–root.42 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
+- root.1–root.43 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
   对应小节；导入前的真实代码提交历史见 `history/`。
 
 ## 补丁栈索引
@@ -63,6 +63,7 @@
 | 0044 | `0044-root-hot-reload-progress.patch` | root: show the top progress bar during profile hot reload |
 | 0045 | `0045-root-ipv6-only-backend-fallback.patch` | root: fall back to TUN2SOCKS on IPv6-only networks |
 | 0046 | `0046-root-access-clear-selection.patch` | root: clear the selected app list from access settings |
+| 0047 | `0047-root-capture-watchdog.patch` | root: recover from a dead capture helper |
 
 `vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
 由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，
@@ -146,6 +147,18 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.44（2026-12-13），tag `root.44`：
+
+- 新增 0047：ROOT 捕获 helper 的运行期看门狗。helper 退出后先重启
+  请求的后端一次，再按回退顺序尝试；同一后端连续存活 60 秒才允许
+  再次重试，全部候选失败时停止代理并提示失败，而不是保持“已连接”
+  的黑洞状态。
+- full `Bettbox-1.20.4-root.44-arm64-v8a.apk`，50,711,674 B，sha256
+  `d09a08ab417d4affc2eddeef74e0e5eea6b406ac04115785013942f56fc18a27`
+- slim `Bettbox-1.20.4-root.44-arm64-v8a-slim.apk`，50,763,521 B，sha256
+  `db195d2f58e47a304d8a5be5b80b9d73eca670ec45b10ed53e81708975bbddc4`
+- versionCode `2026120945`，cert SHA-256 `857b5056…1278b9`
 
 root.43（2026-12-13），tag `root.43`：
 

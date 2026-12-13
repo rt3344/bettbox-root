@@ -1,0 +1,242 @@
+From 5cc6514298a1e7742d2320f1bd1e8ebd4603c775 Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 19:15:15 +0000
+Subject: [PATCH 47/47] root: recover from a dead capture helper
+
+The helper exits when its proxy child dies, but nothing in the app notices:
+the core keeps running and the UI still reports a connection while every
+packet is black-holed. Poll the helper process, restart the requested
+backend once, then walk the normal fallback order. The tried set survives
+until the capture has stayed alive for a minute, so a crash loop stops
+instead of restarting forever.
+---
+ .../bettbox/plugins/RootCapturePolicy.kt      |  12 ++
+ .../com/appshub/bettbox/plugins/RootPlugin.kt |  24 ++++
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 118 ++++++++++++++++++
+ 3 files changed, 154 insertions(+)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+index eb1a67d..a8bad5c 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+@@ -39,6 +39,18 @@ internal object RootCapturePolicy {
+         return (listOfNotNull(first) + FALLBACK_BACKENDS).distinct()
+     }
+ 
++    /**
++     * Backends to try after the live capture exited, in order.
++     *
++     * [tried] holds the backends already attempted during this failure
++     * episode. The requested backend comes first so a transient helper
++     * crash can be restarted; once it fails again it is excluded and the
++     * normal fallback order follows. An empty result means every candidate
++     * was already attempted and the caller must stop instead of looping.
++     */
++    fun recoveryOrder(preferred: String?, tried: Set<String>): List<String> =
++        attemptOrder(preferred).filterNot { it in tried }
++
+     /**
+      * The backend that actually owns the capture.
+      *
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index 2affd74..7132f5b 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -201,6 +201,30 @@ object RootPlugin {
+ 
+     fun isBpf2SocksMode(): Boolean = bpf2socksMode
+ 
++    /**
++     * Whether the helper that owns the active capture is still running.
++     *
++     * REDIRECT, TPROXY, hybrid and tether helpers exit on their own when
++     * the proxy child dies (they write root.status and clean up), and the
++     * TUN/TUN2SOCKS helpers exit when the app pid disappears. Nothing on
++     * the app side notices that today: the core keeps running, the UI keeps
++     * reporting a connection and every packet is black-holed. The helper
++     * process is the observable lifetime token; a null field means the
++     * capture was stopped or never started, which callers must not treat as
++     * a crash.
++     */
++    fun isCaptureAlive(): Boolean {
++        if (!running) return false
++        return when {
++            isTunMode() -> tunHelper?.isAlive == true
++            isHybridMode() -> hybridHelper?.isAlive == true
++            isTproxyMode() -> tproxyHelper?.isAlive == true
++            isRedirMode() -> redirHelper?.isAlive == true
++            isBpf2SocksMode() -> bpf2socksHelper?.isAlive == true
++            else -> process?.isAlive == true
++        }
++    }
++
+     /** Descriptor handed to [Core.startTun]; 0 means "no root TUN". */
+     fun takeTunFd(): Int = tunFd
+ 
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index 52f2e5f..d389768 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -74,6 +74,27 @@ data object VpnPlugin {
+     @Volatile
+     private var rootNetworkCheckJob: Job? = null
+ 
++    /** Startup grace so a just-started helper is not polled too early. */
++    private const val ROOT_WATCHDOG_START_DELAY_MS = 4000L
++
++    /** How often the live capture helper's process is checked. */
++    private const val ROOT_WATCHDOG_INTERVAL_MS = 5000L
++
++    /** Uptime that clears the recovery set so a later crash can retry. */
++    private const val ROOT_WATCHDOG_STABLE_MS = 60000L
++
++    /**
++     * Watches the helper process after startup. The helper exits when its
++     * proxy child dies, but the core and the UI stay up, so without this
++     * the proxy looks connected while every packet is black-holed.
++     */
++    @Volatile
++    private var rootWatchdogJob: Job? = null
++
++    /** Backends already attempted in the current capture-failure episode. */
++    private val rootRecoveryTried: MutableSet<String> =
++        Collections.synchronizedSet(mutableSetOf())
++
+     @Volatile
+     private var isBind = false
+     private val isBinding = AtomicBoolean(false)
+@@ -539,6 +560,96 @@ data object VpnPlugin {
+         }
+     }
+ 
++    /**
++     * Watches the helper process that owns the live ROOT capture.
++     *
++     * A helper exits by itself when its proxy child dies, but the core keeps
++     * running and the UI keeps reporting a connection, so every packet ends
++     * up black-holed. Restart the requested backend once (a transient crash
++     * may succeed), then walk the usual fallback order. The tried set is
++     * cleared only after the capture has stayed alive for
++     * [ROOT_WATCHDOG_STABLE_MS], so a backend that dies immediately is not
++     * restarted forever.
++     */
++    private fun scheduleRootWatchdog() {
++        rootWatchdogJob?.cancel()
++        rootWatchdogJob = scope.launch(Dispatchers.IO) {
++            delay(ROOT_WATCHDOG_START_DELAY_MS)
++            var aliveSince = 0L
++            while (isActive) {
++                if (GlobalState.currentRunState != RunState.START) return@launch
++                val running = options ?: return@launch
++                if (!running.rootMode) return@launch
++                if (RootPlugin.isCaptureAlive()) {
++                    if (aliveSince == 0L) {
++                        aliveSince = SystemClock.elapsedRealtime()
++                    } else if (
++                        SystemClock.elapsedRealtime() - aliveSince >=
++                        ROOT_WATCHDOG_STABLE_MS
++                    ) {
++                        rootRecoveryTried.clear()
++                    }
++                } else {
++                    aliveSince = 0L
++                    if (!recoverRootCapture()) return@launch
++                }
++                delay(ROOT_WATCHDOG_INTERVAL_MS)
++            }
++        }
++    }
++
++    /**
++     * Replaces a capture whose helper exited, under the same lock as a
++     * user-requested backend switch.
++     *
++     * Re-checking liveness inside the lock is what makes this safe against a
++     * switch or stop that completed while the watchdog was waiting: those
++     * paths replace the helper field, so the re-check sees the new capture
++     * instead of tearing it down.
++     */
++    private suspend fun recoverRootCapture(): Boolean = backendSwitchLock.withLock {
++        if (GlobalState.currentRunState != RunState.START) return@withLock false
++        val current = options ?: return@withLock false
++        if (!current.rootMode) return@withLock false
++        if (RootPlugin.isCaptureAlive()) return@withLock true
++
++        val dead = RootCapturePolicy.effectiveBackend(current.rootModeType, null)
++        ServicePlugin.appError(
++            "VpnPlugin",
++            "Root capture $dead exited; attempting recovery",
++        )
++        for (backend in RootCapturePolicy.recoveryOrder(
++            current.rootModeType,
++            rootRecoveryTried,
++        )) {
++            rootRecoveryTried.add(backend)
++            if (applyRootCapture(backend)) {
++                ServicePlugin.appWarn(
++                    "VpnPlugin",
++                    "Root capture recovered with $backend after $dead exited",
++                )
++                return@withLock true
++            }
++            if (GlobalState.currentRunState != RunState.START) {
++                return@withLock false
++            }
++        }
++
++        ServicePlugin.appError(
++            "VpnPlugin",
++            "Root capture recovery failed, stopping proxy",
++        )
++        Core.stopTun()
++        RootUidResolver.stop()
++        RootPlugin.stop()
++        GlobalState.runLock.withLock {
++            GlobalState.updateRunState(RunState.STOP)
++        }
++        ServicePlugin.notifyRunStateChanged(RunState.STOP)
++        ServicePlugin.notifyVpnStartFailed()
++        false
++    }
++
+     private fun describeNetwork(network: Network): String {
+         val cm = connectivity ?: return network.toString()
+         val caps = cm.getNetworkCapabilities(network)
+@@ -958,6 +1069,8 @@ data object VpnPlugin {
+                     "Tether capture failed: ${e.message}"
+                 )
+             }
++            rootRecoveryTried.clear()
++            scheduleRootWatchdog()
+         }
+         onUpdateNetwork()
+         if (started) ServicePlugin.notifyRunStateChanged(RunState.START)
+@@ -1104,6 +1217,7 @@ data object VpnPlugin {
+ 
+         ServicePlugin.appWarn("VpnPlugin", "Switching root backend: $oldType -> $targetType")
+         if (applyRootCapture(targetType)) {
++            rootRecoveryTried.clear()
+             ServicePlugin.appWarn("VpnPlugin", "Root backend switched to $targetType")
+             return@withLock true
+         }
+@@ -1266,6 +1380,7 @@ data object VpnPlugin {
+                     )
+                 }
+         }
++        scheduleRootWatchdog()
+         return true
+     }
+ 
+@@ -1290,6 +1405,9 @@ data object VpnPlugin {
+         stopSpeedTicker()
+         rootNetworkCheckJob?.cancel()
+         rootNetworkCheckJob = null
++        rootWatchdogJob?.cancel()
++        rootWatchdogJob = null
++        rootRecoveryTried.clear()
+         suspendModule?.uninstall()
+         suspendModule = null
+         if (options?.rootMode == true || RootPlugin.isRunning()) {
+-- 
+2.56.1
+
