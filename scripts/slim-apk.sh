@@ -6,7 +6,9 @@
 # when an older or differently configured build carries them (they cannot run
 # without an arm64 Flutter engine, so dropping them is safe), then re-aligns
 # (16 KB pages) and re-signs with the same key, so it still updates over
-# previous root builds and stays under the Bot API 50 MiB limit.
+# previous root builds and stays under the Bot API 50 MiB limit. The result
+# is then checked with the same release gate as the full APK
+# (verify-apk.sh --slim), so a bad strip/resign cannot reach Telegram.
 #
 # Usage:
 #   scripts/slim-apk.sh <full.apk> [out.apk]
@@ -18,6 +20,8 @@
 #   ANDROID_KEY_ALIAS                 default "androiddebugkey"
 #   ANDROID_KEY_PASSWORD              default "android"
 set -euo pipefail
+
+REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 die() { echo "slim-apk: $*" >&2; exit 1; }
 
@@ -73,26 +77,17 @@ fi
   --out "$work/signed.apk" "$work/aligned.apk" \
   || die "apksigner sign failed"
 
-# Verify before publishing the file.
-"$APKSIGNER" verify "$work/signed.apk" >/dev/null 2>&1 \
-  || die "apksigner verify failed"
-"$ZIPALIGN" -c -P 16 4 "$work/signed.apk" >/dev/null 2>&1 \
-  || die "zipalign verification failed"
-
-badging=$("$AAPT2" dump badging "$work/signed.apk" 2>/dev/null)
-native=$(printf '%s\n' "$badging" | sed -n "s/^native-code: //p")
-[ "$native" = "'arm64-v8a'" ] \
-  || die "unexpected native-code after strip: ${native:-<none>}"
+# Run the same release checklist as build.sh on the re-signed file. The strip
+# and re-sign steps must not be able to drop the root helper, break 16 KB ELF
+# alignment or change the package identity without failing here.
+ANDROID_BUILD_TOOLS=$BT \
+  "$REPO_DIR/scripts/verify-apk.sh" --slim "$work/signed.apk" \
+  || die "release checklist failed"
 
 size=$(stat -c %s "$work/signed.apk")
-limit=52428800
-[ "$size" -le "$limit" ] \
-  || die "signed APK is $size bytes, over the ${limit}-byte Telegram limit"
-
 mkdir -p "$(dirname "$OUT")"
 cp "$work/signed.apk" "$OUT"
 
 echo "wrote $OUT ($size bytes)"
-echo "native-code: $native"
 "$APKSIGNER" verify --print-certs "$OUT" 2>/dev/null | sed -n 's/.*certificate SHA-256 digest: /cert sha256: /p'
 sha256sum "$OUT"
