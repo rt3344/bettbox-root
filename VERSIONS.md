@@ -69,6 +69,7 @@
 | 0050 | `0050-root-profile-node-count.patch` | root: show parsed node count on profile cards |
 | 0051 | `0051-root-delay-expected-status.patch` | root: honor expected status when testing proxy delays |
 | 0052 | `0052-root-tv-outbound-mode-switch.patch` | root: unlock TV outbound mode switching |
+| 0053 | `0053-root-rich-notification.patch` | root: rich status-bar notification with traffic split and actions |
 
 `vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
 由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，
@@ -152,6 +153,17 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.49（2026-12-13），tag `root.49`：
+
+- 新增 0053：通知栏显示更多内容（上游 #743）。标题显示配置名，展开后
+  分行显示代理/直连速率；新增停止、切换配置、重置连接三个动作。分项
+  流量在原生侧同一采样点计算，直连 = 总量 − 代理。
+- full `Bettbox-1.20.4-root.49-arm64-v8a.apk`，50762270 B，sha256
+  `115ef85d37acdfb32294e6a1e835a85ac5f0e971257a5f574d6d0c220bb97d0f`
+- slim `Bettbox-1.20.4-root.49-arm64-v8a-slim.apk`，50812673 B，sha256
+  `3d5cf2577f40072838bcd56bdc4f05fdd8ce37edd9fcbbcc8f731138ff57edc6`
+- versionCode `2026120950`，cert SHA-256 `857b5056…1278b9`
 
 root.48（2026-12-13），tag `root.48`：
 

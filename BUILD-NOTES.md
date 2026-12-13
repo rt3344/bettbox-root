@@ -2246,6 +2246,58 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.49 — 通知栏显示更多内容（2026-12-13）
+
+上游 issue #743：通知栏只有一行总速率，看不到当前配置，也没有常用操作。
+NekoBox 风格的通知会显示配置名与代理/直连分项速率，并可直接停止、切换
+配置或重置连接。
+
+实现（`0053`）：
+
+- 前台服务通知标题显示当前配置名；折叠态保留总速率，展开
+  （`BigTextStyle`）后分行显示代理与直连的上行/下行速率。原有
+  `networkSpeedNotification` 开关语义不变。
+- 流量分项在原生侧计算：mihomo 统计同时提供代理计数与总量计数，
+  `getTrafficSplitPair` 在同一采样点读取两者，直连 = 总量 − 代理并在
+  0 处截断，避免 Dart 侧两次读数产生漂移。新增纯 Go 单测
+  `core/traffic_split_test.go`。
+- 新增三个通知动作：停止（显式广播到非导出 `NotificationActionReceiver`）、
+  切换配置（直接 activity `PendingIntent`，复用 `HomeWidgets.EXTRA_ACTION`
+  打开应用内配置切换面板）、重置连接（新增 JNI `closeConnections`）。
+- 通知节流改为按分项变化触发，一次 tick 只发一条更新；VPN 与 root
+  服务共用 `BaseServiceInterface` 的同一构建逻辑。
+- 新增英、简中、繁中三套动作与分项标签。
+
+验证（2026-12-13）：
+
+- 补丁栈 0001–0053 在干净 `v1.20.4` 树上 `git am --3way` 通过。
+- `go test -run TestDirectTraffic -count=1 .` 通过（5 个分项用例：
+  纯代理、纯直连、混合、代理超总量截断、零值）。
+- `flutter analyze` 无问题。
+- 新增 `scripts/test-notification.sh`：在 APK 上校验 receiver 声明且
+  `exported=false`、三个动作字符串、通知 helper 保留，以及
+  `libmeta.so`/`libcore.so` 中的分项与重置符号；10 项全部通过。
+- 十三个主机回归全部通过：`test-root-access`、`test-root-dns6`、
+  `test-root-capture-policy`（54 项）、`test-rule-batching`、
+  `test-stale-listener`、`test-root-uid`、`test-tether-clients`、
+  `test-tun2socks-batch`、`test-tun2socks-dns`、`test-hev-tunnel`、
+  `test-hev-tproxy`、`test-hev-tproxy-shape`、`test-ndk-match`
+  （21 项，NDK 28.2.13676358）。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok，versionName
+  `1.20.4-root.49`，versionCode `2026120950`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign
+  `-P 16 4` 通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.49-arm64-v8a.apk`，50762270 字节，
+  sha256 `115ef85d37acdfb32294e6a1e835a85ac5f0e971257a5f574d6d0c220bb97d0f`。
+- slim（安装用）: `Bettbox-1.20.4-root.49-arm64-v8a-slim.apk`，50812673
+  字节，sha256
+  `3d5cf2577f40072838bcd56bdc4f05fdd8ce37edd9fcbbcc8f731138ff57edc6`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- 本环境没有 Android 真机/模拟器，通知的展示与三个动作只验证到
+  APK/manifest/dex/so 及主机测试层面，未做真机点按联调。
+- bot5 于 2026-12-13 21:49 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
+
 ## root.48 — TV 端出站模式可切换（2026-12-13）
 
 上游 issue #745：电视端一旦启用直连模式就切不回去。出站模式卡片的每个
