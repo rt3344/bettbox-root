@@ -2246,6 +2246,48 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.54 — 域名测试只重测失败节点（2026-12-13）
+
+域名测试一次跑全部节点，几十上百个节点里往往只有几个超时；想复测失败项
+只能整批重跑，浪费流量和时间。
+
+实现（`0058`）：
+
+- 结果页在有失败节点时显示重试按钮，只把不可达节点重新加入测试；已成功
+  节点的结果保留，不会被清空。
+- 流式进度改为按「已返回的不同节点数」计算，重测时从 0 开始且不会对同一
+  节点重复计数。
+- 新增纯函数 `domainTestFailedNames`；`mergeDomainTestDelays` 保留不在本次
+  目标集合里的旧结果，重测只覆盖本次节点；整批结束后仍按延迟排序。
+- 测试进行中隐藏重试按钮，避免重复提交。
+
+验证（2026-12-13）：
+
+- 补丁栈 0001–0058 在干净 `v1.20.4` 树上 `git am --3way` 通过。
+- `flutter analyze` 无问题。
+- `flutter test test/common/domain_test_test.dart
+  test/pages/batch_target_test.dart test/pages/toolbox_tv_test.dart`
+  共 15 项全部通过。
+- 十三个主机回归全部通过：`test-root-access`、`test-root-dns6`、
+  `test-root-capture-policy`（54 项）、`test-rule-batching`、
+  `test-stale-listener`、`test-root-uid`、`test-tether-clients`、
+  `test-tun2socks-batch`、`test-tun2socks-dns`、`test-hev-tunnel`、
+  `test-hev-tproxy`、`test-hev-tproxy-shape`、`test-ndk-match`
+  （21 项，NDK 28.2.13676358）。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok，versionName
+  `1.20.4-root.54`，versionCode `2026120955`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign
+  `-P 16 4` 通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.54-arm64-v8a.apk`，50773302 字节，
+  sha256 `eca89ee2f363278c569239da2d65cf1ae8b021a40e7a028429d90679d11a7820`。
+- slim（安装用）: `Bettbox-1.20.4-root.54-arm64-v8a-slim.apk`，50824961
+  字节，sha256 `18ef4b2909f3f90212283a80eb455dc621a6379c8ad3c97140ede11394c2ad19`；v2+v3 签名，`zipalign -c -P 16 4` 通过，
+  体积低于 50 MiB 上限。
+- 本环境没有 Android 真机/模拟器，失败重测只验证到 Dart 单测、analyze
+  与 APK 打包层面，未做真机点按联调。
+- bot5 于 2026-12-13 23:10 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
+
 ## root.53 — 域名测试记住最近目标（2026-12-13）
 
 域名测试上线后每次都要重新输入或粘贴目标地址；工具箱其他工具已经有统一的

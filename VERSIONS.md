@@ -74,6 +74,7 @@
 | 0055 | `0055-root-delay-cancel.patch` | root: cancel native batch delay tests |
 | 0056 | `0056-root-domain-live-cancel.patch` | root: stream domain test results and cancel only its batch |
 | 0057 | `0057-root-domain-history.patch` | root: remember recent domain test targets |
+| 0058 | `0058-root-domain-retry-failed.patch` | root: retry only failed domain test nodes |
 
 `vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
 由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，
@@ -157,6 +158,16 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.54（2026-12-13），tag `root.54`：
+
+- 新增 0058：域名测试只重测失败节点，成功结果保留，进度按去重完成数
+  计算，测试结束仍按延迟排序。
+- full `Bettbox-1.20.4-root.54-arm64-v8a.apk`，50773302 B，sha256
+  `eca89ee2f363278c569239da2d65cf1ae8b021a40e7a028429d90679d11a7820`
+- slim `Bettbox-1.20.4-root.54-arm64-v8a-slim.apk`，50824961 B，sha256
+  `18ef4b2909f3f90212283a80eb455dc621a6379c8ad3c97140ede11394c2ad19`
+- versionCode `2026120955`，cert SHA-256 `857b5056…1278b9`
 
 root.53（2026-12-13），tag `root.53`：
 
