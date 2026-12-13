@@ -76,6 +76,7 @@
 | 0057 | `0057-root-domain-history.patch` | root: remember recent domain test targets |
 | 0058 | `0058-root-domain-retry-failed.patch` | root: retry only failed domain test nodes |
 | 0059 | `0059-root-access-clear.patch` | root: add one-tap clear for per-app proxy selections |
+| 0060 | `0060-root-domain-failed-filter.patch` | root: filter domain test results to failures |
 
 `vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
 由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，
@@ -159,6 +160,16 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.56（2026-12-13），tag `root.56`：
+
+- 新增 0060：域名测试结果支持只看失败节点，失败计数 chip 一键筛选；
+  汇总与复制仍用完整结果。
+- full `Bettbox-1.20.4-root.56-arm64-v8a.apk`，50779138 B，sha256
+  `d936740e25373f119a8a511f155a097be20681b3d66e99c057ad4da62f5bcfa0`
+- slim `Bettbox-1.20.4-root.56-arm64-v8a-slim.apk`，50833153 B，sha256
+  `387604d2be272dbc9f0a142ab96bbfcdb110ef228be0e845530b64129e2fde71`
+- versionCode `2026120957`，cert SHA-256 `857b5056…1278b9`
 
 root.55（2026-12-13），tag `root.55`：
 
