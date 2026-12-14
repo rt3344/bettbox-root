@@ -2297,6 +2297,21 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   无冲突、无空提交。
 - `RootCapturePolicyTest` 61 项通过；`test-tether-clients` 通过；
   `test-ndk-match` 21 项通过。
+- 公开仓库 CI run `49249418676`（head `dc2cb58`）全绿：build 8m15s，
+  新增的 Tether client parser、NDK match guard 两步与原有主机回归、
+  Build、slim、发布全部成功。
+- 发布产物用 `scripts/verify-apk.sh` 与 `scripts/check-apk-align.sh` 复检：
+  versionName `1.20.4-root.60`，versionCode `2026120961`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign `-P 16 4`
+  通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.60-arm64-v8a.apk`，49073218 字节，
+  sha256 `01f88330bb2d94499f74795112d4109b0f4a21d7ef431e5ac02ad275907776cc`。
+- slim（安装用）: `Bettbox-1.20.4-root.60-arm64-v8a-slim.apk`，49125121
+  字节，sha256
+  `dce5824c59367cf206eaf18d1f763a76a327eba99979093a26d0048f7802a8cd`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- bot5 于 2026-12-14 09:07 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
 
 ## root.59 — 只保留 ROOT 捕获补丁（2026-12-14）
 

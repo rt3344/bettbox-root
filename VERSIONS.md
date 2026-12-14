@@ -177,6 +177,17 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.60（2026-12-14），tag `root.60`：
+
+- 新增 0063：热点/USB/蓝牙捕获 helper 退出时由 ROOT 看门狗单独重启，
+  不再让热点客户端静默黑洞；60 秒冷却，首次检查不受冷却影响。
+- CI 增加 `test-tether-clients` 与 `test-ndk-match` 两个主机回归。
+- full `Bettbox-1.20.4-root.60-arm64-v8a.apk`，49073218 B，sha256
+  `01f88330bb2d94499f74795112d4109b0f4a21d7ef431e5ac02ad275907776cc`
+- slim `Bettbox-1.20.4-root.60-arm64-v8a-slim.apk`，49125121 B，sha256
+  `dce5824c59367cf206eaf18d1f763a76a327eba99979093a26d0048f7802a8cd`
+- versionCode `2026120961`，cert SHA-256 `857b5056…1278b9`
+
 root.59（2026-12-14），tag `root.59`：
 
 - 补丁栈缩减到 45 个：删除 17 个通用功能与上游修复补丁（`0044`、
