@@ -2269,6 +2269,53 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.86 — 每个捕获区间的拒绝规则都要在内核里（2026-12-14）
+
+root.85 让 DNS DNAT 复核了每个捕获区间，但纯 REDIRECT 的 QUIC
+（UDP/443）拒绝链与 IPv6 守卫仍只用 `-C` 探测第一个区间。批量安装是
+事务性的，而 `iptables-restore` 不可用时的逐条回退会为每个区间单独调用
+iptables；后一个区间被以 0 接受却静默丢弃时，首个区间的探测仍然通过，
+该区间的 QUIC 或 IPv6 流量直接走物理网络离开设备。
+
+实现：
+
+- `helper/root-tun.c`：新增 `reject_ranges_present()`，用一次
+  `iptables -w 2 -t filter -S <chain>` 读取链，按 `--uid-owner` 与
+  `-p/-dport` 为每个区间累计 TCP / UDP443 / UDP53 / TCP53 位；
+  每个区间缺少任何所需位就点名区间与缺失掩码。
+- `install_redir_rules()` 的 QUIC 链改为要求每个区间都有 UDP/443
+  REJECT；DNS DNAT 不可用时还要求每个区间的 UDP/53 REJECT，
+  任一区间缺失仍拒绝启动。
+- `install_redir_ipv6_guard()` 改为要求每个区间都有通用 TCP、
+  UDP/443、UDP/53、TCP/53 REJECT；任一处缺失即清理整条链，
+  IPv6 存在时拒绝启动。
+- 测试：`test-root-access.sh` 新增 `redirquicrange` /
+  `redir6rejectrange`（只丢第二个区间的 REJECT），iptables /
+  iptables-restore stub 支持按表回放 `-S` 与按区间静默丢弃。
+
+验证（2026-12-14）：
+
+- 红测：root.85 helper（`07922d4`）上 `redirquicrange` 失败
+  （`install_redir_rules accepted a partially missing QUIC reject`），
+  `redir6rejectrange` 失败（`install_redir_rules accepted an incomplete
+  IPv6 guard while IPv6 is present`）。root.86 上两者通过，日志点名
+  `range=10103-10103` 与缺失掩码。
+- `test-root-dns6`、`test-root-ipv6-failclose`、`test-rule-batching`、
+  `test-root-capture-policy`、`test-root-uid`、`test-tether-clients`、
+  `test-stale-listener`、`test-tether-sysctl`、`test-tun2socks-dns`、
+  `test-tun2socks-batch`、`test-root-access` 全部通过；修改的测试脚本
+  shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过（sha256 `0ed4813dd9cf84320777b73f1fa0ac63514f57c7ab918912a57c163acc062949`）。
+- CI run `49401164918`（head `baf0323`）全绿：check job `21:48:08 → 21:48:14 UTC`；
+  build job `21:48:16 → 21:57:24（9m08s）`。
+- 产物复检：full `49082470` B，sha256 `736b3aad14c2dee2c490f9b90269f63b59941998cf09b3978850f674c245cad6`；
+  slim `49133313` B，sha256 `593fec09e7079b6f010aa9e780b0364ae07f2739aabe6a95d5f324f7656887d8`；versionName
+  `1.20.4-root.86`，versionCode `2026120987`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `e0662c6f92c7479475c63cc1f3238dbff4535a5e4b66d8e98671acf3029a32f1`。
+- bot5 于 `21:58:29 / 21:58:36 UTC` 分别发送 full 与 slim。
+
 ## root.85 — 每个捕获区间的 DNS DNAT 都要在内核里（2026-12-14）
 
 root.79/root.80 复核了 TUN2SOCKS 与 TUN/TPROXY/REDIRECT 的 DNS DNAT

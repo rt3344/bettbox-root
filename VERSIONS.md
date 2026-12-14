@@ -190,6 +190,26 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.86（2026-12-14），tag `root.86`：
+
+- 纯 REDIRECT 的 QUIC（UDP/443）拒绝链与 IPv6 守卫不再只探测第一个
+  捕获区间：批量安装是事务性的，而 `iptables-restore` 不可用时的逐条
+  回退会为每个区间单独调用 iptables；后一个区间被以 0 接受却静默丢弃
+  时，首个区间的探测仍然通过，该区间的 QUIC 或 IPv6 流量直接走物理
+  网络离开设备。现在用一次 `iptables -t filter -S <chain>` 读取链，
+  要求每个区间都有 UDP/443 REJECT（DNS DNAT 不可用时还有 UDP/53），
+  IPv6 守卫则要求通用 TCP、UDP/443、UDP/53、TCP/53 REJECT；缺失时
+  点名区间与掩码并拒绝启动。
+- 新增 `redirquicrange` / `redir6rejectrange` 场景主机回归；root.85
+  helper 在新断言上分别失败；iptables stub 支持 filter 表 `-S` 回放与
+  按区间静默丢弃。
+- full `Bettbox-1.20.4-root.86-arm64-v8a.apk`，49082470 B，sha256
+  `736b3aad14c2dee2c490f9b90269f63b59941998cf09b3978850f674c245cad6`
+- slim `Bettbox-1.20.4-root.86-arm64-v8a-slim.apk`，49133313 B，sha256
+  `593fec09e7079b6f010aa9e780b0364ae07f2739aabe6a95d5f324f7656887d8`
+- versionCode `2026120987`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 21:58:29 / 21:58:36 UTC 分别发送 full 与 slim。
+
 root.85（2026-12-14），tag `root.85`：
 
 - TUN (ROOT)、TPROXY/REDIRECT 与 TUN2SOCKS 安装 DNS DNAT 后不再只探测
