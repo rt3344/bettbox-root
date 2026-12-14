@@ -146,6 +146,18 @@ int main(int argc, char **argv) {
     if (strcmp(mode, "tproxydnsrange") == 0) {
         setenv("T2S_SILENT_DNS_MARK_RANGE", "10103-10103", 1);
     }
+    /*
+     * tproxyudprange/tproxyudp6range drop only the second captured range's
+     * general UDP MARK (no dport), for both families or IPv6 alone. The old
+     * probe only asked for the first IPv4 range, so both silently passed
+     * while that app's UDP left outside the transparent listener.
+     */
+    if (strcmp(mode, "tproxyudprange") == 0) {
+        setenv("T2S_SILENT_UDP_MARK_RANGE", "10103-10103", 1);
+    }
+    if (strcmp(mode, "tproxyudp6range") == 0) {
+        setenv("T2S_SILENT_UDP_MARK6_RANGE", "10103-10103", 1);
+    }
     if (strcmp(mode, "tethersilentdns") == 0 ||
         strcmp(mode, "tetherdns6silent") == 0) {
         setenv("T2S_SILENT_TETHER_DNS", "1", 1);
@@ -287,6 +299,15 @@ int main(int argc, char **argv) {
         if (rc) {
             fprintf(stderr, "install_tproxy_rules accepted a silently "
                     "missing DNS fallback MARK\n");
+            return 1;
+        }
+    } else if (strcmp(mode, "tproxyudprange") == 0 ||
+               strcmp(mode, "tproxyudp6range") == 0) {
+        /* General per-UID UDP MARK rules are silently dropped. */
+        bool rc = install_tproxy_rules("10123", "7895", dns, dns6, true);
+        if (rc) {
+            fprintf(stderr, "install_tproxy_rules accepted a silently "
+                    "missing UDP MARK\n");
             return 1;
         }
     } else if (strcmp(mode, "tproxy6nodns") == 0 ||

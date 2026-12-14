@@ -231,6 +231,28 @@ if [ -n "${T2S_SILENT_DNS_MARK_RANGE:-}" ]; then
     *" -A BETTBOX_TPROXY "*" --dport 53 "*" --uid-owner $T2S_SILENT_DNS_MARK_RANGE -j MARK "*) exit 0 ;;
   esac
 fi
+# Drop only one captured range's general UDP MARK (no dport): the first-range
+# probe still succeeds while that range's UDP leaves outside the listener.
+if [ -n "${T2S_SILENT_UDP_MARK_RANGE:-}" ]; then
+  case " $* " in
+    *" -A BETTBOX_TPROXY "*" --uid-owner $T2S_SILENT_UDP_MARK_RANGE -j MARK "*)
+      case " $* " in
+        *" --dport "*) ;;
+        *) exit 0 ;;
+      esac
+      ;;
+  esac
+fi
+if [ -n "${T2S_SILENT_UDP_MARK6_RANGE:-}" ] && [ "$name" = "ip6tables" ]; then
+  case " $* " in
+    *" -A BETTBOX_TPROXY "*" --uid-owner $T2S_SILENT_UDP_MARK6_RANGE -j MARK "*)
+      case " $* " in
+        *" --dport "*) ;;
+        *) exit 0 ;;
+      esac
+      ;;
+  esac
+fi
 if [ -n "$T2S_SILENT_TETHER_DNS" ]; then
   case " $* " in
     *" -A BETTBOX_TETHER "*" --dport 53 -j TPROXY "*) exit 0 ;;
@@ -361,6 +383,26 @@ while IFS= read -r line; do
           *" BETTBOX_TPROXY "*" --dport 53 "*" --uid-owner $T2S_SILENT_DNS_MARK_RANGE -j MARK "*) continue ;;
         esac
       fi
+      if [ -n "${T2S_SILENT_UDP_MARK_RANGE:-}" ]; then
+        case "$line" in
+          *" BETTBOX_TPROXY "*" --uid-owner $T2S_SILENT_UDP_MARK_RANGE -j MARK "*)
+            case "$line" in
+              *" --dport "*) ;;
+              *) continue ;;
+            esac
+            ;;
+        esac
+      fi
+      if [ -n "${T2S_SILENT_UDP_MARK6_RANGE:-}" ] && [ "$name" = "ip6tables" ]; then
+        case "$line" in
+          *" BETTBOX_TPROXY "*" --uid-owner $T2S_SILENT_UDP_MARK6_RANGE -j MARK "*)
+            case "$line" in
+              *" --dport "*) ;;
+              *) continue ;;
+            esac
+            ;;
+        esac
+      fi
       if [ -n "$T2S_SILENT_TETHER_DNS" ]; then
         case "$line" in
           *" BETTBOX_TETHER "*" --dport 53 -j TPROXY "*) continue ;;
@@ -418,6 +460,8 @@ has allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --ui
 has allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10103-10103 -j DNAT --to-destination 127.0.0.1:15353"
 has allow "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10103-10103 -j MARK --set-mark 0x4b42"
 has allow "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
+has allow "iptables -w 2 -t mangle -S BETTBOX_TPROXY"
+has allow "ip6tables -w 2 -t mangle -S BETTBOX_TPROXY"
 has allow "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN"
 has allow "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp --dport 53 -j RETURN"
 has allow "ip6tables -w 2 -t filter -N BETTBOX_TPROXY6"
@@ -595,6 +639,25 @@ err_has tproxydnsrange "fallback DNS MARK verification failed (family=4 chain=BE
 err_has tproxydnsrange "cannot mark IPv4 fallback DNS ahead of the LAN bypass"
 has tproxydnsrange "iptables -w 2 -t mangle -S BETTBOX_TPROXY"
 has_not_fragment tproxydnsrange "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -m owner --uid-owner 10103-10103 -j MARK --set-mark 0x4b42"
+
+# ------------------ one range's main UDP MARK silently dropped (TPROXY)
+# The old probe only asked for the first IPv4 range. A later range accepted
+# with exit 0 and silently dropped still passed, and that app's UDP left
+# outside the transparent listener while the backend started.
+run_mode tproxyudprange
+err_has tproxyudprange "UDP MARK verification failed (family=4 chain=BETTBOX_TPROXY range=10103-10103"
+err_has tproxyudprange "TPROXY rule verification failed"
+has tproxyudprange "iptables -w 2 -t mangle -S BETTBOX_TPROXY"
+has_not_fragment tproxyudprange "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10103-10103 -j MARK --set-mark 0x4b42"
+
+# ------------------ one range's IPv6 UDP MARK silently dropped (TPROXY)
+# The old check never looked at IPv6 at all. A missing IPv6 mark let that
+# range's IPv6 UDP bypass the tunnel while the backend still started.
+run_mode tproxyudp6range
+err_has tproxyudp6range "UDP MARK verification failed (family=6 chain=BETTBOX_TPROXY range=10103-10103"
+err_has tproxyudp6range "TPROXY rule verification failed"
+has tproxyudp6range "ip6tables -w 2 -t mangle -S BETTBOX_TPROXY"
+has_not_fragment tproxyudp6range "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10103-10103 -j MARK --set-mark 0x4b42"
 
 # ------------------------------- core DNS listener unavailable (TETHER)
 # Tether has no REDIRECT nat chain to fall back on. Without the DNS DNAT,

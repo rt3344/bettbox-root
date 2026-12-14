@@ -1936,20 +1936,20 @@ static bool reject_ranges_present(int family, const char *table,
 }
 
 /*
- * Verify every captured UID range's fallback DNS MARK with a single
- * `iptables -S` listing. The first-range -C probe had the same gap as the
- * DNS DNAT and reject probes: the per-rule fallback applies the marks one
- * at a time, so a later range accepted with exit 0 and silently dropped
- * still passed the probe and that app's :53 hit the LAN RETURN and left in
- * plaintext.
+ * Verify every captured UID range's MARK rule with a single `iptables -S`
+ * listing. The per-rule fallback applies rules one at a time, so a later
+ * range accepted with exit 0 and silently dropped must not pass a probe that
+ * only asked about the first range. dns_only selects the fallback :53 MARK
+ * installed ahead of the LAN RETURNs; the general per-UID UDP MARK must not
+ * accept a rule that carries any dport match.
  */
-static bool dns_mark_ranges_present(int family, const char *chain) {
+static bool mark_ranges_present(int family, const char *chain, bool dns_only) {
     char path[PATH_MAX];
-    snprintf(path, sizeof(path), "%s/dns-mark-rules.%d", g_work,
+    snprintf(path, sizeof(path), "%s/mark-rules.%d", g_work,
              (int) getpid());
     int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) {
-        log_msg("cannot create DNS mark probe file: %s", strerror(errno));
+        log_msg("cannot create MARK probe file: %s", strerror(errno));
         return false;
     }
     const char *argv[12];
@@ -1977,8 +1977,12 @@ static bool dns_mark_ranges_present(int family, const char *chain) {
             char line[1024];
             while (fgets(line, sizeof(line), file) != NULL) {
                 if (strstr(line, want) == NULL ||
-                    strstr(line, " -p udp ") == NULL ||
-                    strstr(line, " --dport 53 ") == NULL) {
+                    strstr(line, " -p udp ") == NULL) {
+                    continue;
+                }
+                bool has_dport = strstr(line, " --dport ") != NULL;
+                bool dns = strstr(line, " --dport 53 ") != NULL;
+                if (dns_only ? !dns : has_dport) {
                     continue;
                 }
                 const char *owner = strstr(line, "--uid-owner ");
@@ -2011,19 +2015,20 @@ static bool dns_mark_ranges_present(int family, const char *chain) {
     }
     unlink(path);
     if (code != 0) {
-        log_msg("cannot list DNS mark chain (family=%d chain=%s)", family,
-                chain);
+        log_msg("cannot list MARK chain (family=%d chain=%s)", family, chain);
         return false;
     }
     if (!listed) {
-        log_msg("cannot read DNS mark rule listing (family=%d chain=%s)",
-                family, chain);
+        log_msg("cannot read MARK rule listing (family=%d chain=%s)", family,
+                chain);
         return false;
     }
     for (size_t i = 0; i < g_access_range_count; i++) {
         if (!present[i]) {
-            log_msg("fallback DNS MARK verification failed "
-                    "(family=%d chain=%s range=%llu-%llu)",
+            log_msg(dns_only ? "fallback DNS MARK verification failed "
+                               "(family=%d chain=%s range=%llu-%llu)"
+                             : "UDP MARK verification failed "
+                               "(family=%d chain=%s range=%llu-%llu)",
                     family, chain, g_access_ranges[i].start,
                     g_access_ranges[i].end);
             return false;
@@ -3852,7 +3857,7 @@ static bool install_dns_fallback_marks(int family, const char *chain) {
      * accepted with exit 0 and silently dropped must not pass.
      */
     if (ok) {
-        ok = dns_mark_ranges_present(family, chain);
+        ok = mark_ranges_present(family, chain, true);
     }
     return ok;
 }
@@ -4100,13 +4105,17 @@ static bool install_tproxy_rules(const char *uid, const char *port,
                                     port, "--tproxy-mark", mark_check, NULL};
     verify_ok = verify_ok && run_iptables(4, check_pre_tcp4) == 0 &&
                 run_iptables(6, check_pre_udp6) == 0;
-    char first_range[64];
-    if (first_access_range(first_range, sizeof(first_range))) {
-        const char *check_udp[] = {"-t", "mangle", "-C", TPROXY_CHAIN, "-p",
-                                   "udp", "-m", "owner", "--uid-owner",
-                                   first_range, "-j", "MARK", "--set-mark",
-                                   TPROXY_MARK, NULL};
-        verify_ok = verify_ok && run_iptables(4, check_udp) == 0;
+    if (g_access_range_count > 0) {
+        /*
+         * Every captured range's general UDP MARK must be in the mangle
+         * chain, for IPv4 and IPv6. The old probe only asked for the first
+         * IPv4 range: a later range accepted with exit 0 and silently
+         * dropped, or any missing IPv6 mark, left that app's UDP outside the
+         * transparent listener.
+         */
+        verify_ok = verify_ok &&
+                    mark_ranges_present(4, TPROXY_CHAIN, false) &&
+                    mark_ranges_present(6, TPROXY_CHAIN, false);
     }
     if (!verify_ok) {
         log_msg("TPROXY rule verification failed");
