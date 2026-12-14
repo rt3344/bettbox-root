@@ -30,7 +30,9 @@ Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游
   迫使客户端回落 TCP。核心 DNS 监听不可用、`:53` DNAT 未能安装或安装后
   内核 `-C` 校验不到时，捕获应用的 UDP DNS 会被 REJECT，让解析器改用经
   REDIRECT 代理的 TCP DNS；该拒绝规则无法确认安装时 REDIRECT 启动失败
-  并回退 TUN2SOCKS，避免查询直连泄漏。不需要 TUN 设备或 fd 传递，兼容性
+  并回退 TUN2SOCKS，避免查询直连泄漏。UDP/443 的 QUIC 拒绝链无法建立或
+  内核校验不到时同样拒绝启动并回退 TUN2SOCKS，避免 QUIC 绕过隧道。
+  不需要 TUN 设备或 fd 传递，兼容性
   最好；但只能代理 TCP（DNS 除外），UDP 流量不走代理。当前网络只有 IPv6
   而没有 IPv4（例如没有 CLAT 的 IPv6-only Wi-Fi/蜂窝）时，启动、热切换
   或网络变化后会自动改用 TUN2SOCKS，避免 REDIRECT 把 IPv6 全部拒绝后
@@ -45,7 +47,8 @@ Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游
   nat DNAT 通过内核 `-C` 校验时才 `RETURN` 出捕获链；IPv4 的 REDIRECT/
   `BETTBOX_DNS` 链或 IPv6 链缺失、或命令返回成功但内核里没有规则时，
   查询留在 TPROXY 内由 hev 当普通 UDP 代理解析——fake-IP 不可用，但不会
-  直连泄漏；TCP :53 仍由 IPv6 TCP guard 拒绝并回落到 IPv4。
+  直连泄漏；TCP :53 仍由 IPv6 TCP guard 拒绝并回落到 IPv4。该 guard 无法
+  安装或校验不到时 TPROXY/hybrid 拒绝启动，避免 IPv6 TCP 绕过隧道。
 - **REDIRECT+TPROXY (ROOT)**（`rootModeType=hybrid`）：IPv4 TCP 继续走
   核心的 redir 监听以保留原始五元组和按应用归属，UDP（含 QUIC）与 IPv6
   走 TPROXY；IPv4 TCP 由核心直接归属，UDP/IPv6 由 hev 解析原 socket 的

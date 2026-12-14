@@ -97,18 +97,26 @@ if [ -n "$T2S_SILENT_DNAT" ]; then
     *" -A "*" -j DNAT "*) exit 0 ;;
   esac
 fi
+# Simulate a filter chain that cannot be created or hooked. The commands are
+# not recorded, so the builder's -C probes keep reporting the chain absent.
+if [ -n "$T2S_NO_QUIC" ]; then
+  case " $* " in
+    *" BETTBOX_QUIC "*) exit 1 ;;
+  esac
+fi
+if [ -n "$T2S_NO_V6_GUARD" ] && [ "$name" = "ip6tables" ]; then
+  case " $* " in
+    *" BETTBOX_TPROXY6 "*) exit 1 ;;
+  esac
+fi
 printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
-# Report ordinary -C probes as "not present" so the builder adds its rule.
-# DNS DNAT probes are answered from the -A lines that were actually accepted:
-# that is how a test distinguishes "rule added" from "exit 0 but dropped".
+# Answer every -C probe from the -A lines that were actually accepted: that is
+# how the tests distinguish "rule added" from "exit 0 but dropped/unavailable".
+# A missing rule still reports absent, so the builder adds its rule.
 case " $* " in
   *" -C "*)
-    case " $* " in
-      *" --dport 53 "*" -j DNAT "*)
-        probe=$(printf '%s' "$*" | sed 's/ -C / -A /')
-        if grep -Fqx -- "$name $probe" "$T2S_LOG"; then exit 0; fi
-        ;;
-    esac
+    probe=$(printf '%s' "$*" | sed 's/ -C / -A /')
+    if grep -Fqx -- "$name $probe" "$T2S_LOG"; then exit 0; fi
     exit 1
     ;;
 esac
@@ -144,6 +152,13 @@ while IFS= read -r line; do
       if [ -n "$T2S_SILENT_DNAT" ]; then
         case "$line" in
           *" -j DNAT "*) continue ;;
+        esac
+      fi
+      # Simulate a filter chain that cannot be created or hooked: the batch
+      # still exits 0 but none of its rules reach the kernel.
+      if [ -n "$T2S_NO_QUIC" ]; then
+        case "$line" in
+          *" BETTBOX_QUIC "*) continue ;;
         esac
       fi
       printf '%s -w 2 -t %s %s\n' "$name" "$table" "$line" >> "$T2S_LOG"
@@ -323,6 +338,15 @@ has redirsilentnat "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 443 -
 has redirsilentnat "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
 has_not_fragment redirsilentnat "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53"
 
+# ------------------------------- UDP/443 reject chain unavailable (REDIRECT)
+# Pure REDIRECT has no UDP proxy. Without the QUIC reject, browsers send QUIC
+# directly outside the tunnel: the page loads but never reaches the core.
+# The backend must refuse to start instead of leaking UDP/443.
+run_mode redirquicfail
+err_has redirquicfail "UDP reject guard incomplete; refusing to start REDIRECT"
+has redirquicfail "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 127.0.0.1:15353"
+has_not_fragment redirquicfail "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 443"
+
 # ------------------------------------ DNAT accepted but not installed (TPROXY)
 # Hybrid's REDIRECT-chain DNAT and the IPv6 relay chain are silently absent.
 # Neither family may return :53 to the physical network: UDP/53 must stay
@@ -334,6 +358,15 @@ has_not_fragment tproxysilentnat "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p u
 has_not_fragment tproxysilentnat "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp --dport 53 -j RETURN"
 has_not_fragment tproxysilentnat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN"
 has_not_fragment tproxysilentnat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp --dport 53 -j RETURN"
+
+# ----------------------------- IPv6 TCP guard unavailable (TPROXY/hybrid)
+# TPROXY captures IPv6 UDP but cannot hand IPv6 TCP to the local transparent
+# listener. Without the reject guard, dual-stack apps connect over IPv6
+# directly; the backend must refuse to start.
+run_mode tproxy6guardfail
+err_has tproxy6guardfail "IPv6 TCP guard incomplete; refusing to let IPv6 TCP bypass the tunnel"
+has tproxy6guardfail "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
+has_not_fragment tproxy6guardfail "ip6tables -w 2 -t filter -A OUTPUT -j BETTBOX_TPROXY6"
 
 # ---------------------------------- DNAT accepted but not installed (TETHER)
 # The tether mangle chain returns :53 before TPROXY because the nat DNAT is

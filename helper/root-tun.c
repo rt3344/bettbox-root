@@ -2578,6 +2578,17 @@ static bool install_redir_rules(const char *port, const char *uid,
                 ok = false;
             }
         }
+        /*
+         * Pure REDIRECT has no UDP proxy. A missing or unverifiable UDP/443
+         * reject means browser QUIC leaves the device directly: the page
+         * loads outside the tunnel and never appears in the connections
+         * page. Refuse to start instead; the supervisor then falls back to
+         * TUN2SOCKS, which proxies UDP.
+         */
+        if (!quic_ok && g_access_range_count > 0) {
+            log_msg("UDP reject guard incomplete; refusing to start REDIRECT");
+            ok = false;
+        }
 
         /* IPv4-only rules leave IPv6 untouched; browsers then bypass the proxy
          * and their pages never appear in the connections page. This guard is
@@ -3216,9 +3227,17 @@ static bool install_tproxy_rules(const char *uid, const char *port,
      * that depend on its result. */
 
     /* IPv6 TCP cannot use a transparent listener from a local socket; reset
-     * it so dual-stack clients retry over IPv4. */
+     * it so dual-stack clients retry over IPv4. Without this guard, IPv6 TCP
+     * is not marked and connects directly: the app still works, but outside
+     * the proxy and without appearing in the connections page. */
     if (!install_tproxy6_tcp_guard(uid)) {
-        log_msg("IPv6 TCP guard unavailable; v6-only TCP may time out");
+        if (g_access_range_count > 0) {
+            log_msg("IPv6 TCP guard incomplete; refusing to let IPv6 TCP "
+                    "bypass the tunnel");
+            ok = false;
+        } else {
+            log_msg("IPv6 TCP guard unavailable (no captured UIDs)");
+        }
     }
 
     /* Trust the kernel, not the command exit codes. */

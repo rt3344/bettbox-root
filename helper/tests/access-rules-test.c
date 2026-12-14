@@ -87,22 +87,35 @@ int main(int argc, char **argv) {
     if (silent_dnat) {
         setenv("T2S_SILENT_DNAT", "1", 1);
     }
+    /*
+     * redirquicfail: the filter chain that rejects UDP/443 cannot be created.
+     * tproxy6guardfail: the IPv6 TCP reject chain cannot be created. Both
+     * would otherwise let traffic leave the device outside the proxy.
+     */
+    if (strcmp(mode, "redirquicfail") == 0) {
+        setenv("T2S_NO_QUIC", "1", 1);
+    }
+    if (strcmp(mode, "tproxy6guardfail") == 0) {
+        setenv("T2S_NO_V6_GUARD", "1", 1);
+    }
 
     if (strcmp(mode, "redirnodns") == 0 ||
-        strcmp(mode, "redirsilentnat") == 0) {
+        strcmp(mode, "redirsilentnat") == 0 ||
+        strcmp(mode, "redirquicfail") == 0) {
         /*
          * cmd_redir() calls install_redir_rules() with quic_guard=true and
          * has no TUN/TPROXY fallback. With the core DNS listener
-         * unavailable (redirnodns) or the nat DNAT silently dropped
-         * (redirsilentnat), captured apps' UDP/53 must be rejected in the
-         * filter chain instead of leaving the device in plaintext.
+         * unavailable (redirnodns), the nat DNAT silently dropped
+         * (redirsilentnat) or the UDP/443 reject chain unavailable
+         * (redirquicfail), install_redir_rules() must refuse to start.
          */
         install_redir_rules("7892", "10123", dns, true);
-    } else if (strcmp(mode, "tproxysilentnat") == 0) {
+    } else if (strcmp(mode, "tproxysilentnat") == 0 ||
+               strcmp(mode, "tproxy6guardfail") == 0) {
         /*
-         * Hybrid: the REDIRECT-chain DNAT is silently missing, so TPROXY
-         * must keep IPv4 UDP/53 marked. The IPv6 relay chain is silently
-         * missing too, so IPv6 UDP/53 must stay marked as well.
+         * Hybrid: the REDIRECT-chain DNAT is silently missing, or the IPv6
+         * TCP guard cannot be created. TPROXY must keep :53 marked / refuse
+         * to start rather than let traffic bypass the proxy.
          */
         install_redir_rules("7892", "10123", dns, false);
         install_tproxy_rules("10123", "7895", dns, dns6, false);
