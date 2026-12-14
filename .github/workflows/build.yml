@@ -11,9 +11,8 @@ on:
         required: false
         type: string
       root_rev:
-        description: 'Root revision for this tag (default 1; bump to rebuild the same tag)'
+        description: 'Root revision (empty = next root.N; set it to rebuild a specific revision)'
         required: false
-        default: '1'
         type: string
 
 permissions:
@@ -45,7 +44,16 @@ jobs:
             tag=$(gh api repos/appshubcc/Bettbox/releases/latest --jq .tag_name)
           fi
           [ -n "$tag" ] || { echo "cannot resolve upstream tag" >&2; exit 1; }
-          root_rev="${INPUT_ROOT_REV:-1}"
+          root_rev="${INPUT_ROOT_REV:-}"
+          if [ -z "$root_rev" ]; then
+            # Scheduled runs continue the global root.N line. Manual runs pass
+            # the revision explicitly so they can rebuild an existing tag.
+            root_rev=$(gh release list --limit 100 --json tagName \
+              --jq '.[].tagName' \
+              | sed -n 's/^root-.*-r\([0-9][0-9]*\)$/\1/p' \
+              | sort -n | tail -1)
+            root_rev=$(( ${root_rev:-0} + 1 ))
+          fi
           case "$root_rev" in
             ''|*[!0-9]*|0) echo "invalid root_rev: $root_rev" >&2; exit 1 ;;
           esac
@@ -63,13 +71,23 @@ jobs:
         id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_ROOT_REV: ${{ inputs.root_rev }}
+          TAG: ${{ steps.upstream.outputs.tag }}
+          RELEASE_TAG: ${{ steps.upstream.outputs.release_tag }}
         run: |
-          if gh release view "${{ steps.upstream.outputs.release_tag }}" >/dev/null 2>&1; then
-            echo "${{ steps.upstream.outputs.release_tag }} already exists; skipping"
+          if [ -n "$INPUT_ROOT_REV" ]; then
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              echo "$RELEASE_TAG already exists; skipping"
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          elif gh release list --limit 100 --json tagName \
+              --jq '.[].tagName' | grep -qxE "root-${TAG}(-r[0-9]+)?"; then
+            echo "$TAG was already built; skipping"
             echo "build=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
 
   build:
     needs: check
