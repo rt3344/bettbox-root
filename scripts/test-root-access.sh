@@ -323,6 +323,19 @@ if [ "$name" = "ip6tables" ] && [ -n "${T2S_SILENT_TPROXY6_DNS_RANGE:-}" ]; then
     *" -A BETTBOX_TPROXY6 "*" --dport 53 "*" --uid-owner $T2S_SILENT_TPROXY6_DNS_RANGE -j REJECT "*) exit 0 ;;
   esac
 fi
+# Drop one protocol's PREROUTING TPROXY target silently. The old probes
+# checked only IPv4 TCP and IPv6 UDP, so these two rules were never verified.
+# Format: name:proto
+if [ -n "${T2S_SILENT_TPROXY_PRE:-}" ]; then
+  pvar=$T2S_SILENT_TPROXY_PRE
+  pname=${pvar%%:*}
+  pproto=${pvar#*:}
+  if [ "$name" = "$pname" ]; then
+    case " $* " in
+      *" -A BETTBOX_TPROXY_PRE -p $pproto "*) exit 0 ;;
+    esac
+  fi
+fi
 printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
 # Replay the chain's accepted rules for -S so the all-ranges DNS verification
 # sees exactly what reached this fake kernel.
@@ -747,6 +760,21 @@ err_has tproxyudp6range "UDP MARK verification failed (family=6 chain=BETTBOX_TP
 err_has tproxyudp6range "TPROXY rule verification failed"
 has tproxyudp6range "ip6tables -w 2 -t mangle -S BETTBOX_TPROXY"
 has_not_fragment tproxyudp6range "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10103-10103 -j MARK --set-mark 0x4b42"
+
+# ---------------------- one protocol's PREROUTING TPROXY target dropped
+# The pre chain carries every marked UDP flow, but the old probes asked only
+# about IPv4 TCP and IPv6 UDP. A silently dropped IPv4 UDP rule black-holed
+# all proxied UDP (including the fallback DNS MARK path) while the backend
+# still started; the IPv6 TCP rule was never verified either.
+run_mode tproxypre4udp
+err_has tproxypre4udp "TPROXY target verification failed (family=4 missing=0x2"
+has tproxypre4udp "iptables -w 2 -t mangle -S BETTBOX_TPROXY_PRE"
+has_not_fragment tproxypre4udp "iptables -w 2 -t mangle -A BETTBOX_TPROXY_PRE -p udp -m mark --mark 0x4b42/0xffff -j TPROXY --on-port 7895 --tproxy-mark 0x4b42/0xffff"
+
+run_mode tproxypre6tcp
+err_has tproxypre6tcp "TPROXY target verification failed (family=6 missing=0x1"
+has tproxypre6tcp "ip6tables -w 2 -t mangle -S BETTBOX_TPROXY_PRE"
+has_not_fragment tproxypre6tcp "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY_PRE -p tcp -m mark --mark 0x4b42/0xffff -j TPROXY --on-port 7895 --tproxy-mark 0x4b42/0xffff"
 
 # ------------------------------- core DNS listener unavailable (TETHER)
 # Tether has no REDIRECT nat chain to fall back on. Without the DNS DNAT,

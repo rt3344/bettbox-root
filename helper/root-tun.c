@@ -3774,6 +3774,77 @@ static bool install_backend_dns(const char *uid, const char *dns_listen,
  * no socket owns the foreign destination, so every proxied connection is
  * black-holed (root.40 on-device report: "tproxy 完全没有网").
  */
+/*
+ * Verify the PREROUTING TPROXY target for both protocols from one chain
+ * listing. The old probes checked only IPv4 TCP and IPv6 UDP: a silently
+ * dropped IPv4 UDP rule black-holed every proxied UDP flow (including the
+ * fallback DNS MARK path) while the backend still reported ready, and the
+ * missing IPv6 TCP rule was invisible too.
+ */
+static bool tproxy_pre_rules_present(int family, const char *port,
+                                     const char *mark) {
+    enum {
+        PRE_TCP = 1u << 0,
+        PRE_UDP = 1u << 1,
+        PRE_ALL = PRE_TCP | PRE_UDP,
+    };
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/tproxy-pre.%d", g_work, (int) getpid());
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        log_msg("cannot create TPROXY target probe file: %s",
+                strerror(errno));
+        return false;
+    }
+    const char *argv[10];
+    int n = 0;
+    argv[n++] = iptables_path(family);
+    argv[n++] = "-w";
+    argv[n++] = "2";
+    argv[n++] = "-t";
+    argv[n++] = "mangle";
+    argv[n++] = "-S";
+    argv[n++] = TPROXY_PRE_CHAIN;
+    argv[n] = NULL;
+    int code = runv_to(fd, argv[0], argv);
+    close(fd);
+    if (code != 0) {
+        log_msg("cannot list TPROXY target chain (family=%d)", family);
+        unlink(path);
+        return false;
+    }
+    char want[192];
+    snprintf(want, sizeof(want),
+             " -m mark --mark %s -j TPROXY --on-port %s --tproxy-mark %s",
+             mark, port, mark);
+    unsigned seen = 0;
+    FILE *file = fopen(path, "r");
+    if (file == NULL) {
+        log_msg("cannot read TPROXY target listing (family=%d)", family);
+        unlink(path);
+        return false;
+    }
+    char line[1024];
+    while (fgets(line, sizeof(line), file) != NULL) {
+        if (strstr(line, want) == NULL) {
+            continue;
+        }
+        if (strstr(line, " -p tcp ") != NULL) {
+            seen |= PRE_TCP;
+        } else if (strstr(line, " -p udp ") != NULL) {
+            seen |= PRE_UDP;
+        }
+    }
+    fclose(file);
+    unlink(path);
+    if ((PRE_ALL & ~seen) != 0) {
+        log_msg("TPROXY target verification failed "
+                "(family=%d missing=0x%x)", family, PRE_ALL & ~seen);
+        return false;
+    }
+    return true;
+}
+
 static bool install_tproxy_pre_rules(int family, const char *port) {
     const char *create[] = {"-t", "mangle", "-N", TPROXY_PRE_CHAIN, NULL};
     run_iptables(family, create);
@@ -3794,6 +3865,9 @@ static bool install_tproxy_pre_rules(int family, const char *port) {
     if (run_iptables(family, tcp) != 0 ||
         run_iptables(family, udp) != 0) {
         log_msg("cannot install the TPROXY target for family %d", family);
+        return false;
+    }
+    if (!tproxy_pre_rules_present(family, port, mark)) {
         return false;
     }
     return true;
@@ -4078,19 +4152,6 @@ static bool install_tproxy_rules(const char *uid, const char *port,
                      run_iptables(6, check_hook6) == 0 &&
                      run_iptables(4, check_pre) == 0 &&
                      run_iptables(6, check_pre) == 0;
-    char mark_check[64];
-    snprintf(mark_check, sizeof(mark_check), "%s/%s", TPROXY_MARK,
-             TPROXY_MARK_MASK);
-    const char *check_pre_tcp4[] = {"-t", "mangle", "-C", TPROXY_PRE_CHAIN,
-                                    "-p", "tcp", "-m", "mark", "--mark",
-                                    mark_check, "-j", "TPROXY", "--on-port",
-                                    port, "--tproxy-mark", mark_check, NULL};
-    const char *check_pre_udp6[] = {"-t", "mangle", "-C", TPROXY_PRE_CHAIN,
-                                    "-p", "udp", "-m", "mark", "--mark",
-                                    mark_check, "-j", "TPROXY", "--on-port",
-                                    port, "--tproxy-mark", mark_check, NULL};
-    verify_ok = verify_ok && run_iptables(4, check_pre_tcp4) == 0 &&
-                run_iptables(6, check_pre_udp6) == 0;
     if (g_access_range_count > 0) {
         /*
          * Every captured range's general UDP MARK must be in the mangle

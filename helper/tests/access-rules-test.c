@@ -160,6 +160,18 @@ int main(int argc, char **argv) {
     if (strcmp(mode, "tproxyudp6range") == 0) {
         setenv("T2S_SILENT_UDP_MARK6_RANGE", "10103-10103", 1);
     }
+    /*
+     * One protocol's PREROUTING TPROXY target is silently dropped. The old
+     * probes checked IPv4 TCP and IPv6 UDP only, so the IPv4 UDP rule (the
+     * one that carries every marked UDP flow) and the IPv6 TCP rule were
+     * never verified.
+     */
+    if (strcmp(mode, "tproxypre4udp") == 0) {
+        setenv("T2S_SILENT_TPROXY_PRE", "iptables:udp", 1);
+    }
+    if (strcmp(mode, "tproxypre6tcp") == 0) {
+        setenv("T2S_SILENT_TPROXY_PRE", "ip6tables:tcp", 1);
+    }
     if (strcmp(mode, "tethersilentdns") == 0 ||
         strcmp(mode, "tetherdns6silent") == 0) {
         setenv("T2S_SILENT_TETHER_DNS", "1", 1);
@@ -355,6 +367,15 @@ int main(int argc, char **argv) {
         if (rc) {
             fprintf(stderr, "install_tproxy_rules accepted a silently "
                     "missing UDP MARK\n");
+            return 1;
+        }
+    } else if (strcmp(mode, "tproxypre4udp") == 0 ||
+               strcmp(mode, "tproxypre6tcp") == 0) {
+        /* One protocol's PREROUTING TPROXY target is silently dropped. */
+        bool rc = install_tproxy_rules("10123", "7895", dns, dns6, true);
+        if (rc) {
+            fprintf(stderr, "install_tproxy_rules accepted a partially "
+                    "missing TPROXY target\n");
             return 1;
         }
     } else if (strcmp(mode, "tproxy6nodns") == 0 ||
