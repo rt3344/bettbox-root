@@ -1,0 +1,37 @@
+From 291cced881cb436b8295376b1f64c1d99721ca2d Mon Sep 17 00:00:00 2001
+From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 20:11:20 +0000
+Subject: [PATCH] root: fail TUN2SOCKS when IPv6 policy rules cannot be
+ installed
+
+do_up installed the IPv6 capture route (or the unreachable black-hole) and then only logged when the per-UID policy rules failed, so captured UIDs fell through to netd's physical IPv6 default with no tunnel in between. Refuse to start instead; do_down removes the partial rules and the app can fall back to another backend.
+---
+ android/app/src/main/assets/root/tun2socks.sh | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
+index 793057d..69505b0 100644
+--- a/android/app/src/main/assets/root/tun2socks.sh
++++ b/android/app/src/main/assets/root/tun2socks.sh
+@@ -628,11 +628,16 @@ do_up() {
+     v6_routed=1
+   fi
+   if [ "$v6_routed" = 1 ]; then
+-    install_access_rules 6 || log "IPv6 access rules not installed"
++    install_access_rules 6 ||
++      fail "cannot install IPv6 policy rules (uidrange)"
+     log "IPv6 routing installed"
+   else
+     ip -6 route replace unreachable default table "$TABLE" 2>/dev/null
+-    install_access_rules 6 || log "IPv6 access rules not installed"
++    # The unreachable default only drops captured UIDs if the policy rules
++    # actually select table TABLE. Without them, netd's physical IPv6 default
++    # still wins and captured traffic leaks around the tunnel.
++    install_access_rules 6 ||
++      fail "cannot install IPv6 policy rules (uidrange)"
+     log "IPv6 black-holed"
+   fi
+ 
+-- 
+2.56.1
+

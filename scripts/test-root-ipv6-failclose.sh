@@ -30,6 +30,7 @@ fi
   "$REPO_DIR/helper/tests/ipv6-failclose-test.c"
 "$TMP/ipv6-failclose-test" fail
 "$TMP/ipv6-failclose-test" route
+"$TMP/ipv6-failclose-test" rules
 
 SCRIPT=${TUN2SOCKS_SH:-}
 if [ -z "$SCRIPT" ]; then
@@ -59,6 +60,12 @@ esac
 if [ "${T2S_FAIL_V6:-0}" = 1 ]; then
   case " $* " in
     *" -6 route replace default dev bbtun0 table 100 "*) exit 1 ;;
+  esac
+fi
+if [ "${T2S_FAIL_V6_RULES:-0}" = 1 ]; then
+  case " $* " in
+    *" -6 -batch "*) exit 1 ;;
+    *" -6 rule add "*) exit 1 ;;
   esac
 fi
 case " $* " in
@@ -145,5 +152,43 @@ has route '^IP -6 route replace default dev bbtun0 table 100$'
 has route '^BATCH6 rule add pref 8900 iif lo uidrange 10101-10101'
 has route 'IPv6 routing installed' "$TMP/work/root.log"
 has_not route '^IP -6 route replace unreachable default table 100$'
+
+# IPv6 policy rules rejected by both the batch and the per-line fallback:
+# the capture table is never selected, so captured UIDs would use netd's
+# physical IPv6 path. do_up must fail, leave no ready file, and record the
+# error instead of starting with unprotected IPv6.
+run_up_rules_fail() {
+  : > "$TMP/log"
+  : > "$TMP/work/root.log"
+  rm -f "$TMP/work/root-t2s.ready" "$TMP/work/root.status"
+  {
+    echo ". '$TMP/functions.sh'"
+    echo "BB_WORK='$TMP/work'"
+    echo "BB_UID=10403"
+    echo "BB_V6='fdfe:dcba:9876::1/126'"
+    echo "BB_DNS=''"
+    echo "BB_DNS6=''"
+    echo "do_up bbtun0"
+  } > "$TMP/case.sh"
+  T2S_LOG="$TMP/log" T2S_FAIL_V6_RULES=1 PATH="$TMP/bin:$PATH" \
+    sh "$TMP/case.sh"
+}
+
+if run_up_rules_fail; then
+  echo "FAIL [rules]: do_up accepted missing IPv6 policy rules" >&2
+  cat "$TMP/log" >&2
+  cat "$TMP/work/root.log" >&2
+  exit 1
+fi
+[ ! -e "$TMP/work/root-t2s.ready" ] || {
+  echo "FAIL [rules]: ready file written after IPv6 rule failure" >&2
+  exit 1
+}
+has rules '^IP -6 rule add pref 8900 iif lo uidrange 10101-10101' "$TMP/log"
+grep -q 'cannot install IPv6 policy rules (uidrange)' "$TMP/work/root.status" || {
+  echo "FAIL [rules]: missing root.status error" >&2
+  cat "$TMP/work/root.status" 2>/dev/null >&2
+  exit 1
+}
 
 echo "test-root-ipv6-failclose: all checks passed"

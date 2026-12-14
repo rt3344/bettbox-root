@@ -100,7 +100,8 @@ static void expect_log(const char *name, const char *needle) {
 
 int main(int argc, char **argv) {
     const bool fail6 = argc > 1 && strcmp(argv[1], "fail") == 0;
-    const char *name = fail6 ? "fail" : "route";
+    const bool fail_rules = argc > 1 && strcmp(argv[1], "rules") == 0;
+    const char *name = fail6 ? "fail" : fail_rules ? "rules" : "route";
 
     char root[] = "/tmp/bettbox-ipv6-failclose-XXXXXX";
     if (mkdtemp(root) == NULL) {
@@ -133,6 +134,12 @@ int main(int argc, char **argv) {
                  "    *\" -6 route replace default dev bbtun0 table 100 \"*) exit 1 ;;\n"
                  "  esac\n"
                  "fi\n"
+                 "if [ \"${TEST_FAIL6_RULES:-0}\" = 1 ]; then\n"
+                 "  case \" $* \" in\n"
+                 "    *\" -6 -batch \"*) exit 1 ;;\n"
+                 "    *\" -6 rule add \"*) exit 1 ;;\n"
+                 "  esac\n"
+                 "fi\n"
                  "case \" $* \" in\n"
                  "  *\" -batch \"*)\n"
                  "    family=4\n"
@@ -158,6 +165,7 @@ int main(int argc, char **argv) {
 
     setenv("TEST_LOG", g_calls, 1);
     setenv("TEST_FAIL6", fail6 ? "1" : "0", 1);
+    setenv("TEST_FAIL6_RULES", fail_rules ? "1" : "0", 1);
     char new_path[PATH_MAX * 2];
     snprintf(new_path, sizeof(new_path), "%s:%s", bin, getenv("PATH"));
     setenv("PATH", new_path, 1);
@@ -174,10 +182,33 @@ int main(int argc, char **argv) {
     }
     write_text(g_calls, "");
 
-    install_routes("bbtun0", "fdfe:dcba:9876::1/126", "10403",
-                   "198.51.100.2", "fdfe:dcba:9876::2");
+    bool routed = install_routes("bbtun0", "fdfe:dcba:9876::1/126", "10403",
+                                 "198.51.100.2", "fdfe:dcba:9876::2");
 
     expect_contains(name, "IP -6 route replace default dev bbtun0 table 100");
+    if (fail_rules) {
+        /*
+         * Both the batch and the per-line fallback reject IPv6 policy rules:
+         * the capture table would never be reached and captured UIDs would
+         * use netd's physical IPv6 default, so the helper must report failure
+         * instead of letting cmd_run() write its ready file.
+         */
+        expect_contains(name, "IP -6 rule add pref 8900 iif lo uidrange 10123-10123");
+        if (routed) {
+            fprintf(stderr, "FAIL [rules]: install_routes accepted missing "
+                            "IPv6 capture rules\n");
+            dump(g_calls);
+            return 1;
+        }
+        expect_log(name, "IPv6 capture rules not installed");
+        puts("ipv6-failclose-test: ok");
+        return 0;
+    }
+    if (!routed) {
+        fprintf(stderr, "FAIL [%s]: install_routes returned false\n", name);
+        dump(g_calls);
+        return 1;
+    }
     expect_contains(name, "BATCH6 rule add pref 8900 iif lo uidrange 10123-10123");
     if (fail6) {
         expect_contains(name,

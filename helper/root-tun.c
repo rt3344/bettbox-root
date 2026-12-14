@@ -1947,10 +1947,19 @@ static bool install_routes(const char *name, const char *ipv6,
                                 "table", TABLE, NULL};
         run_ip(6, block6);
     }
+    /*
+     * The capture table is useless without the per-range policy rules that
+     * select it. If `ip -6 rule add` is rejected (or both the batch and the
+     * per-line fallback fail), captured UIDs fall through to netd's physical
+     * IPv6 default and leak around the tunnel. Do not write ready in that
+     * state: the supervisor falls back to another backend instead.
+     */
+    bool capture_ok = true;
     if (install_capture_rules(6)) {
         log_msg(v6_routed ? "IPv6 routing installed" : "IPv6 black-holed");
     } else {
-        log_msg("IPv6 capture rules not installed");
+        log_msg("IPv6 capture rules not installed; refusing to start");
+        capture_ok = false;
     }
 
     /*
@@ -1976,7 +1985,7 @@ static bool install_routes(const char *name, const char *ipv6,
     }
 
     dump_routing_state(uid);
-    return dns_ok;
+    return capture_ok && dns_ok;
 }
 
 static void monitor_app(pid_t app_pid) {
@@ -4641,7 +4650,7 @@ static int cmd_run(int argc, char **argv) {
     }
 
     if (!install_routes(tun_name, ipv6, uid, dns, dns6)) {
-        fail("cannot verify TUN DNS hijack; refusing to start");
+        fail("cannot install or verify TUN capture rules; refusing to start");
     }
 
     char ready_path[PATH_MAX];
