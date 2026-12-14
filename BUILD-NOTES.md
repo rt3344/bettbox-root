@@ -2269,6 +2269,59 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.65 — 没有 ip6tables nat 时把 IPv6 DNS 留在 TPROXY 内（2026-12-14）
+
+`install_tproxy_rules()` 先在 v6 mangle 链里无条件追加
+`-p udp --dport 53 -j RETURN`（在按 UID 的 MARK 规则之前），随后才调用
+`install_backend_dns()` 安装 nat OUTPUT 的 :53 DNAT，并且只把返回值用于
+日志里的 `dns=on/off`。Android 内核经常没有 ip6tables nat 表（
+`RootCapturePolicy` 的注释也把它当作常见情况），此时 DNAT 链安装失败，
+但 mangle 链仍然把 DNS 放行回物理网络：选中的应用在 TPROXY/hybrid 下
+用 IPv6 直接解析，既没有 fake-IP，查询也完全绕过代理泄漏。TUN、
+TUN2SOCKS 与 BPF2SOCKS 的 DNS 仍进入各自的捕获路径，因此只有
+TPROXY/hybrid 受影响。
+
+实现：
+
+- `helper/root-tun.c`：新增 `install_dns6_chain()`，把 IPv6 中继地址的
+  选择、`dns_destination()` 归一化和“链是否真的装好”收在一起；安装失败
+  时 flush 整个 v6 nat 链，保证结果 all-or-nothing，不会出现部分区间走
+  中继、部分区间走 TPROXY。
+- `install_backend_dns()` 通过 `dns6_hijack` 出参报告 DNAT 是否生效；
+  `install_tproxy_rules()` 在构建 v6 mangle 链之前先装 nat 链，只有
+  `dns6_hijack` 为真时才追加 UDP/TCP :53 的 `RETURN`。否则 :53 保持
+  被 MARK，由 hev 当普通 UDP 流代理解析；IPv6 TCP guard 仍然拒绝
+  捕获 UID 的 TCP，因此 TCP :53 也不会直连。日志新增
+  `IPv6 DNS DNAT unavailable; UDP/53 stays in TPROXY`，规则日志的
+  `dns=` 在 hybrid 下变为 `redirect+v6tproxy`。
+- `helper/tests/access-rules-test.c` + `scripts/test-root-access.sh`：
+  新增 `nonat` 模式。stub `ip6tables` 对 `-t nat`（以及对应
+  `ip6tables-restore`）返回失败，断言 v6 mangle 链里没有 :53 的
+  `RETURN`、按 UID 的 MARK 仍然存在、v4 的 DNS `RETURN` 与 REDIRECT
+  链 DNAT 不受影响。旧 helper 对同一测试失败（回归证明）。
+- README 的 TPROXY/hybrid 段落补充该降级行为。
+
+验证（2026-12-14）：
+
+- `bash scripts/test-root-access.sh`、`bash scripts/test-root-dns6.sh`、
+  `bash scripts/test-root-ipv6-failclose.sh` 均通过；把 helper 临时换回
+  root.64 版本后 `test-root-access.sh` 的 `nonat` 断言失败。
+- CI run `49292002400`（head `deedb37`）全绿：build 用时 6m44s（13:00:35 → 13:07:19 UTC），
+  主机回归、Build、slim、TUN2SOCKS 回归与发布全部成功。
+- 发布产物用 `scripts/verify-apk.sh` 复检：versionName
+  `1.20.4-root.65`，versionCode `2026120966`，native-code 仅
+  `arm64-v8a`，v2 签名，zipalign `-P 16 4` 通过，14 个库满足
+  16 KB ELF 对齐；APK 内 `libbettbox-root-tunfd.so` 的 sha256 为
+  `a20058d4895b2bab271595542e63f1ed2d315f4c6daa3fb93709ed99233913f9`，与 root.64 的 `b2e6eeb6…3e46` 不同，确认打包的是
+  新 helper。
+- full: `Bettbox-1.20.4-root.65-arm64-v8a.apk`，49075174 字节，
+  sha256 `95148be1ba4dae57f25b33447c335bf2a5759458125f98c91a207a232f526612`。
+- slim（安装用）: `Bettbox-1.20.4-root.65-arm64-v8a-slim.apk`，
+  49129217 字节，sha256 `20dd6743046cb47f720da3780a6feae9751706adb88d4ec53d0d6b09d313dbe1`；v2+v3 签名，
+  `zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- bot5 于 2026-12-14 13:07 UTC 分别发送 full 与 slim（两个独立文件，不能合并
+  成相册）。
+
 ## root.64 — TUN 的 IPv6 捕获失败时改为黑洞（2026-12-14）
 
 `install_routes()`（TUN helper）和 `tun2socks.sh` 的 `do_up` 都把 IPv6

@@ -179,6 +179,22 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.65（2026-12-14），tag `root.65`：
+
+- TPROXY/hybrid 在缺少 ip6tables nat 表时不再把 IPv6 UDP :53 `RETURN`
+  出捕获链：先确认到核心 `[::1]` 中继的 DNAT 真的装好，失败则让 :53
+  保持 MARK、由 hev 当普通 UDP 代理，避免 DNS 查询直连泄漏；TCP :53
+  仍由 IPv6 TCP guard 拒绝。安装失败的 nat 链会被 flush，保证不会出现
+  部分区间走中继、部分区间走 TPROXY。
+- `test-root-access` 新增 `nonat` 场景（stub ip6tables 无 nat 表），断言
+  v6 DNS `RETURN` 消失、按 UID 的 MARK 仍在、v4 DNS 不受影响；旧 helper
+  对同一测试失败。
+- full `Bettbox-1.20.4-root.65-arm64-v8a.apk`，49075174 B，sha256
+  `95148be1ba4dae57f25b33447c335bf2a5759458125f98c91a207a232f526612`
+- slim `Bettbox-1.20.4-root.65-arm64-v8a-slim.apk`，49129217 B，sha256
+  `20dd6743046cb47f720da3780a6feae9751706adb88d4ec53d0d6b09d313dbe1`
+- versionCode `2026120966`，cert SHA-256 `857b5056…1278b9`
+
 root.64（2026-12-14），tag `root.64`：
 
 - TUN(ROOT)/TUN2SOCKS 的 IPv6 捕获改为 fail-closed：`ip -6 route replace
