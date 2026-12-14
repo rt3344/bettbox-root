@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# Host regression for the IPv6 fail-closed policy of both TUN backends.
+#
+# The TUN helper and tun2socks.sh used to chain
+#   route replace default && install capture rules
+# so a failed IPv6 default route skipped the capture rules entirely and left
+# IPv6 on netd's physical path. Both must instead always attempt the rules and
+# install an `unreachable default` into the capture table when the route is
+# unavailable.
+#
+# The helper half compiles the real root-tun.c against a stub `ip`; the script
+# half extracts the real tun2socks.sh functions and runs do_up with stubs.
+# Neither root nor a device is needed.
+set -euo pipefail
+
+REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+CC=${CC:-cc}
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+if ! command -v "$CC" >/dev/null 2>&1; then
+  echo "test-root-ipv6-failclose: $CC is required" >&2
+  exit 1
+fi
+
+"$CC" -O2 -Wall -Wextra -DIP_PATH='"ip"' \
+  -o "$TMP/ipv6-failclose-test" \
+  "$REPO_DIR/helper/tests/ipv6-failclose-test.c"
+"$TMP/ipv6-failclose-test" fail
+"$TMP/ipv6-failclose-test" route
+
+SCRIPT=${TUN2SOCKS_SH:-}
+if [ -z "$SCRIPT" ]; then
+  for candidate in \
+    "$REPO_DIR"/work/Bettbox-*/android/app/src/main/assets/root/tun2socks.sh \
+    "$REPO_DIR"/work/*/Bettbox-*/android/app/src/main/assets/root/tun2socks.sh; do
+    if [ -f "$candidate" ]; then
+      SCRIPT=$candidate
+      break
+    fi
+  done
+fi
+[ -n "$SCRIPT" ] && [ -f "$SCRIPT" ] || {
+  echo "cannot find tun2socks.sh; set TUN2SOCKS_SH or prepare a WORK tree" >&2
+  exit 1
+}
+
+mkdir -p "$TMP/bin" "$TMP/work"
+awk '/^case "\$\{1:-\}" in/{exit} {print}' "$SCRIPT" > "$TMP/functions.sh"
+
+cat > "$TMP/bin/ip" <<'EOF'
+#!/bin/sh
+printf 'IP %s\n' "$*" >> "$T2S_LOG"
+case " $* " in
+  *" link show "*) echo "2: bbtun0: <UP> mtu 9000"; exit 0 ;;
+esac
+if [ "${T2S_FAIL_V6:-0}" = 1 ]; then
+  case " $* " in
+    *" -6 route replace default dev bbtun0 table 100 "*) exit 1 ;;
+  esac
+fi
+case " $* " in
+  *" -batch "*)
+    family=4
+    case " $* " in *" -6 "*) family=6 ;; esac
+    for last; do :; done
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      printf 'BATCH%s %s\n' "$family" "$line" >> "$T2S_LOG"
+    done < "$last"
+    ;;
+esac
+exit 0
+EOF
+
+for cmd in iptables ip6tables; do
+  cat > "$TMP/bin/$cmd" <<'EOF'
+#!/bin/sh
+printf '%s %s\n' "$(basename "$0")" "$*" >> "$T2S_LOG"
+exit 0
+EOF
+done
+chmod +x "$TMP/bin/"*
+
+cat > "$TMP/work/access-ranges" <<'EOF'
+10101-10101
+10102-10102
+EOF
+
+run_up() {
+  local fail=$1
+  : > "$TMP/log"
+  : > "$TMP/work/root.log"
+  rm -f "$TMP/work/root-t2s.ready"
+  {
+    echo ". '$TMP/functions.sh'"
+    echo "BB_WORK='$TMP/work'"
+    echo "BB_UID=10403"
+    echo "BB_V6='fdfe:dcba:9876::1/126'"
+    echo "BB_DNS=''"
+    echo "BB_DNS6=''"
+    echo "do_up bbtun0"
+  } > "$TMP/case.sh"
+  T2S_LOG="$TMP/log" T2S_FAIL_V6="$fail" PATH="$TMP/bin:$PATH" \
+    sh "$TMP/case.sh"
+}
+
+has() {
+  local name=$1 pattern=$2 file=${3:-$TMP/log}
+  if ! grep -Eq -- "$pattern" "$file"; then
+    echo "FAIL [$name]: missing /$pattern/ in $file" >&2
+    cat "$TMP/log" >&2
+    [ -f "$TMP/work/root.log" ] && cat "$TMP/work/root.log" >&2
+    exit 1
+  fi
+}
+
+has_not() {
+  local name=$1 pattern=$2 file=${3:-$TMP/log}
+  if grep -Eq -- "$pattern" "$file"; then
+    echo "FAIL [$name]: unexpected /$pattern/ in $file" >&2
+    cat "$TMP/log" >&2
+    [ -f "$TMP/work/root.log" ] && cat "$TMP/work/root.log" >&2
+    exit 1
+  fi
+}
+
+# Route failure: capture rules must still be installed and the table must
+# black-hole the captured UIDs.
+run_up 1
+has fail '^IP -6 route replace default dev bbtun0 table 100$'
+has fail '^IP -6 route replace unreachable default table 100$'
+has fail '^BATCH6 rule add pref 8900 iif lo uidrange 10101-10101'
+has fail 'IPv6 black-holed' "$TMP/work/root.log"
+[ -f "$TMP/work/root-t2s.ready" ] || {
+  echo "FAIL [fail]: do_up did not complete" >&2
+  exit 1
+}
+
+# Route present: no unreachable fallback, rules still installed.
+run_up 0
+has route '^IP -6 route replace default dev bbtun0 table 100$'
+has route '^BATCH6 rule add pref 8900 iif lo uidrange 10101-10101'
+has route 'IPv6 routing installed' "$TMP/work/root.log"
+has_not route '^IP -6 route replace unreachable default table 100$'
+
+echo "test-root-ipv6-failclose: all checks passed"

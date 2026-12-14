@@ -1,0 +1,50 @@
+From 2fb6a017b50a5626880503d51e19511fcdf79241 Mon Sep 17 00:00:00 2001
+From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 11:53:32 +0000
+Subject: [PATCH] root: black-hole IPv6 in TUN2SOCKS when capture routing fails
+
+do_up chained 'route replace default && install_access_rules 6', so a
+failed IPv6 default route skipped the capture rules entirely and left
+IPv6 on netd's physical path. Attempt the rules in every case and point
+the capture table at an unreachable default when the route is missing.
+The TUN helper gets the same fail-closed behaviour in its own commit.
+---
+ android/app/src/main/assets/root/tun2socks.sh | 19 ++++++++++++++-----
+ 1 file changed, 14 insertions(+), 5 deletions(-)
+
+diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
+index 8b2db77..61fcd53 100644
+--- a/android/app/src/main/assets/root/tun2socks.sh
++++ b/android/app/src/main/assets/root/tun2socks.sh
+@@ -553,14 +553,23 @@ do_up() {
+   delete_access_rules
+   install_access_rules 4 ||
+     fail "cannot install IPv4 policy rules (uidrange)"
+-  if [ -n "$BB_V6" ]; then
+-    ip -6 route replace default dev "$BB_TUN" table "$TABLE" 2>/dev/null &&
+-      install_access_rules 6 ||
+-      log "IPv6 routing not installed"
++  # IPv6 must never leak around the tunnel. The old `route && rules` chain
++  # skipped the access rules entirely when the default route failed, so the
++  # captured UIDs fell through to netd's physical IPv6 default. Install the
++  # rules in every case; when the route is unavailable, black-hole the
++  # capture table so the traffic is dropped instead of escaping.
++  v6_routed=0
++  if [ -n "$BB_V6" ] &&
++    ip -6 route replace default dev "$BB_TUN" table "$TABLE" 2>/dev/null; then
++    v6_routed=1
++  fi
++  if [ "$v6_routed" = 1 ]; then
++    install_access_rules 6 || log "IPv6 access rules not installed"
++    log "IPv6 routing installed"
+   else
+-    # Never leak IPv6 around the tunnel when IPv6 is disabled for capture.
+     ip -6 route replace unreachable default table "$TABLE" 2>/dev/null
+     install_access_rules 6 || log "IPv6 access rules not installed"
++    log "IPv6 black-holed"
+   fi
+ 
+   install_dns_rules
+-- 
+2.56.1
+

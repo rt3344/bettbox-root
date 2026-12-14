@@ -64,10 +64,11 @@
 | 0047 | `0047-root-capture-watchdog.patch` | root: recover from a dead capture helper |
 | 0063 | `0063-root-tether-watchdog.patch` | root: restart a dead tether helper |
 | 0064 | `0064-root-tproxy-uid-resolver.patch` | root: keep TPROXY per-app attribution after a live rebuild |
+| 0065 | `0065-root-t2s-ipv6-failclose.patch` | root: black-hole IPv6 in TUN2SOCKS when capture routing fails |
 
 root.59 起补丁栈只保留 ROOT 捕获相关改动。0044、0046、0048–0062 已从
 补丁栈删除，编号保留不复用；被删内容见下表「已移除的通用补丁」。新补丁
-从 0063 起继续递增。
+从 0066 起继续递增。
 
 ## 已移除的通用补丁（root.59）
 

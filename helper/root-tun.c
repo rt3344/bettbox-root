@@ -1823,19 +1823,29 @@ static void install_routes(const char *name, const char *ipv6,
         fail("cannot install IPv4 capture rules (uidrange unsupported)");
     }
 
+    /*
+     * IPv6 must never leak around the tunnel. A transient failure to create
+     * the policy default route used to short-circuit the capture rules via
+     * `route && rules`, leaving IPv6 on netd's physical path with no
+     * black-hole at all. Attempt the rules in every case; when the route is
+     * unavailable point the capture table at an unreachable default so the
+     * UIDs that do get captured are dropped instead of escaping.
+     */
+    bool v6_routed = false;
     if (ipv6 != NULL && ipv6[0] != '\0') {
         const char *default6[] = {"route", "replace", "default", "dev", name,
                                   "table", TABLE, NULL};
-        if (run_ip(6, default6) == 0 && install_capture_rules(6)) {
-            log_msg("IPv6 routing installed");
-        } else {
-            log_msg("IPv6 routing not installed");
-        }
-    } else {
+        v6_routed = run_ip(6, default6) == 0;
+    }
+    if (!v6_routed) {
         const char *block6[] = {"route", "replace", "unreachable", "default",
                                 "table", TABLE, NULL};
         run_ip(6, block6);
-        install_capture_rules(6);
+    }
+    if (install_capture_rules(6)) {
+        log_msg(v6_routed ? "IPv6 routing installed" : "IPv6 black-holed");
+    } else {
+        log_msg("IPv6 capture rules not installed");
     }
 
     if (dns != NULL && dns[0] != '\0') {
