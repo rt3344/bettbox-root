@@ -258,6 +258,47 @@ if [ -n "$T2S_SILENT_TETHER_DNS" ]; then
     *" -A BETTBOX_TETHER "*" --dport 53 -j TPROXY "*) exit 0 ;;
   esac
 fi
+# Drop one tether interface pattern's general TPROXY rule or DNS rule for a
+# single family: the old first-pattern -C probe passed while that interface's
+# clients left unproxied. Format: family:iface:proto:gen|dns
+if [ -n "${T2S_SILENT_TETHER_RULE:-}" ]; then
+  tvar=$T2S_SILENT_TETHER_RULE
+  tfam=${tvar%%:*}; tvar=${tvar#*:}
+  tiface=${tvar%%:*}; tvar=${tvar#*:}
+  tproto=${tvar%%:*}; tkind=${tvar#*:}
+  if [ "$name" = "$tfam" ]; then
+    case " $* " in
+      *" -A BETTBOX_TETHER -i $tiface -p $tproto -j TPROXY "*)
+        [ "$tkind" = "gen" ] && exit 0 ;;
+      *" -A BETTBOX_TETHER -i $tiface -p $tproto --dport 53 -j RETURN "*)
+        [ "$tkind" = "dns" ] && exit 0 ;;
+      *" -A BETTBOX_TETHER -i $tiface -p $tproto --dport 53 -j TPROXY "*)
+        [ "$tkind" = "dns" ] && exit 0 ;;
+    esac
+  fi
+fi
+# Drop one tether interface pattern's DNS DNAT, INPUT ACCEPT or loopback
+# DROP rule silently. The old guard probed only g_tether_patterns[0]'s DNAT
+# and never looked at the INPUT rules at all. Format: iface:kind
+if [ -n "${T2S_SILENT_TETHER_GUARD:-}" ]; then
+  gvar=$T2S_SILENT_TETHER_GUARD
+  giface=${gvar%%:*}
+  gkind=${gvar#*:}
+  if [ "$name" = "iptables" ]; then
+    case " $* " in
+      *" -A BETTBOX_TETHER_DNS -i $giface -p udp --dport 53 -j DNAT "*)
+        [ "$gkind" = "dnat-udp" ] && exit 0 ;;
+      *" -A BETTBOX_TETHER_DNS -i $giface -p tcp --dport 53 -j DNAT "*)
+        [ "$gkind" = "dnat-tcp" ] && exit 0 ;;
+      *" -A BETTBOX_TETHER_IN -i $giface -d "*" -p udp --dport "*" -j ACCEPT "*)
+        [ "$gkind" = "accept-udp" ] && exit 0 ;;
+      *" -A BETTBOX_TETHER_IN -i $giface -d "*" -p tcp --dport "*" -j ACCEPT "*)
+        [ "$gkind" = "accept-tcp" ] && exit 0 ;;
+      *" -A BETTBOX_TETHER_IN -i $giface -d 127.0.0.0/8 -j DROP "*)
+        [ "$gkind" = "drop" ] && exit 0 ;;
+    esac
+  fi
+fi
 # Accept the IPv6-only DNS reject in the TPROXY TCP guard with exit 0 but do
 # not record it: the kernel -C probe must catch the silent drop.
 if [ -n "$T2S_SILENT_TPROXY6_DNS" ] && [ "$name" = "ip6tables" ]; then
@@ -424,6 +465,22 @@ while IFS= read -r line; do
         case "$line" in
           *" BETTBOX_TETHER "*" --dport 53 -j TPROXY "*) continue ;;
         esac
+      fi
+      if [ -n "${T2S_SILENT_TETHER_RULE:-}" ]; then
+        tvar=$T2S_SILENT_TETHER_RULE
+        tfam=${tvar%%:*}; tvar=${tvar#*:}
+        tiface=${tvar%%:*}; tvar=${tvar#*:}
+        tproto=${tvar%%:*}; tkind=${tvar#*:}
+        if [ "$name" = "$tfam" ]; then
+          case " $line " in
+            *" BETTBOX_TETHER -i $tiface -p $tproto -j TPROXY "*)
+              [ "$tkind" = "gen" ] && continue ;;
+            *" BETTBOX_TETHER -i $tiface -p $tproto --dport 53 -j RETURN "*)
+              [ "$tkind" = "dns" ] && continue ;;
+            *" BETTBOX_TETHER -i $tiface -p $tproto --dport 53 -j TPROXY "*)
+              [ "$tkind" = "dns" ] && continue ;;
+          esac
+        fi
       fi
       if [ -n "$T2S_SILENT_TPROXY6_DNS" ]; then
         case " $line " in
@@ -719,6 +776,58 @@ err_not_has tetherdns6silent "tether IPv4 DNS fallback verification failed"
 has tetherdns6silent "iptables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -p udp --dport 53 -j RETURN"
 has tetherdns6silent "ip6tables -w 2 -t mangle -C BETTBOX_TETHER -i ap+ -p udp --dport 53 -j TPROXY --on-port 7896 --tproxy-mark 0x5442/0xffff"
 
+# ---------------------- one tether interface pattern's rule silently dropped
+# The rules are installed for every interface pattern, but the old probe only
+# asked for g_tether_patterns[0]'s IPv4 TCP rule. A later interface whose
+# general TPROXY or DNS rule was accepted with exit 0 and silently dropped
+# still passed, and its clients left the device unproxied.
+run_mode tethertcp4range
+err_has tethertcp4range "tether mangle rule verification failed (family=4 iface=swlan+ missing=0x1"
+err_has tethertcp4range "tether rule verification failed"
+has tethertcp4range "iptables -w 2 -t mangle -S BETTBOX_TETHER"
+has_not_fragment tethertcp4range "iptables -w 2 -t mangle -A BETTBOX_TETHER -i swlan+ -p tcp -j TPROXY --on-port 7896 --tproxy-mark 0x5442/0xffff"
+
+run_mode tetherudp6range
+err_has tetherudp6range "tether mangle rule verification failed (family=6 iface=softap+ missing=0x2"
+err_has tetherudp6range "tether rule verification failed"
+has tetherudp6range "ip6tables -w 2 -t mangle -S BETTBOX_TETHER"
+has_not_fragment tetherudp6range "ip6tables -w 2 -t mangle -A BETTBOX_TETHER -i softap+ -p udp -j TPROXY --on-port 7896 --tproxy-mark 0x5442/0xffff"
+
+run_mode tetherdns4range
+err_has tetherdns4range "tether mangle rule verification failed (family=4 iface=rndis+ missing=0x4"
+err_has tetherdns4range "tether rule verification failed"
+has tetherdns4range "iptables -w 2 -t mangle -S BETTBOX_TETHER"
+has_not_fragment tetherdns4range "iptables -w 2 -t mangle -A BETTBOX_TETHER -i rndis+ -p tcp --dport 53 -j RETURN"
+
+run_mode tetherdns6range
+err_has tetherdns6range "tether mangle rule verification failed (family=6 iface=usb+ missing=0x8"
+err_has tetherdns6range "tether rule verification failed"
+has tetherdns6range "ip6tables -w 2 -t mangle -S BETTBOX_TETHER"
+has_not_fragment tetherdns6range "ip6tables -w 2 -t mangle -A BETTBOX_TETHER -i usb+ -p udp --dport 53 -j TPROXY --on-port 7896 --tproxy-mark 0x5442/0xffff"
+
+# ------------------- one tether interface pattern's DNS guard silently dropped
+# install_tether_dns_guard() installs DNAT and INPUT ACCEPT/DROP rules for
+# every pattern, but the old guard probed only g_tether_patterns[0]'s DNAT.
+# A later interface could lose its DNAT (plaintext DNS through the router) or
+# its INPUT guard (DNS never reaches the loopback listener) with exit 0.
+run_mode tetherdnatrange
+err_has tetherdnatrange "tether DNS DNAT verification failed (iface=swlan+ missing=0x1"
+err_has tetherdnatrange "tether DNS guard incomplete; refusing to bypass DNS"
+has tetherdnatrange "iptables -w 2 -t nat -S BETTBOX_TETHER_DNS"
+has_not_fragment tetherdnatrange "iptables -w 2 -t nat -A BETTBOX_TETHER_DNS -i swlan+ -p udp --dport 53 -j DNAT --to-destination 127.0.0.1:15353"
+
+run_mode tetherinputrange
+err_has tetherinputrange "tether DNS INPUT guard verification failed (iface=softap+ missing=0x1"
+err_has tetherinputrange "tether DNS guard incomplete; refusing to bypass DNS"
+has tetherinputrange "iptables -w 2 -t filter -S BETTBOX_TETHER_IN"
+has_not_fragment tetherinputrange "iptables -w 2 -t filter -A BETTBOX_TETHER_IN -i softap+ -d 127.0.0.1/32 -p udp --dport 15353 -j ACCEPT"
+
+run_mode tetherdroprange
+err_has tetherdroprange "tether DNS INPUT guard verification failed (iface=usb+ missing=0x4"
+err_has tetherdroprange "tether DNS guard incomplete; refusing to bypass DNS"
+has tetherdroprange "iptables -w 2 -t filter -S BETTBOX_TETHER_IN"
+has_not_fragment tetherdroprange "iptables -w 2 -t filter -A BETTBOX_TETHER_IN -i usb+ -d 127.0.0.0/8 -j DROP"
+
 # ------------------------------------- pure REDIRECT without a core DNS listener
 # cmd_redir() runs install_redir_rules(..., quic_guard=true) and has no UDP
 # proxy to fall back to. waitForDnsListen() timed out, so the nat :53 DNAT is
@@ -939,7 +1048,8 @@ has_not_fragment tproxy6dnsrange "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p
 # supposed to own it. If the DNAT is silently absent, the whole tether setup
 # must be refused: cmd_tether() then fails instead of serving plaintext DNS.
 run_mode tethersilentnat
-err_has tethersilentnat "tether DNS DNAT verification failed; refusing to bypass DNS"
+err_has tethersilentnat "tether DNS DNAT verification failed (iface=ap+ missing=0x3"
+err_has tethersilentnat "tether DNS guard incomplete; refusing to bypass DNS"
 has tethersilentnat "iptables -w 2 -t nat -I PREROUTING 1 -j BETTBOX_TETHER_DNS"
 
 # ---------------------------------- TUN(ROOT) DNS DNAT silently dropped

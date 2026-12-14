@@ -4273,6 +4273,196 @@ static bool install_tether_family(int family, const char *port,
 }
 
 /*
+ * Map an `iptables -S` line to an interface pattern index. Lines without
+ * `-i` (MAC filters, chain policy) do not belong to any pattern.
+ */
+static size_t tether_pattern_index(const char *line) {
+    const char *in = strstr(line, " -i ");
+    if (in == NULL) {
+        return (size_t) -1;
+    }
+    in += strlen(" -i ");
+    char value[64];
+    size_t len = 0;
+    while (in[len] != '\0' && in[len] != ' ' && in[len] != '\t' &&
+           in[len] != '\n' && len + 1 < sizeof(value)) {
+        value[len] = in[len];
+        len++;
+    }
+    value[len] = '\0';
+    size_t pattern_count =
+        sizeof(g_tether_patterns) / sizeof(g_tether_patterns[0]);
+    for (size_t i = 0; i < pattern_count; i++) {
+        if (strcmp(value, g_tether_patterns[i]) == 0) {
+            return i;
+        }
+    }
+    return (size_t) -1;
+}
+
+/*
+ * Dump one chain with a single `iptables -S` call. Rule builders install
+ * every pattern with the same sequence, so one listing is authoritative for
+ * all of them; probing each rule with -C would hide per-pattern silent drops
+ * and cost one kernel round trip per rule.
+ */
+static bool list_tether_chain(int family, const char *table,
+                              const char *chain, const char *tag, char *path,
+                              size_t path_size) {
+    snprintf(path, path_size, "%s/tether-%s-%d.%d", g_work, tag, family,
+             (int) getpid());
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        log_msg("cannot create tether rule probe file: %s", strerror(errno));
+        return false;
+    }
+    const char *argv[10];
+    int n = 0;
+    argv[n++] = iptables_path(family);
+    argv[n++] = "-w";
+    argv[n++] = "2";
+    argv[n++] = "-t";
+    argv[n++] = table;
+    argv[n++] = "-S";
+    argv[n++] = chain;
+    argv[n] = NULL;
+    int code = runv_to(fd, argv[0], argv);
+    close(fd);
+    if (code != 0) {
+        log_msg("cannot list tether chain (family=%d table=%s chain=%s)",
+                family, table, chain);
+        unlink(path);
+        return false;
+    }
+    return true;
+}
+
+/*
+ * Verify the tether DNS guard for every interface pattern with two chain
+ * listings. The old probe asked only about g_tether_patterns[0]'s DNAT: a
+ * later interface whose DNAT was accepted with exit 0 and silently dropped
+ * kept returning :53 to the network in plaintext, and the INPUT ACCEPT/DROP
+ * rules were never checked at all.
+ */
+static bool tether_dns_guard_rules_present(const char *dest,
+                                           const char *cidr,
+                                           const char *port) {
+    enum {
+        GUARD_DNAT_UDP = 1u << 0,
+        GUARD_DNAT_TCP = 1u << 1,
+        GUARD_DNAT_ALL = GUARD_DNAT_UDP | GUARD_DNAT_TCP,
+    };
+    enum {
+        GUARD_INPUT_UDP = 1u << 0,
+        GUARD_INPUT_TCP = 1u << 1,
+        GUARD_INPUT_DROP = 1u << 2,
+        GUARD_INPUT_ALL =
+            GUARD_INPUT_UDP | GUARD_INPUT_TCP | GUARD_INPUT_DROP,
+    };
+    size_t pattern_count =
+        sizeof(g_tether_patterns) / sizeof(g_tether_patterns[0]);
+    unsigned seen_dnat[sizeof(g_tether_patterns) /
+                       sizeof(g_tether_patterns[0])];
+    unsigned seen_input[sizeof(g_tether_patterns) /
+                        sizeof(g_tether_patterns[0])];
+    memset(seen_dnat, 0, sizeof(seen_dnat));
+    memset(seen_input, 0, sizeof(seen_input));
+
+    char to[192];
+    snprintf(to, sizeof(to), " -j DNAT --to-destination %s", dest);
+    char accept[128];
+    snprintf(accept, sizeof(accept), " --dport %s -j ACCEPT", port);
+    char drop[] = " -d 127.0.0.0/8 -j DROP";
+    char subnet[96];
+    snprintf(subnet, sizeof(subnet), " -d %s ", cidr);
+
+    char path[PATH_MAX];
+    if (!list_tether_chain(4, "nat", TETHER_DNS_CHAIN, "dnat", path,
+                           sizeof(path))) {
+        return false;
+    }
+    FILE *file = fopen(path, "r");
+    if (file == NULL) {
+        log_msg("cannot read tether DNS DNAT listing");
+        unlink(path);
+        return false;
+    }
+    char line[1024];
+    while (fgets(line, sizeof(line), file) != NULL) {
+        size_t index = tether_pattern_index(line);
+        if (index == (size_t) -1) {
+            continue;
+        }
+        if (strstr(line, " --dport 53 ") == NULL ||
+            strstr(line, to) == NULL) {
+            continue;
+        }
+        bool udp = strstr(line, " -p udp ") != NULL;
+        bool tcp = strstr(line, " -p tcp ") != NULL;
+        if (udp) {
+            seen_dnat[index] |= GUARD_DNAT_UDP;
+        } else if (tcp) {
+            seen_dnat[index] |= GUARD_DNAT_TCP;
+        }
+    }
+    fclose(file);
+    unlink(path);
+
+    if (!list_tether_chain(4, "filter", TETHER_IN_CHAIN, "input", path,
+                           sizeof(path))) {
+        return false;
+    }
+    file = fopen(path, "r");
+    if (file == NULL) {
+        log_msg("cannot read tether INPUT guard listing");
+        unlink(path);
+        return false;
+    }
+    while (fgets(line, sizeof(line), file) != NULL) {
+        size_t index = tether_pattern_index(line);
+        if (index == (size_t) -1) {
+            continue;
+        }
+        if (strstr(line, drop) != NULL) {
+            seen_input[index] |= GUARD_INPUT_DROP;
+            continue;
+        }
+        if (strstr(line, subnet) == NULL || strstr(line, accept) == NULL) {
+            continue;
+        }
+        bool udp = strstr(line, " -p udp ") != NULL;
+        bool tcp = strstr(line, " -p tcp ") != NULL;
+        if (udp) {
+            seen_input[index] |= GUARD_INPUT_UDP;
+        } else if (tcp) {
+            seen_input[index] |= GUARD_INPUT_TCP;
+        }
+    }
+    fclose(file);
+    unlink(path);
+
+    for (size_t i = 0; i < pattern_count; i++) {
+        unsigned missing = GUARD_DNAT_ALL & ~seen_dnat[i];
+        if (missing != 0) {
+            log_msg("tether DNS DNAT verification failed "
+                    "(iface=%s missing=0x%x)", g_tether_patterns[i],
+                    missing);
+            return false;
+        }
+    }
+    for (size_t i = 0; i < pattern_count; i++) {
+        unsigned missing = GUARD_INPUT_ALL & ~seen_input[i];
+        if (missing != 0) {
+            log_msg("tether DNS INPUT guard verification failed "
+                    "(iface=%s missing=0x%x)", g_tether_patterns[i],
+                    missing);
+            return false;
+        }
+    }
+    return true;
+}
+
+/*
  * Tethered DNS cannot use the loopback listener unless the kernel accepts
  * 127.0.0.0/8 on a non-loopback interface. DNAT the queries to the core's
  * listener and guard INPUT: only traffic to that listener is accepted, every
@@ -4350,29 +4540,99 @@ static bool install_tether_dns_guard(const char *dest, const char *mac_mode,
     /*
      * The mangle chain already returns :53 before TPROXY because the DNAT is
      * supposed to own it. Exit codes are not proof: if an iptables build
-     * accepts the DNAT rules without installing them, tether clients' DNS
-     * would leave the device in plaintext. Probe the first interface; the
-     * whole guard is installed by the same command sequence, and any
-     * per-interface failure above already fails the backend.
+     * accepts a per-interface DNAT or INPUT rule without installing it, that
+     * interface's DNS either leaves in plaintext or misses the loopback
+     * listener. Verify every pattern from the chain listings in one shot.
      */
-    if (ok) {
-        const char *iface = g_tether_patterns[0];
-        const char *check_udp[] = {"-t", "nat", "-C", TETHER_DNS_CHAIN, "-i",
-                                   iface, "-p", "udp", "--dport", "53", "-j",
-                                   "DNAT", "--to-destination", dest, NULL};
-        const char *check_tcp[] = {"-t", "nat", "-C", TETHER_DNS_CHAIN, "-i",
-                                   iface, "-p", "tcp", "--dport", "53", "-j",
-                                   "DNAT", "--to-destination", dest, NULL};
-        if (run_iptables(4, check_udp) != 0 ||
-            run_iptables(4, check_tcp) != 0) {
-            log_msg("tether DNS DNAT verification failed; refusing to bypass DNS");
-            ok = false;
-        }
+    if (ok && !tether_dns_guard_rules_present(dest, cidr, port)) {
+        log_msg("tether DNS guard incomplete; refusing to bypass DNS");
+        ok = false;
     }
     if (ok) {
         log_msg("tether DNS hijack installed: -> %s", dest);
     }
     return ok;
+}
+
+/*
+ * Verify every tether interface pattern's mangle rules with a single
+ * `iptables -S` listing. The old probe asked only about g_tether_patterns[0]
+ * and only its IPv4 TCP rule: a later interface (swlan+/softap+/...) whose
+ * TPROXY or DNS rule was accepted with exit 0 and silently dropped still
+ * passed, and its clients left the device unproxied. General TCP/UDP and the
+ * DNS RETURN (or fallback TPROXY) rules are all required per pattern.
+ */
+static bool tether_mangle_rules_present(int family, const char *chain,
+                                        const char *port, const char *mark,
+                                        bool dns_hijack) {
+    enum {
+        TETHER_RULE_TCP = 1u << 0,
+        TETHER_RULE_UDP = 1u << 1,
+        TETHER_RULE_DNS_TCP = 1u << 2,
+        TETHER_RULE_DNS_UDP = 1u << 3,
+        TETHER_RULE_ALL = TETHER_RULE_TCP | TETHER_RULE_UDP |
+                          TETHER_RULE_DNS_TCP | TETHER_RULE_DNS_UDP,
+    };
+    char path[PATH_MAX];
+    if (!list_tether_chain(family, "mangle", chain, "mangle", path,
+                           sizeof(path))) {
+        return false;
+    }
+    char want[192];
+    snprintf(want, sizeof(want), "-j TPROXY --on-port %s --tproxy-mark %s",
+             port, mark);
+    size_t pattern_count =
+        sizeof(g_tether_patterns) / sizeof(g_tether_patterns[0]);
+    unsigned seen[sizeof(g_tether_patterns) / sizeof(g_tether_patterns[0])];
+    memset(seen, 0, sizeof(seen));
+    FILE *file = fopen(path, "r");
+    if (file == NULL) {
+        log_msg("cannot read tether rule listing (family=%d chain=%s)",
+                family, chain);
+        unlink(path);
+        return false;
+    }
+    char line[1024];
+    while (fgets(line, sizeof(line), file) != NULL) {
+        size_t index = tether_pattern_index(line);
+        if (index == (size_t) -1) {
+            continue;
+        }
+        bool udp = strstr(line, " -p udp ") != NULL;
+        bool tcp = strstr(line, " -p tcp ") != NULL;
+        if (!udp && !tcp) {
+            continue;
+        }
+        if (strstr(line, " --dport 53 ") != NULL) {
+            if (dns_hijack) {
+                if (strstr(line, " -j RETURN") == NULL) {
+                    continue;
+                }
+            } else if (strstr(line, want) == NULL) {
+                continue;
+            }
+            seen[index] |= udp ? TETHER_RULE_DNS_UDP
+                               : TETHER_RULE_DNS_TCP;
+        } else {
+            if (strstr(line, " --dport ") != NULL ||
+                strstr(line, want) == NULL) {
+                continue;
+            }
+            seen[index] |= udp ? TETHER_RULE_UDP : TETHER_RULE_TCP;
+        }
+    }
+    fclose(file);
+    unlink(path);
+    for (size_t i = 0; i < pattern_count; i++) {
+        unsigned missing = TETHER_RULE_ALL & ~seen[i];
+        if (missing != 0) {
+            log_msg("tether mangle rule verification failed "
+                    "(family=%d iface=%s missing=0x%x)",
+                    family, g_tether_patterns[i], missing);
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool install_tether_rules(const char *port, const char *dns,
@@ -4422,13 +4682,13 @@ static bool install_tether_rules(const char *port, const char *dns,
                             TETHER_CHAIN, NULL};
     const char *check6[] = {"-t", "mangle", "-C", "PREROUTING", "-j",
                             TETHER_CHAIN, NULL};
-    const char *check_tcp[] = {"-t", "mangle", "-C", TETHER_CHAIN, "-i",
-                               g_tether_patterns[0], "-p", "tcp", "-j",
-                               "TPROXY", "--on-port", port, "--tproxy-mark",
-                               mark, NULL};
     bool verify_ok = run_iptables(4, check4) == 0 &&
-                     run_iptables(6, check6) == 0 &&
-                     run_iptables(4, check_tcp) == 0;
+                     run_iptables(6, check6) == 0;
+    verify_ok = verify_ok &&
+                tether_mangle_rules_present(4, TETHER_CHAIN, port, mark,
+                                            dns_hijack) &&
+                tether_mangle_rules_present(6, TETHER_CHAIN, port, mark,
+                                            false);
     if (dns_hijack) {
         const char *check_dns[] = {"-t", "nat", "-C", "PREROUTING", "-j",
                                    TETHER_DNS_CHAIN, NULL};

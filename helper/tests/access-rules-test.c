@@ -164,6 +164,39 @@ int main(int argc, char **argv) {
         strcmp(mode, "tetherdns6silent") == 0) {
         setenv("T2S_SILENT_TETHER_DNS", "1", 1);
     }
+    /*
+     * The tether mangle rules are installed for every interface pattern.
+     * These modes drop one pattern's general TPROXY rule (no dport) or its
+     * DNS rule for one family: the old first-pattern -C probe passed while
+     * that interface's clients left unproxied.
+     */
+    if (strcmp(mode, "tethertcp4range") == 0) {
+        setenv("T2S_SILENT_TETHER_RULE", "iptables:swlan+:tcp:gen", 1);
+    }
+    if (strcmp(mode, "tetherudp6range") == 0) {
+        setenv("T2S_SILENT_TETHER_RULE", "ip6tables:softap+:udp:gen", 1);
+    }
+    if (strcmp(mode, "tetherdns4range") == 0) {
+        setenv("T2S_SILENT_TETHER_RULE", "iptables:rndis+:tcp:dns", 1);
+    }
+    if (strcmp(mode, "tetherdns6range") == 0) {
+        setenv("T2S_SILENT_TETHER_RULE", "ip6tables:usb+:udp:dns", 1);
+    }
+    /*
+     * tetherdnatrange/tetherinputrange/tetherdroprange drop one later
+     * pattern's DNS DNAT, INPUT ACCEPT or loopback DROP rule. The old guard
+     * probed only g_tether_patterns[0]'s DNAT and never checked the INPUT
+     * rules at all.
+     */
+    if (strcmp(mode, "tetherdnatrange") == 0) {
+        setenv("T2S_SILENT_TETHER_GUARD", "swlan+:dnat-udp", 1);
+    }
+    if (strcmp(mode, "tetherinputrange") == 0) {
+        setenv("T2S_SILENT_TETHER_GUARD", "softap+:accept-udp", 1);
+    }
+    if (strcmp(mode, "tetherdroprange") == 0) {
+        setenv("T2S_SILENT_TETHER_GUARD", "usb+:drop", 1);
+    }
     if (strcmp(mode, "tproxy6dnssilent") == 0) {
         setenv("T2S_SILENT_TPROXY6_DNS", "1", 1);
     }
@@ -371,6 +404,27 @@ int main(int argc, char **argv) {
         if (rc) {
             fprintf(stderr, "install_tether_rules accepted a silently "
                     "missing IPv6 DNS fallback\n");
+            return 1;
+        }
+    } else if (strcmp(mode, "tethertcp4range") == 0 ||
+               strcmp(mode, "tetherudp6range") == 0 ||
+               strcmp(mode, "tetherdns4range") == 0 ||
+               strcmp(mode, "tetherdns6range") == 0) {
+        /* One tether interface pattern's rule is silently dropped. */
+        bool rc = install_tether_rules("7896", "127.0.0.1:15353", "off", "");
+        if (rc) {
+            fprintf(stderr, "install_tether_rules accepted a partially "
+                    "missing interface rule\n");
+            return 1;
+        }
+    } else if (strcmp(mode, "tetherdnatrange") == 0 ||
+               strcmp(mode, "tetherinputrange") == 0 ||
+               strcmp(mode, "tetherdroprange") == 0) {
+        /* One tether interface pattern's DNS guard rule is silently dropped. */
+        bool rc = install_tether_rules("7896", "127.0.0.1:15353", "off", "");
+        if (rc) {
+            fprintf(stderr, "install_tether_rules accepted a partially "
+                    "missing DNS guard rule\n");
             return 1;
         }
     } else if (strcmp(mode, "tethersilentnat") == 0) {
