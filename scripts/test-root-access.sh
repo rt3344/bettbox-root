@@ -139,6 +139,11 @@ if [ -n "$T2S_SILENT_REDIR6_REJECT" ] && [ "$name" = "ip6tables" ]; then
     *" -A BETTBOX_REDIR6 "*" -j REJECT "*) exit 0 ;;
   esac
 fi
+if [ -n "$T2S_SILENT_REDIR6_DNS_TCP" ] && [ "$name" = "ip6tables" ]; then
+  case " $* " in
+    *" -A BETTBOX_REDIR6 -p tcp --dport 53 "*" -j REJECT "*) exit 0 ;;
+  esac
+fi
 # Accept the DNS fallback MARK / tether fallback TPROXY rules with exit 0
 # but never record them: the kernel -C probes must catch the silent drop.
 if [ -n "$T2S_SILENT_DNS_MARK" ]; then
@@ -156,6 +161,13 @@ fi
 if [ -n "$T2S_SILENT_TPROXY6_DNS" ] && [ "$name" = "ip6tables" ]; then
   case " $* " in
     *" -A BETTBOX_TPROXY6 -p tcp --dport 53 "*" -j REJECT "*) exit 0 ;;
+  esac
+fi
+# Accept the TCP/53 fallback REDIRECT with exit 0 but do not record it: the
+# kernel -C probe must catch the silent drop when the DNS DNAT is unavailable.
+if [ -n "$T2S_SILENT_DNS_TCP_REDIRECT" ]; then
+  case " $* " in
+    *" -A BETTBOX_REDIR -p tcp --dport 53 "*" -j REDIRECT "*) exit 0 ;;
   esac
 fi
 printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
@@ -223,6 +235,11 @@ while IFS= read -r line; do
           *"BETTBOX_REDIR6"*" -j REJECT "*) continue ;;
         esac
       fi
+      if [ -n "$T2S_SILENT_REDIR6_DNS_TCP" ]; then
+        case " $line " in
+          *" -A BETTBOX_REDIR6 -p tcp --dport 53 "*" -j REJECT "*) continue ;;
+        esac
+      fi
       if [ -n "$T2S_SILENT_DNS_MARK" ]; then
         case "$line" in
           *" BETTBOX_TPROXY "*" --dport 53 "*" -j MARK "*) continue ;;
@@ -236,6 +253,11 @@ while IFS= read -r line; do
       if [ -n "$T2S_SILENT_TPROXY6_DNS" ]; then
         case " $line " in
           *BETTBOX_TPROXY6*"--dport 53"*" -j REJECT "*) continue ;;
+        esac
+      fi
+      if [ -n "$T2S_SILENT_DNS_TCP_REDIRECT" ]; then
+        case " $line " in
+          *" -A BETTBOX_REDIR -p tcp --dport 53 "*" -j REDIRECT "*) continue ;;
         esac
       fi
       printf '%s -w 2 -t %s %s\n' "$name" "$table" "$line" >> "$T2S_LOG"
@@ -354,6 +376,12 @@ before allow "iptables -w 2 -t mangle -A BETTBOX_TPROXY -d 192.168.0.0/16 -j RET
 # bypassing fake-IP and every domain rule. Both DNS DNATs precede it.
 before allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 127.0.0.1:15353" "iptables -w 2 -t nat -A BETTBOX_REDIR -d 192.168.0.0/16 -j RETURN"
 before allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10103-10103 -j DNAT --to-destination 127.0.0.1:15353" "iptables -w 2 -t nat -A BETTBOX_REDIR -d 192.168.0.0/16 -j RETURN"
+# TCP/53 keeps a per-UID REDIRECT ahead of the LAN RETURN as a fallback:
+# when the DNS DNAT is active the DNAT rule above wins first, and when it is
+# missing the TCP query enters the local proxy instead of leaving directly.
+has allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+before allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 127.0.0.1:15353" "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+before allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892" "iptables -w 2 -t nat -A BETTBOX_REDIR -d 192.168.0.0/16 -j RETURN"
 # DNS-specific handling must precede the LAN RETURN: when the DNAT is
 # active the query is handed to it, and when the DNAT is missing the query
 # has to stay in the local capture path instead of leaking to the router.
@@ -413,6 +441,8 @@ has nonat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owne
 before nonat "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN" "iptables -w 2 -t mangle -A BETTBOX_TPROXY -d 192.168.0.0/16 -j RETURN"
 before nonat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42" "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -d ::1/128 -j RETURN"
 has nonat "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 127.0.0.1:15353"
+has nonat "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+before nonat "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892" "iptables -w 2 -t nat -A BETTBOX_REDIR -d 192.168.0.0/16 -j RETURN"
 # Without the IPv6 DNS DNAT, captured TCP/53 must be rejected ahead of the
 # link-local/ULA RETURNs; the generic TCP reject stays after them so direct
 # LAN services still work.
@@ -435,6 +465,11 @@ has_not_fragment nodns "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp --dport
 has_not_fragment nodns "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN"
 has_not_fragment nodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53"
 has_not_fragment nodns "ip6tables -w 2 -t nat -N BETTBOX_TUN"
+# Without the DNS DNAT, captured TCP/53 must still be redirected ahead of
+# the LAN RETURN, and the kernel -C probe must confirm it.
+has nodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+has nodns "iptables -w 2 -t nat -C BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+before nodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892" "iptables -w 2 -t nat -A BETTBOX_REDIR -d 192.168.0.0/16 -j RETURN"
 # The fallback MUST be installed ahead of the LAN RETURNs: the router is a
 # LAN destination, so a RETURN first would send DNS straight to the LAN
 # instead of marking/proxying it.
@@ -485,7 +520,8 @@ has tetherdns6silent "ip6tables -w 2 -t mangle -C BETTBOX_TETHER -i ap+ -p udp -
 # cmd_redir() runs install_redir_rules(..., quic_guard=true) and has no UDP
 # proxy to fall back to. waitForDnsListen() timed out, so the nat :53 DNAT is
 # absent: captured apps' UDP/53 would leave the device in plaintext. It must
-# be rejected so resolvers retry over TCP, which the REDIRECT chain proxies.
+# be rejected so resolvers retry over TCP; captured TCP/53, including to the
+# router, must enter the REDIRECT listener ahead of the LAN RETURNs.
 run_mode redirnodns
 has redirnodns "iptables -w 2 -t filter -N BETTBOX_QUIC"
 has redirnodns "iptables -w 2 -t filter -A OUTPUT -j BETTBOX_QUIC"
@@ -498,8 +534,11 @@ has redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 53 -m own
 before redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "iptables -w 2 -t filter -A BETTBOX_QUIC -d 192.168.0.0/16 -j RETURN"
 has redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 443 -m owner --uid-owner 10101-10101 -j REJECT"
 has redirnodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+has redirnodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+has redirnodns "iptables -w 2 -t nat -C BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+before redirnodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892" "iptables -w 2 -t nat -A BETTBOX_REDIR -d 192.168.0.0/16 -j RETURN"
 has_not_fragment redirnodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53"
-has_not_fragment redirnodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53"
+has_not_fragment redirnodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT"
 
 # ---------------------------------- DNAT accepted but not installed (REDIRECT)
 # Some iptables builds return success for a DNAT rule without installing it.
@@ -511,7 +550,18 @@ has redirsilentnat "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 53 -m
 has redirsilentnat "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 53 -m owner --uid-owner 10103-10103 -j REJECT"
 has redirsilentnat "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 443 -m owner --uid-owner 10101-10101 -j REJECT"
 has redirsilentnat "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+has redirsilentnat "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+has redirsilentnat "iptables -w 2 -t nat -C BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+before redirsilentnat "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892" "iptables -w 2 -t nat -A BETTBOX_REDIR -d 192.168.0.0/16 -j RETURN"
 has_not_fragment redirsilentnat "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53"
+
+# ------------------------------- TCP/53 fallback silently dropped (REDIRECT)
+# The nat TCP/53 fallback REDIRECT is accepted with exit 0 but never reaches
+# the kernel while the DNS DNAT is unavailable. The -C probe must catch it
+# and refuse to start; otherwise the LAN RETURN carries TCP DNS out directly.
+run_mode redirtcpsilent
+err_has redirtcpsilent "TCP DNS fallback verification failed; refusing to let :53 bypass the LAN RETURN"
+has redirtcpsilent "iptables -w 2 -t nat -C BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
 
 # ------------------------------- UDP/443 reject chain unavailable (REDIRECT)
 # Pure REDIRECT has no UDP proxy. Without the QUIC reject, browsers send QUIC
@@ -541,19 +591,36 @@ has redir6guardfail4 "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --ui
 
 # ----------------------------------- IPv6 guard installed with IPv6 present
 # A complete guard on a host that does have IPv6: the IPv4 redirect starts,
-# and captured apps' UDP/53 must be rejected ahead of the fe80::/10 and
-# fc00::/7 LAN RETURNs. Otherwise IPv6 DNS to the router leaves in plaintext
-# when no IPv6 DNS DNAT exists. The generic TCP and QUIC rejects stay after
-# the RETURNs so direct LAN services and LAN UDP/443 still bypass.
+# and captured apps' UDP/53 and TCP/53 must be rejected ahead of the
+# fe80::/10 and fc00::/7 LAN RETURNs. Otherwise IPv6 DNS to the router leaves
+# in plaintext when no IPv6 DNS DNAT exists, including the TCP retry after
+# the UDP reject. The generic TCP and QUIC rejects stay after the RETURNs so
+# direct LAN services and LAN UDP/443 still bypass.
 run_mode redir6ok
 err_not_has redir6ok "refusing to start REDIRECT"
 err_not_has redir6ok "IPv6 guard unavailable"
 has redir6ok "ip6tables -w 2 -t filter -A OUTPUT -j BETTBOX_REDIR6"
 has redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
 has redir6ok "ip6tables -w 2 -t filter -C BETTBOX_REDIR6 -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+has redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+has redir6ok "ip6tables -w 2 -t filter -C BETTBOX_REDIR6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
 before redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -d fe80::/10 -j RETURN"
 before redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -d fc00::/7 -j RETURN"
+before redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -d fe80::/10 -j RETURN"
+before redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -d fc00::/7 -j RETURN"
 before redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -d fe80::/10 -j RETURN" "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p tcp -m owner --uid-owner 10101-10101 -j REJECT"
+
+# ---------------------------- IPv6 TCP/53 reject silently dropped (REDIR6)
+# Only the TCP/53 REJECT is accepted with exit 0 but never installed. The
+# -C probe must still fail the guard (with IPv6 present, the backend refuses
+# to start and removes the half-installed chain) instead of letting the LAN
+# RETURN carry the resolver's TCP retry out in plaintext.
+run_mode redir6dns6silent
+err_has redir6dns6silent "IPv6 guard incomplete; refusing to start REDIRECT while IPv6 is present"
+has redir6dns6silent "ip6tables -w 2 -t filter -C BETTBOX_REDIR6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+has redir6dns6silent "ip6tables -w 2 -t filter -D OUTPUT -j BETTBOX_REDIR6"
+has redir6dns6silent "ip6tables -w 2 -t filter -X BETTBOX_REDIR6"
+has_not_fragment redir6dns6silent "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p tcp --dport 53"
 
 # ----------------------------- IPv6 guard half installed on an IPv4-only host
 # The hook and exemptions are accepted but the REJECT rules are silently

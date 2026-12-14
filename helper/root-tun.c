@@ -2259,12 +2259,14 @@ static bool install_redir_ipv6_guard(const char *uid) {
         fprintf(guard_batch.file, "*filter\n");
     }
     /*
-     * Reject captured apps' UDP/53 ahead of the LAN RETURNs. Android
-     * resolves through the router, which lives in fe80::/10 or fc00::/7: a
-     * RETURN installed first would let IPv6 DNS leave in plaintext whenever
-     * no IPv6 DNS DNAT exists (root.75 fixed the IPv4 QUIC and mangle
-     * chains the same way). Loopback is already above, so a query DNATed to
-     * ::1 is still allowed.
+     * Reject captured apps' UDP/53 and TCP/53 ahead of the LAN RETURNs.
+     * Android resolves through the router, which lives in fe80::/10 or
+     * fc00::/7: a RETURN installed first would let IPv6 DNS leave in
+     * plaintext whenever no IPv6 DNS DNAT exists (root.75 fixed the IPv4
+     * QUIC and mangle chains the same way). TCP matters after the UDP
+     * reject forces the resolver to retry; the generic TCP reject is below
+     * the RETURNs. Loopback is already above, so a query DNATed to ::1 is
+     * still allowed.
      */
     for (size_t i = 0; i < g_access_range_count; i++) {
         char range[64];
@@ -2274,9 +2276,15 @@ static bool install_redir_ipv6_guard(const char *uid) {
                                     "udp", "--dport", "53", "-m", "owner",
                                     "--uid-owner", range, "-j", "REJECT",
                                     NULL};
+        const char *dns_tcp_reject[] = {"-A", REDIR6_CHAIN, "-p",
+                                        "tcp", "--dport", "53", "-m",
+                                        "owner", "--uid-owner", range, "-j",
+                                        "REJECT", NULL};
         if (guard_batched) {
             batch_add(&guard_batch, dns_reject);
-        } else if (run_iptables(6, dns_reject) != 0) {
+            batch_add(&guard_batch, dns_tcp_reject);
+        } else if (run_iptables(6, dns_reject) != 0 ||
+                   run_iptables(6, dns_tcp_reject) != 0) {
             ok = false;
         }
     }
@@ -2336,15 +2344,20 @@ static bool install_redir_ipv6_guard(const char *uid) {
                                    "udp", "--dport", "53", "-m", "owner",
                                    "--uid-owner", first_range, "-j",
                                    "REJECT", NULL};
+        const char *check_dns_tcp[] = {
+            "-t", "filter", "-C", REDIR6_CHAIN, "-p", "tcp", "--dport",
+            "53", "-m", "owner", "--uid-owner", first_range, "-j",
+            "REJECT", NULL};
         verify_ok = verify_ok && run_iptables(6, check_tcp) == 0 &&
                     run_iptables(6, check_quic) == 0 &&
-                    run_iptables(6, check_dns) == 0;
+                    run_iptables(6, check_dns) == 0 &&
+                    run_iptables(6, check_dns_tcp) == 0;
     }
     if (!verify_ok) {
         ok = false;
     }
     if (ok) {
-        log_msg("ipv6 guard installed: tcp, udp/443, udp/53 -> REJECT");
+        log_msg("ipv6 guard installed: tcp, udp/443, udp/tcp 53 -> REJECT");
     } else {
         log_msg("IPv6 guard verification failed; IPv6 may bypass the proxy");
         /* Do not leave a half-installed guard hooked: on an IPv4-only host we
@@ -2575,11 +2588,36 @@ static bool install_redir_rules(const char *port, const char *uid,
     }
 
     /*
+     * Keep captured TCP/53 inside the capture path even when the DNS DNAT
+     * above is absent: Android's resolver also reaches the router over TCP,
+     * and the LAN RETURNs below would otherwise return it to the physical
+     * network in plaintext. The DNAT rules precede this redirect, so a
+     * working hijack still wins; otherwise the query goes to the local
+     * REDIRECT listener like any other TCP flow. Queue it in the same nat
+     * batch so the chain stays single-pass and ordered.
+     */
+    for (size_t i = 0; i < g_access_range_count; i++) {
+        char range[64];
+        snprintf(range, sizeof(range), "%llu-%llu",
+                 g_access_ranges[i].start, g_access_ranges[i].end);
+        const char *tcp_dns[] = {"-A", REDIR_CHAIN, "-p", "tcp",
+                                 "--dport", "53", "-m", "owner",
+                                 "--uid-owner", range, "-j", "REDIRECT",
+                                 "--to-ports", port, NULL};
+        if (nat_batched) {
+            batch_add(&nat_batch, tcp_dns);
+        } else if (run_iptables(4, tcp_dns) != 0) {
+            log_msg("cannot install TCP DNS fallback for %s", range);
+            ok = false;
+        }
+    }
+
+    /*
      * The DNS DNATs above must stay ahead of these RETURNs. Android's
      * resolver normally points at the router, which is a LAN destination:
      * if the RETURN ran first, :53 would go straight to the LAN and the
-     * core's fake-IP/DNS rules would never see it. TCP REDIRECT is queued
-     * after the RETURNs, so LAN data still bypasses the proxy.
+     * core's fake-IP/DNS rules would never see it. The generic TCP REDIRECT
+     * is queued after the RETURNs, so LAN data still bypasses the proxy.
      */
     add_lan_returns(4, "nat", REDIR_CHAIN, NULL,
                     nat_batched ? &nat_batch : NULL);
@@ -2636,6 +2674,28 @@ static bool install_redir_rules(const char *port, const char *uid,
         }
     }
     g_redir_dns_installed = dns_installed;
+
+    /*
+     * The fallback redirect is in the same nat batch, so a missing DNS DNAT
+     * is survivable only if the kernel really has the per-UID TCP/53 rule
+     * ahead of the LAN RETURNs. Probe it when the DNAT is unavailable.
+     */
+    if (!dns_installed && g_access_range_count > 0) {
+        char dns_range[64];
+        first_access_range(dns_range, sizeof(dns_range));
+        const char *check_tcp_dns[] = {
+            "-t", "nat", "-C", REDIR_CHAIN, "-p", "tcp", "--dport", "53",
+            "-m", "owner", "--uid-owner", dns_range, "-j", "REDIRECT",
+            "--to-ports", port, NULL};
+        if (run_iptables(4, check_tcp_dns) != 0) {
+            log_msg("TCP DNS fallback verification failed; refusing to let "
+                    ":53 bypass the LAN RETURN");
+            ok = false;
+        } else {
+            log_msg("DNS DNAT unavailable; tcp/53 -> REDIRECT ahead of the "
+                    "LAN bypass");
+        }
+    }
 
     /* UDP 443 (QUIC) and the IPv6 fallback guard belong to pure REDIRECT.
      * The hybrid/TPROXY backends proxy UDP 443 through TPROXY, so a QUIC

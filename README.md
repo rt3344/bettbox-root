@@ -91,7 +91,11 @@ TCP，TPROXY 与 tether 则先于 LAN RETURN 把查询交给透明监听（root.
 RETURN 静默放行（root.76）。IPv6 的两个 filter guard 同样把 DNS 失效保护
 放在 LAN RETURN 之前：`BETTBOX_REDIR6` 先按 UID REJECT UDP/53；TPROXY 在
 缺少 IPv6 DNS DNAT 时先 REJECT 按 UID 的 TCP/53（并用 `-C` 校验），再放行
-`fe80::/10` 与 `fc00::/7`（root.77）。
+`fe80::/10` 与 `fc00::/7`（root.77）。IPv4 的 TCP/53 也补上同样的顺序：
+`BETTBOX_REDIR` 在 LAN RETURN 前按 UID 把 TCP/53 REDIRECT 到本地监听
+（DNS DNAT 可用时先命中 DNAT），DNAT 不可用时用 `-C` 校验这条回退规则；
+`BETTBOX_REDIR6` 则在 LAN RETURN 前按 UID REJECT TCP/53，确保 UDP 被拒后
+解析器的 TCP 重试也不会明文直连（root.78）。
 
 ### 热点 / USB 共享捕获（root.36）
 
