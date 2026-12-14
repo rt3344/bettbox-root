@@ -299,6 +299,20 @@ if [ -n "${T2S_SILENT_TETHER_GUARD:-}" ]; then
     esac
   fi
 fi
+# Drop one tether MAC bypass rule silently (deny: that client's RETURN;
+# allow: the single negated RETURN that sends unlisted clients direct).
+# Format: name:mac
+if [ -n "${T2S_SILENT_TETHER_MAC:-}" ]; then
+  mvar=$T2S_SILENT_TETHER_MAC
+  mname=${mvar%%:*}
+  mmac=${mvar#*:}
+  if [ "$name" = "$mname" ]; then
+    case " $* " in
+      *" -A BETTBOX_TETHER "*" --mac-source $mmac -j RETURN "*) exit 0 ;;
+      *" -A BETTBOX_TETHER_DNS "*" --mac-source $mmac -j RETURN "*) exit 0 ;;
+    esac
+  fi
+fi
 # Accept the IPv6-only DNS reject in the TPROXY TCP guard with exit 0 but do
 # not record it: the kernel -C probe must catch the silent drop.
 if [ -n "$T2S_SILENT_TPROXY6_DNS" ] && [ "$name" = "ip6tables" ]; then
@@ -855,6 +869,20 @@ err_has tetherdroprange "tether DNS INPUT guard verification failed (iface=usb+ 
 err_has tetherdroprange "tether DNS guard incomplete; refusing to bypass DNS"
 has tetherdroprange "iptables -w 2 -t filter -S BETTBOX_TETHER_IN"
 has_not_fragment tetherdroprange "iptables -w 2 -t filter -A BETTBOX_TETHER_IN -i usb+ -d 127.0.0.0/8 -j DROP"
+
+# --------------------------- one tether MAC bypass RETURN silently dropped
+# add_tether_mac_bypass() ignored every iptables result and never read the
+# chain back. In allow mode a missing negated RETURN proxies unlisted clients;
+# in deny mode a missing per-MAC RETURN proxies clients that should bypass.
+run_mode tethermacdeny
+err_has tethermacdeny "tether MAC bypass verification failed (family=4 chain=BETTBOX_TETHER missing=02:00:00:00:00:02"
+has tethermacdeny "iptables -w 2 -t mangle -S BETTBOX_TETHER"
+has_not_fragment tethermacdeny "iptables -w 2 -t mangle -A BETTBOX_TETHER -m mac --mac-source 02:00:00:00:00:02 -j RETURN"
+
+run_mode tethermacallow
+err_has tethermacallow "tether MAC bypass verification failed (family=4 chain=BETTBOX_TETHER mode=allow)"
+has tethermacallow "iptables -w 2 -t mangle -S BETTBOX_TETHER"
+has_not_fragment tethermacallow "iptables -w 2 -t mangle -A BETTBOX_TETHER -m mac ! --mac-source 02:00:00:00:00:01 -m mac ! --mac-source 02:00:00:00:00:02 -j RETURN"
 
 # ------------------------------------- pure REDIRECT without a core DNS listener
 # cmd_redir() runs install_redir_rules(..., quic_guard=true) and has no UDP

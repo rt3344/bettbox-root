@@ -4200,6 +4200,43 @@ static bool install_tproxy_rules(const char *uid, const char *port,
 }
 
 /*
+ * Dump one chain with a single `iptables -S` call. Rule builders install
+ * every pattern with the same sequence, so one listing is authoritative for
+ * all of them; probing each rule with -C would hide per-pattern silent drops
+ * and cost one kernel round trip per rule.
+ */
+static bool list_tether_chain(int family, const char *table,
+                              const char *chain, const char *tag, char *path,
+                              size_t path_size) {
+    snprintf(path, path_size, "%s/tether-%s-%d.%d", g_work, tag, family,
+             (int) getpid());
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        log_msg("cannot create tether rule probe file: %s", strerror(errno));
+        return false;
+    }
+    const char *argv[10];
+    int n = 0;
+    argv[n++] = iptables_path(family);
+    argv[n++] = "-w";
+    argv[n++] = "2";
+    argv[n++] = "-t";
+    argv[n++] = table;
+    argv[n++] = "-S";
+    argv[n++] = chain;
+    argv[n] = NULL;
+    int code = runv_to(fd, argv[0], argv);
+    close(fd);
+    if (code != 0) {
+        log_msg("cannot list tether chain (family=%d table=%s chain=%s)",
+                family, table, chain);
+        unlink(path);
+        return false;
+    }
+    return true;
+}
+
+/*
  * DHCP, mDNS, the hotspot gateway and other local destinations must not
  * enter the proxy: they are reachable on the tether link itself. Returning
  * all private and link-local destinations also covers directed broadcasts
@@ -4257,6 +4294,89 @@ static size_t add_tether_mac_bypass(int family, const char *table,
     return count;
 }
 
+/*
+ * Verify the tether MAC bypass rules from one chain listing. The old code
+ * ignored every iptables exit code and never looked at the kernel, so a
+ * silently missing rule changed allow/deny semantics without any warning:
+ * in allow mode unlisted clients were proxied, in deny mode listed clients
+ * were proxied instead of bypassing.
+ */
+static bool tether_mac_rules_present(int family, const char *table,
+                                     const char *chain, const char *mode,
+                                     const char *list) {
+    char macs[MAX_TETHER_MACS][18];
+    size_t count = parse_tether_macs(list, macs, MAX_TETHER_MACS);
+    if (count == 0) {
+        return true;
+    }
+    char path[PATH_MAX];
+    if (!list_tether_chain(family, table, chain, "mac", path, sizeof(path))) {
+        return false;
+    }
+    FILE *file = fopen(path, "r");
+    if (file == NULL) {
+        log_msg("cannot read tether MAC listing (family=%d chain=%s)",
+                family, chain);
+        unlink(path);
+        return false;
+    }
+    bool deny = strcmp(mode, "deny") == 0;
+    unsigned seen[MAX_TETHER_MACS];
+    memset(seen, 0, sizeof(seen));
+    char line[1024];
+    while (fgets(line, sizeof(line), file) != NULL) {
+        if (strstr(line, " -j RETURN") == NULL ||
+            strstr(line, " -m mac ") == NULL) {
+            continue;
+        }
+        if (!deny) {
+            bool all = true;
+            for (size_t i = 0; i < count; i++) {
+                char want[64];
+                snprintf(want, sizeof(want), " ! --mac-source %s", macs[i]);
+                if (strstr(line, want) == NULL) {
+                    all = false;
+                    break;
+                }
+            }
+            if (all) {
+                fclose(file);
+                unlink(path);
+                return true;
+            }
+            continue;
+        }
+        for (size_t i = 0; i < count; i++) {
+            char want[64];
+            snprintf(want, sizeof(want), " --mac-source %s", macs[i]);
+            if (strstr(line, want) == NULL || seen[i] != 0) {
+                continue;
+            }
+            char negated[64];
+            snprintf(negated, sizeof(negated), " ! --mac-source %s", macs[i]);
+            if (strstr(line, negated) == NULL) {
+                seen[i] = 1;
+            }
+        }
+    }
+    fclose(file);
+    unlink(path);
+    if (!deny) {
+        log_msg("tether MAC bypass verification failed "
+                "(family=%d chain=%s mode=allow)", family, chain);
+        return false;
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (!seen[i]) {
+            log_msg("tether MAC bypass verification failed "
+                    "(family=%d chain=%s missing=%s)", family, chain,
+                    macs[i]);
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool install_tether_family(int family, const char *port,
                                   bool dns_hijack, const char *mac_mode,
                                   const char *mac_list) {
@@ -4273,6 +4393,10 @@ static bool install_tether_family(int family, const char *port,
     if (mac_count > 0) {
         log_msg("tether: %s MAC filter on %zu address(es) (family=%d)",
                 mac_mode, mac_count, family);
+        if (!tether_mac_rules_present(family, "mangle", TETHER_CHAIN,
+                                      mac_mode, mac_list)) {
+            ok = false;
+        }
     }
 
     char mark[64];
@@ -4359,43 +4483,6 @@ static size_t tether_pattern_index(const char *line) {
         }
     }
     return (size_t) -1;
-}
-
-/*
- * Dump one chain with a single `iptables -S` call. Rule builders install
- * every pattern with the same sequence, so one listing is authoritative for
- * all of them; probing each rule with -C would hide per-pattern silent drops
- * and cost one kernel round trip per rule.
- */
-static bool list_tether_chain(int family, const char *table,
-                              const char *chain, const char *tag, char *path,
-                              size_t path_size) {
-    snprintf(path, path_size, "%s/tether-%s-%d.%d", g_work, tag, family,
-             (int) getpid());
-    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    if (fd < 0) {
-        log_msg("cannot create tether rule probe file: %s", strerror(errno));
-        return false;
-    }
-    const char *argv[10];
-    int n = 0;
-    argv[n++] = iptables_path(family);
-    argv[n++] = "-w";
-    argv[n++] = "2";
-    argv[n++] = "-t";
-    argv[n++] = table;
-    argv[n++] = "-S";
-    argv[n++] = chain;
-    argv[n] = NULL;
-    int code = runv_to(fd, argv[0], argv);
-    close(fd);
-    if (code != 0) {
-        log_msg("cannot list tether chain (family=%d table=%s chain=%s)",
-                family, table, chain);
-        unlink(path);
-        return false;
-    }
-    return true;
 }
 
 /*
@@ -4553,9 +4640,14 @@ static bool install_tether_dns_guard(const char *dest, const char *mac_mode,
     if (!ensure_pre_hook(4, "nat", "PREROUTING", TETHER_DNS_CHAIN)) {
         ok = false;
     }
-    if (add_tether_mac_bypass(4, "nat", TETHER_DNS_CHAIN, mac_mode,
-                              mac_list) > 0) {
+    size_t mac_count = add_tether_mac_bypass(4, "nat", TETHER_DNS_CHAIN,
+                                             mac_mode, mac_list);
+    if (mac_count > 0) {
         log_msg("tether: %s MAC filter installed on tether DNS", mac_mode);
+        if (!tether_mac_rules_present(4, "nat", TETHER_DNS_CHAIN, mac_mode,
+                                      mac_list)) {
+            ok = false;
+        }
     }
 
     const char *input_create[] = {"-t", "filter", "-N", TETHER_IN_CHAIN, NULL};

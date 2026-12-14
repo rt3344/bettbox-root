@@ -209,6 +209,16 @@ int main(int argc, char **argv) {
     if (strcmp(mode, "tetherdroprange") == 0) {
         setenv("T2S_SILENT_TETHER_GUARD", "usb+:drop", 1);
     }
+    /*
+     * tethermacdeny/tethermacallow drop one MAC bypass RETURN rule in the
+     * mangle chain. The old code ignored the command result and never read
+     * the chain back, so allow mode proxied unlisted clients and deny mode
+     * proxied listed clients without any warning.
+     */
+    if (strcmp(mode, "tethermacdeny") == 0 ||
+        strcmp(mode, "tethermacallow") == 0) {
+        setenv("T2S_SILENT_TETHER_MAC", "iptables:02:00:00:00:00:02", 1);
+    }
     if (strcmp(mode, "tproxy6dnssilent") == 0) {
         setenv("T2S_SILENT_TPROXY6_DNS", "1", 1);
     }
@@ -446,6 +456,19 @@ int main(int argc, char **argv) {
         if (rc) {
             fprintf(stderr, "install_tether_rules accepted a partially "
                     "missing DNS guard rule\n");
+            return 1;
+        }
+    } else if (strcmp(mode, "tethermacdeny") == 0 ||
+               strcmp(mode, "tethermacallow") == 0) {
+        /* One tether MAC bypass RETURN rule is silently dropped. */
+        const char *policy =
+            strcmp(mode, "tethermacdeny") == 0 ? "deny" : "allow";
+        bool rc = install_tether_rules("7896", "127.0.0.1:15353", policy,
+                                       "02:00:00:00:00:01,"
+                                       "02:00:00:00:00:02");
+        if (rc) {
+            fprintf(stderr, "install_tether_rules accepted a silently "
+                    "missing MAC bypass\n");
             return 1;
         }
     } else if (strcmp(mode, "tethersilentnat") == 0) {
