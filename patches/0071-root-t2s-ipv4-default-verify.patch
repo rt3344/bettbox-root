@@ -1,0 +1,51 @@
+From 026a6606e7e9ff920f31a11075076ab7c01302b9 Mon Sep 17 00:00:00 2001
+From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 20:38:21 +0000
+Subject: [PATCH] root: verify the IPv4 capture default route before writing
+ ready
+
+do_up only checked the exit status of ip route replace for IPv4. If the replace was accepted but silently dropped, table 100 had no IPv4 default; the policy lookup continued to netd's physical default and captured UIDs bypassed the tunnel. Probe the table and require the tunnel device whenever UIDs are captured.
+---
+ android/app/src/main/assets/root/tun2socks.sh | 19 +++++++++++++++----
+ 1 file changed, 15 insertions(+), 4 deletions(-)
+
+diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
+index ede2492..950fe9f 100644
+--- a/android/app/src/main/assets/root/tun2socks.sh
++++ b/android/app/src/main/assets/root/tun2socks.sh
+@@ -617,6 +617,21 @@ do_up() {
+   delete_access_rules
+   install_access_rules 4 ||
+     fail "cannot install IPv4 policy rules (uidrange)"
++
++  # `ip route replace` can return 0 without installing the route. With no
++  # IPv4 default in the capture table the policy lookup falls through to
++  # netd's physical default, so captured UIDs bypass the tunnel. Probe the
++  # table whenever UIDs are captured.
++  access_count=$(cat "$BB_WORK/access-prefs" 2>/dev/null)
++  case "$access_count" in
++    ''|*[!0-9]*) access_count=0 ;;
++  esac
++  if [ "$access_count" -gt 0 ]; then
++    ip route show default table "$TABLE" 2>/dev/null |
++      grep -q "dev $BB_TUN" ||
++      fail "cannot verify IPv4 default route; refusing to start TUN2SOCKS"
++  fi
++
+   # IPv6 must never leak around the tunnel. The old `route && rules` chain
+   # skipped the access rules entirely when the default route failed, so the
+   # captured UIDs fell through to netd's physical IPv6 default. Install the
+@@ -646,10 +661,6 @@ do_up() {
+   # there and the kernel continues to netd's physical IPv6 default. Verify the
+   # default the capture actually needs: the tunnel device when routed,
+   # unreachable for the black-hole. Skip when no UID is captured.
+-  access_count=$(cat "$BB_WORK/access-prefs" 2>/dev/null)
+-  case "$access_count" in
+-    ''|*[!0-9]*) access_count=0 ;;
+-  esac
+   if [ "$access_count" -gt 0 ]; then
+     if [ "$v6_routed" = 1 ]; then
+       ip -6 route show default table "$TABLE" 2>/dev/null |
+-- 
+2.56.1
+

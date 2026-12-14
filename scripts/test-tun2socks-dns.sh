@@ -94,6 +94,10 @@ case " $* " in
     echo "default dev bbtun0 table 100"
     exit 0
     ;;
+  *" route show default table 100 "*)
+    echo "default dev bbtun0 table 100"
+    exit 0
+    ;;
   *" -batch "*)
     family=4
     case " $* " in *" -6 "*) family=6 ;; esac

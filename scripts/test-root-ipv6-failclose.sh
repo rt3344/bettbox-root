@@ -67,6 +67,13 @@ case " $* " in
     fi
     exit 0
     ;;
+  *" route show default table 100 "*)
+    # IPv4 probe; T2S_NO_V4_DEFAULT simulates a silently dropped replace.
+    if [ "${T2S_NO_V4_DEFAULT:-0}" != 1 ]; then
+      echo "default dev bbtun0 table 100"
+    fi
+    exit 0
+    ;;
 esac
 if [ "${T2S_FAIL_V6:-0}" = 1 ]; then
   case " $* " in
@@ -108,7 +115,7 @@ cat > "$TMP/work/access-ranges" <<'EOF'
 EOF
 
 run_up() {
-  local fail=$1 no_default=${2:-0}
+  local fail=$1 no_default=${2:-0} no_v4_default=${3:-0}
   : > "$TMP/log"
   : > "$TMP/work/root.log"
   rm -f "$TMP/work/root-t2s.ready"
@@ -122,7 +129,7 @@ run_up() {
     echo "do_up bbtun0"
   } > "$TMP/case.sh"
   T2S_LOG="$TMP/log" T2S_FAIL_V6="$fail" T2S_NO_V6_DEFAULT="$no_default" \
-    PATH="$TMP/bin:$PATH" sh "$TMP/case.sh"
+    T2S_NO_V4_DEFAULT="$no_v4_default" PATH="$TMP/bin:$PATH" sh "$TMP/case.sh"
 }
 
 has() {
@@ -218,6 +225,26 @@ has blockfail '^IP -6 route replace unreachable default table 100$'
 has blockfail '^IP -6 route show default table 100$'
 grep -q 'cannot verify IPv6 black-hole route' "$TMP/work/root.status" || {
   echo "FAIL [blockfail]: missing root.status error" >&2
+  cat "$TMP/work/root.status" 2>/dev/null >&2
+  exit 1
+}
+
+# The IPv4 default was accepted with exit 0 but never reached the kernel:
+# table TABLE has no IPv4 default, so captured UIDs would fall through to
+# netd's physical default. do_up must fail before writing ready.
+if run_up 0 0 1; then
+  echo "FAIL [block4fail]: do_up accepted a missing IPv4 default route" >&2
+  cat "$TMP/log" >&2
+  exit 1
+fi
+[ ! -e "$TMP/work/root-t2s.ready" ] || {
+  echo "FAIL [block4fail]: ready file written after missing IPv4 default" >&2
+  exit 1
+}
+has block4fail '^IP route replace default dev bbtun0 table 100$'
+has block4fail '^IP route show default table 100$'
+grep -q 'cannot verify IPv4 default route' "$TMP/work/root.status" || {
+  echo "FAIL [block4fail]: missing root.status error" >&2
   cat "$TMP/work/root.status" 2>/dev/null >&2
   exit 1
 }

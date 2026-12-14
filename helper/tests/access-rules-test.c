@@ -41,6 +41,10 @@ int main(int argc, char **argv) {
         /* Simulate a kernel without the ip6tables nat table. */
         setenv("T2S_NO_V6_NAT", "1", 1);
     }
+    if (strcmp(mode, "tunblock4") == 0) {
+        /* The IPv4 default replace returned 0 but never reached the kernel. */
+        setenv("T2S_NO_V4_DEFAULT", "1", 1);
+    }
 
     /*
      * nodns/redirnodns simulate the core DNS listener still being unavailable
@@ -275,6 +279,7 @@ int main(int argc, char **argv) {
         install_tether_rules("7896", "127.0.0.1:15353", "off", "");
     } else if (strcmp(mode, "tunsilentnat") == 0 ||
                strcmp(mode, "tunnohook") == 0 ||
+               strcmp(mode, "tunblock4") == 0 ||
                strcmp(mode, "tunok") == 0) {
         /*
          * TUN (ROOT) installs the fake-DNS DNAT from install_routes(). A
@@ -291,6 +296,11 @@ int main(int argc, char **argv) {
              strcmp(mode, "tunnohook") == 0) && rc) {
             fprintf(stderr, "install_routes accepted a silently missing "
                     "DNS DNAT or chain hook\n");
+            return 1;
+        }
+        if (strcmp(mode, "tunblock4") == 0 && rc) {
+            fprintf(stderr, "install_routes accepted a silently missing "
+                    "IPv4 default route\n");
             return 1;
         }
         if (strcmp(mode, "tunok") == 0 && !rc) {

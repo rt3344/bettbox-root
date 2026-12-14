@@ -1865,9 +1865,9 @@ static void dump_routing_state(const char *uid) {
 /*
  * `ip route show` exits 0 with empty output when the table exists but has no
  * default route, and some builds accept `route replace` without installing
- * it. Capture the listing so a missing IPv6 default (tunnel or unreachable)
- * fails closed: without it the capture table lookup finds no route and the
- * kernel continues to netd's physical IPv6 default.
+ * it. Capture the listing so a missing default (tunnel or unreachable, either
+ * family) fails closed: without it the capture table lookup finds no route
+ * and the kernel continues to netd's physical default.
  */
 static bool ip_route_default_present(int family, const char *table,
                                      const char *want) {
@@ -1985,6 +1985,24 @@ static bool install_routes(const char *name, const char *ipv6,
     }
 
     /*
+     * Same silent-drop hazard as IPv6 below: `route replace` may exit 0
+     * without installing the route. With no default in the capture table the
+     * policy lookup falls through to netd's physical IPv4 default, so the
+     * captured UIDs bypass the tunnel. Verify the table actually resolves to
+     * the tunnel device whenever UIDs are captured.
+     */
+    bool capture_ok = true;
+    if (g_access_range_count > 0) {
+        char want[64];
+        snprintf(want, sizeof(want), "dev %s", name);
+        if (!ip_route_default_present(4, TABLE, want)) {
+            log_msg("IPv4 capture table has no usable default route; "
+                    "refusing to start");
+            capture_ok = false;
+        }
+    }
+
+    /*
      * IPv6 must never leak around the tunnel. A transient failure to create
      * the policy default route used to short-circuit the capture rules via
      * `route && rules`, leaving IPv6 on netd's physical path with no
@@ -2010,7 +2028,6 @@ static bool install_routes(const char *name, const char *ipv6,
      * IPv6 default and leak around the tunnel. Do not write ready in that
      * state: the supervisor falls back to another backend instead.
      */
-    bool capture_ok = true;
     if (install_capture_rules(6)) {
         log_msg(v6_routed ? "IPv6 routing installed" : "IPv6 black-holed");
     } else {

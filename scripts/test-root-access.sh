@@ -97,6 +97,13 @@ case " $* " in
     echo "default dev bbtun0 table 100"
     exit 0
     ;;
+  *" route show default table 100 "*)
+    # IPv4 probe; T2S_NO_V4_DEFAULT simulates a silently dropped replace.
+    if [ "${T2S_NO_V4_DEFAULT:-0}" != 1 ]; then
+      echo "default dev bbtun0 table 100"
+    fi
+    exit 0
+    ;;
 esac
 # Expand -batch so assertions keep seeing the individual rule lines.
 case " $* " in
@@ -702,5 +709,13 @@ has tunnohook "iptables -w 2 -t nat -C OUTPUT -j BETTBOX_TUN"
 has tunnohook "ip6tables -w 2 -t nat -C OUTPUT -j BETTBOX_TUN"
 has_not_fragment tunnohook "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT"
 has_not_fragment tunnohook "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT"
+
+# ---------------------------------- TUN(ROOT) IPv4 default silently dropped
+# `ip route replace` returned 0 but the IPv4 default never reached table 100:
+# the policy lookup falls through to netd's physical default and captured
+# UIDs bypass the tunnel. install_routes() must refuse to start.
+run_mode tunblock4
+err_has tunblock4 "IPv4 capture table has no usable default route; refusing to start"
+has tunblock4 "ip route show default table 100"
 
 echo "test-root-access: all checks passed"
