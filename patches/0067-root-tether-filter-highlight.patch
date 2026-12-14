@@ -1,0 +1,30 @@
+From ca7a38d0b3ef507fa3724f6a8e1c6d61bbc55e2a Mon Sep 17 00:00:00 2001
+From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 14:23:22 +0000
+Subject: [PATCH] root: match the tether filter selector highlight to its
+ rounded border
+
+patches/0043 wrapped the filter-mode ListItem in a 16px rounded border,
+but the ListItem itself had no shape. ListTile then draws its ink splash
+and focus highlight as a rectangle inside the rounded outline, which is
+the square highlight users see when tapping the selector. Pass the same
+RoundedRectangleBorder to the ListItem so its InkWell.customBorder and
+Ink.decoration follow the visible button.
+---
+ lib/views/config/network.dart | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
+index 6029735..ba30cf0 100644
+--- a/lib/views/config/network.dart
++++ b/lib/views/config/network.dart
+@@ -315,6 +315,9 @@ class _RootTetherFilterItemState extends ConsumerState<RootTetherFilterItem> {
+                   ),
+                   child: ListItem<String>.options(
+                     padding: const EdgeInsets.symmetric(horizontal: 12),
++                    shape: RoundedRectangleBorder(
++                      borderRadius: BorderRadius.circular(16),
++                    ),
+                     title: Text(appLocalizations.rootTetherFilterMode),
+                     subtitle: Text(_modeLabel(mode)),
+                     delegate: OptionsDelegate<String>(
