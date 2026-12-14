@@ -522,35 +522,6 @@ static const char *const g_lan_v6_dst[] = {
 #define LAN_V6_COUNT (sizeof(g_lan_v6_dst) / sizeof(g_lan_v6_dst[0]))
 
 /*
- * Append a RETURN for every LAN destination to the given chain. iface is
- * optional: tether rules match the client interface, local output rules do
- * not. The caller installs these before its REDIRECT/TPROXY/MARK rules.
- */
-static void add_lan_returns(int family, const char *table,
-                            const char *chain, const char *iface) {
-    const char *const *dst = family == 6 ? g_lan_v6_dst : g_lan_v4_dst;
-    size_t count = family == 6 ? LAN_V6_COUNT : LAN_V4_COUNT;
-    for (size_t i = 0; i < count; i++) {
-        const char *args[16];
-        size_t n = 0;
-        args[n++] = "-t";
-        args[n++] = table;
-        args[n++] = "-A";
-        args[n++] = chain;
-        if (iface != NULL) {
-            args[n++] = "-i";
-            args[n++] = iface;
-        }
-        args[n++] = "-d";
-        args[n++] = dst[i];
-        args[n++] = "-j";
-        args[n++] = "RETURN";
-        args[n] = NULL;
-        run_iptables(family, args);
-    }
-}
-
-/*
  * Per-UID rules are the bulk of every backend: a typical access list has
  * ~100 ranges, and installing one iptables/ip process per rule took 15-25
  * seconds. Batch them into `iptables-restore` / `ip -batch` so a backend
@@ -586,6 +557,50 @@ static void batch_add(struct batch_file *batch, const char *const *args) {
         fprintf(batch->file, "%s%s", i == 0 ? "" : " ", args[i]);
     }
     fputc('\n', batch->file);
+}
+
+/*
+ * Append a RETURN for every LAN destination to the given chain. iface is
+ * optional: tether rules match the client interface, local output rules do
+ * not. When batch is non-NULL the rules are queued in file order instead of
+ * being installed immediately, so the caller can keep a preceding DNS DNAT
+ * ahead of them. That order matters on REDIRECT/hybrid: Android resolves
+ * through the router (a LAN address), and a RETURN installed first would
+ * send :53 direct, bypassing the core's fake-IP and domain rules.
+ */
+static void add_lan_returns(int family, const char *table,
+                            const char *chain, const char *iface,
+                            struct batch_file *batch) {
+    const char *const *dst = family == 6 ? g_lan_v6_dst : g_lan_v4_dst;
+    size_t count = family == 6 ? LAN_V6_COUNT : LAN_V4_COUNT;
+    for (size_t i = 0; i < count; i++) {
+        const char *rule[16];
+        size_t n = 0;
+        rule[n++] = "-A";
+        rule[n++] = chain;
+        if (iface != NULL) {
+            rule[n++] = "-i";
+            rule[n++] = iface;
+        }
+        rule[n++] = "-d";
+        rule[n++] = dst[i];
+        rule[n++] = "-j";
+        rule[n++] = "RETURN";
+        rule[n] = NULL;
+        if (batch != NULL) {
+            batch_add(batch, rule);
+            continue;
+        }
+        const char *args[18];
+        size_t m = 0;
+        args[m++] = "-t";
+        args[m++] = table;
+        for (size_t k = 0; k < n; k++) {
+            args[m++] = rule[k];
+        }
+        args[m] = NULL;
+        run_iptables(family, args);
+    }
 }
 
 static bool batch_flush(struct batch_file *batch) {
@@ -2442,7 +2457,6 @@ static bool install_redir_rules(const char *port, const char *uid,
         log_msg("cannot exempt root from REDIRECT");
         ok = false;
     }
-    add_lan_returns(4, "nat", REDIR_CHAIN, NULL);
 
     struct batch_file nat_batch;
     bool nat_batched = batch_open(&nat_batch, "iptables-redir");
@@ -2492,6 +2506,16 @@ static bool install_redir_rules(const char *port, const char *uid,
         log_msg("DNS listen address unusable, DNS is not redirected: %s",
                 dns_listen == NULL ? "(null)" : dns_listen);
     }
+
+    /*
+     * The DNS DNATs above must stay ahead of these RETURNs. Android's
+     * resolver normally points at the router, which is a LAN destination:
+     * if the RETURN ran first, :53 would go straight to the LAN and the
+     * core's fake-IP/DNS rules would never see it. TCP REDIRECT is queued
+     * after the RETURNs, so LAN data still bypasses the proxy.
+     */
+    add_lan_returns(4, "nat", REDIR_CHAIN, NULL,
+                    nat_batched ? &nat_batch : NULL);
 
     if (g_access_range_count == 0) {
         log_msg("access control: no UIDs for TCP redirect");
@@ -2572,7 +2596,7 @@ static bool install_redir_rules(const char *port, const char *uid,
             run_iptables(4, quic_root) != 0) {
             quic_ok = false;
         }
-        add_lan_returns(4, "filter", QUIC_CHAIN, NULL);
+        add_lan_returns(4, "filter", QUIC_CHAIN, NULL, NULL);
         /*
          * Pure REDIRECT has no UDP proxy. If the core DNS listener was not
          * usable, the nat :53 DNAT above is absent and captured apps' UDP
@@ -3168,7 +3192,7 @@ static bool install_tproxy_rules(const char *uid, const char *port,
         ok = false;
     }
 
-    add_lan_returns(4, "mangle", TPROXY_CHAIN, NULL);
+    add_lan_returns(4, "mangle", TPROXY_CHAIN, NULL, NULL);
     /* When the nat DNAT is active it owns IPv4 DNS; return :53 here so the
      * query is not also marked for the transparent listener. Without the
      * DNAT the query would leave the device directly, so leave it marked:
@@ -3241,7 +3265,7 @@ static bool install_tproxy_rules(const char *uid, const char *port,
         log_msg("cannot exempt app uid %s/root from IPv6 TPROXY", uid);
         ok = false;
     }
-    add_lan_returns(6, "mangle", TPROXY_CHAIN, NULL);
+    add_lan_returns(6, "mangle", TPROXY_CHAIN, NULL, NULL);
     /* When the nat DNAT is active it owns IPv6 DNS; return :53 here so the
      * query is not also marked and handed to the transparent listener. When
      * it is not (no ip6tables nat), leave :53 marked: hev then proxies the
@@ -3421,10 +3445,10 @@ static void add_tether_bypasses(int family, const char *iface,
             run_iptables(4, dns_udp);
             run_iptables(4, dns_tcp);
         }
-        add_lan_returns(4, "mangle", TETHER_CHAIN, iface);
+        add_lan_returns(4, "mangle", TETHER_CHAIN, iface, NULL);
         return;
     }
-    add_lan_returns(6, "mangle", TETHER_CHAIN, iface);
+    add_lan_returns(6, "mangle", TETHER_CHAIN, iface, NULL);
 }
 
 /*

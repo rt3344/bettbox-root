@@ -308,6 +308,11 @@ for cidr in ::1/128 fe80::/10 fc00::/7 ff00::/8; do
 done
 before allow "iptables -w 2 -t nat -A BETTBOX_REDIR -d 192.168.0.0/16 -j RETURN" "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
 before allow "iptables -w 2 -t mangle -A BETTBOX_TPROXY -d 192.168.0.0/16 -j RETURN" "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10103-10103 -j MARK --set-mark 0x4b42"
+# DNS hijack must win over the LAN RETURN: Android resolves through the
+# router (a LAN address), and a RETURN installed first would send :53 direct,
+# bypassing fake-IP and every domain rule. Both DNS DNATs precede it.
+before allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 127.0.0.1:15353" "iptables -w 2 -t nat -A BETTBOX_REDIR -d 192.168.0.0/16 -j RETURN"
+before allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10103-10103 -j DNAT --to-destination 127.0.0.1:15353" "iptables -w 2 -t nat -A BETTBOX_REDIR -d 192.168.0.0/16 -j RETURN"
 has_not_fragment allow "BETTBOX_TETHER -i wlan+"
 has_not_fragment allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -j REDIRECT"
 has_not_fragment allow "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp -j MARK"

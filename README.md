@@ -81,7 +81,9 @@ TUN2SOCKS、TPROXY/hybrid 的 TCP/UDP 与 BPF2SOCKS 由 hev/bpf2socks 用
 REDIRECT、QUIC 拒绝链、TPROXY 与 tether 用 `RETURN`，BPF2SOCKS 写入
 原生 `bypassPrivateCidrsV4/V6`。被选中代理的 App 访问同一 Wi-Fi 下的
 NAS、打印机、路由器、投屏或 Tailscale 节点仍走本地网络，不会再被送进
-核心；UDP/443 的 QUIC 拒绝也不会误伤局域网内的 QUIC 服务。
+核心；UDP/443 的 QUIC 拒绝也不会误伤局域网内的 QUIC 服务。DNS 劫持优先
+于 LAN RETURN：发往路由器等局域网 DNS 的 `:53` 仍先 DNAT 到核心，
+fake-IP 与域名规则不受影响（root.74 修正顺序）。
 
 ### 热点 / USB 共享捕获（root.36）
 
