@@ -179,6 +179,19 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.64（2026-12-14），tag `root.64`：
+
+- TUN(ROOT)/TUN2SOCKS 的 IPv6 捕获改为 fail-closed：`ip -6 route replace
+  default` 失败时不再跳过访问规则，而是把捕获表指向
+  `unreachable default`，选中的应用流量被丢弃，不再落回物理网络泄漏。
+- 新增 `test-root-ipv6-failclose` 主机回归（stub `ip` 模拟路由失败/成功），
+  helper 与脚本两端都覆盖；旧代码对同一测试失败。
+- full `Bettbox-1.20.4-root.64-arm64-v8a.apk`，49075054 B，sha256
+  `d9c279e97be6bc5dbf58b1b7f6339299825b1daf07d7f0a81ee8f854a335c5c8`
+- slim `Bettbox-1.20.4-root.64-arm64-v8a-slim.apk`，49125121 B，sha256
+  `ac0e09bd16c81ab9ceff0ab237d6941499e181c70bc93d9d89cbe86719ff2481`
+- versionCode `2026120965`，cert SHA-256 `857b5056…1278b9`
+
 root.63（2026-12-14），tag `root.63`：
 
 - 修复 TUN(ROOT) 自 root.42 起 DNS 劫持失效：helper 的

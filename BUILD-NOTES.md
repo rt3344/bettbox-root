@@ -2269,6 +2269,55 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.64 — TUN 的 IPv6 捕获失败时改为黑洞（2026-12-14）
+
+`install_routes()`（TUN helper）和 `tun2socks.sh` 的 `do_up` 都把 IPv6
+默认路由与捕获规则串成 `route replace default && install rules`：只要
+`ip -6 route replace` 失败（接口刚重建、netlink 瞬时错误等），捕获规则
+就完全不被安装，选中的应用 UID 直接落回 netd 的物理 IPv6 默认路由，
+流量绕过隧道泄漏；helper 只记一行 "IPv6 routing not installed"。
+
+实现：
+
+- `helper/root-tun.c`：先尝试 IPv6 默认路由，无论成功与否都调用
+  `install_capture_rules(6)`；路由失败时向表 100 写入
+  `unreachable default`，捕获到的 IPv6 被丢弃而不是泄漏。
+- `0065`（`tun2socks.sh`）：`do_up` 同样拆开 `route && rules`，路由失败时
+  `ip -6 route replace unreachable default table 100` 后再装规则；
+  成功/黑洞分别记录日志。
+- `helper/tests/ipv6-failclose-test.c` +
+  `scripts/test-root-ipv6-failclose.sh`：用 stub `ip` 分别模拟
+  `-6 route replace default` 失败与成功，断言规则仍然安装、失败时表 100
+  有 unreachable default 且日志为 "IPv6 black-holed"、成功时没有
+  unreachable。
+- `.github/workflows/build.yml` 把该回归放到 `scripts/build.sh` 之后
+  （脚本半程需要打过补丁的 `work/Bettbox-*` 树），与其它 TUN2SOCKS
+  回归同组；README 补充 fail-closed 说明。
+
+验证（2026-12-14）：
+
+- `bash scripts/test-root-ipv6-failclose.sh` 通过；旧 helper/旧脚本对同一
+  测试均失败（回归证明）。
+- 主机回归 15 个脚本全绿（`test-notification.sh` 需要 APK，本地跳过）。
+- 公开仓库 CI run `49281768490`（head `2ef95ea`）全绿：build 用时 7m32s，
+  主机回归、Build、slim、TUN2SOCKS 回归与发布全部成功；首个 run
+  `49280965718` 因主机回归早于 `build.sh` 找不到 `work/` 树失败，已由
+  `2ef95ea` 调整步骤顺序。
+- 发布产物用 `scripts/verify-apk.sh` 复检：versionName
+  `1.20.4-root.64`，versionCode `2026120965`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign `-P 16 4`
+  通过，14 个库均满足 16 KB ELF 对齐；APK 内
+  `libbettbox-root-tunfd.so` 的 sha256 为 `b2e6eeb6…3e46`，与 root.63 的
+  `b3dc5459…d69b` 不同，确认打包的是新 helper。
+- full: `Bettbox-1.20.4-root.64-arm64-v8a.apk`，49075054 字节，sha256
+  `d9c279e97be6bc5dbf58b1b7f6339299825b1daf07d7f0a81ee8f854a335c5c8`。
+- slim（安装用）: `Bettbox-1.20.4-root.64-arm64-v8a-slim.apk`，49125121
+  字节，sha256
+  `ac0e09bd16c81ab9ceff0ab237d6941499e181c70bc93d9d89cbe86719ff2481`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- bot5 于 2026-12-14 12:16 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
+
 ## root.63 — 恢复 TUN(ROOT) 的 fake-IP DNS 劫持（2026-12-14）
 
 root.42 为修正 TPROXY/REDIRECT 的 DNS 家族归一化，把
