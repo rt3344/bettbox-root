@@ -190,6 +190,24 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.90（2026-12-14），tag `root.90`：
+
+- TPROXY 的 IPv6 TCP 守卫不再只探测第一个捕获区间：逐条回退会为每个
+  区间单独调用 ip6tables；后一个区间的通用 TCP REJECT 或 TCP/53 REJECT
+  （IPv6 DNS DNAT 不可用时）被以 0 接受却静默丢弃时，首个区间的探测仍然
+  通过，该应用的 IPv6 TCP 会走物理网络、完全绕过代理，TCP/53 还会明文
+  解析。现在用一次 `ip6tables -t filter -S BETTBOX_TPROXY6` 读取链，
+  要求每个区间都有通用 TCP REJECT，且在无 IPv6 DNS DNAT 时还有
+  TCP/53 REJECT；缺失时点名区间与 missing 掩码并拒绝启动。
+- 新增 `tproxy6rejectrange` / `tproxy6dnsrange` 场景主机回归；root.89
+  helper 在新断言上失败；iptables stub 支持按区间静默丢弃这两类 REJECT。
+- full `Bettbox-1.20.4-root.90-arm64-v8a.apk`，49082926 B，sha256
+  `f68fd2e56b024fc6cfa1910a0dcd1b3a110a82ecc609b005ce6787cf39054a11`
+- slim `Bettbox-1.20.4-root.90-arm64-v8a-slim.apk`，49133313 B，sha256
+  `9a7f4c5da9919aa2ca0cb4e777aad7c01fa8125076d7bbe11bde67add1b505bd`
+- versionCode `2026120991`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 22:57:17 / 22:57:23 UTC 分别发送 full 与 slim。
+
 root.89（2026-12-14），tag `root.89`：
 
 - TPROXY 主路径的 per-UID UDP MARK 不再只探测 IPv4 的第一个捕获区间，

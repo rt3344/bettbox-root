@@ -2269,6 +2269,47 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.90 — TPROXY IPv6 TCP 守卫的每个捕获区间都要 REJECT（2026-12-14）
+
+root.89 之后 TPROXY 的 UDP 路径已逐区间复核，但 IPv6 TCP guard 仍只用
+`-C` 探测第一个捕获区间的通用 TCP REJECT，以及 IPv6 DNS DNAT 不可用时
+的 TCP/53 REJECT。逐条回退会为每个区间单独调用 ip6tables；后一个区间的
+REJECT 被以 0 接受却静默丢弃时，首个区间的探测仍然通过，该应用的 IPv6
+TCP 会走物理网络，完全绕过代理；TCP/53 还会明文解析。
+
+实现：
+
+- `install_tproxy6_tcp_guard()` 改用 root.86 的
+  `reject_ranges_present(6, "filter", BETTBOX_TPROXY6, need)`：一次
+  `ip6tables -w 2 -t filter -S BETTBOX_TPROXY6` 读取链；`need` 恒含
+  通用 TCP REJECT，IPv6 DNS DNAT 不可用时再加 TCP/53；缺失时点名区间
+  与 missing 掩码，守卫仍以 `IPv6 TCP guard incomplete` 拒绝该后端。
+- root.89 之后 `first_access_range()` 再无调用者，删除。
+- 测试：`tproxy6rejectrange`（只丢第二区间的通用 TCP REJECT）、
+  `tproxy6dnsrange`（只丢第二区间的 TCP/53 REJECT）；iptables /
+  iptables-restore stub 支持按区间静默丢弃这两类规则；`nonat`、
+  `tproxy6nodns`、`tproxy6dnssilent` 的断言改为链列表。
+
+验证（2026-12-14）：
+
+- 红测：root.89 helper（`db5bf45`）上 `tproxy6rejectrange` 与
+  `tproxy6dnsrange` 均失败
+  （`install_tproxy_rules accepted a partially missing IPv6 TCP reject`）；
+  root.90 上通过，日志分别点名 `missing=0x1` 与 `missing=0x8` 的
+  `range=10103-10103`。root.89 的 `tproxyudprange` / `tproxyudp6range`
+  继续通过。
+- 全量 11 项主机回归全部通过；修改的测试脚本 shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过（sha256 `da688a5b36147fd08759f62482aa99f5192670ba3d45aa30161f1f238c6430e0`）。
+- CI run `49412013395`（head `0664a25`）全绿：check job `22:45:10–22:45:15`；
+  build job `22:45:17–22:54:56`。
+- 产物复检：full `49082926` B，sha256 `f68fd2e56b024fc6cfa1910a0dcd1b3a110a82ecc609b005ce6787cf39054a11`；
+  slim `49133313` B，sha256 `9a7f4c5da9919aa2ca0cb4e777aad7c01fa8125076d7bbe11bde67add1b505bd`；versionName
+  `1.20.4-root.90`，versionCode `2026120991`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `7ba7395dc192c4e2be007ea105b27007eb477c0ad91b64bdcccaff63276e95c4`。
+- bot5 于 `22:57:17 / 22:57:23 UTC` 分别发送 full 与 slim。
+
 ## root.89 — TPROXY 主 UDP MARK 的每个捕获区间都要在内核里（2026-12-14）
 
 root.88 复核了 DNS 兜底 MARK，但 TPROXY 主路径的 per-UID UDP MARK 仍只用
