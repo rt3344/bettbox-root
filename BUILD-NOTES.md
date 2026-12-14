@@ -2269,6 +2269,58 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.77 — IPv6 DNS 失效保护优先于 LAN RETURN（2026-12-14）
+
+root.75 把 IPv4 的 DNS 失效保护提前到 LAN RETURN 之前，但两个 IPv6 filter
+guard 仍然先放行 `fe80::/10` 与 `fc00::/7`，再执行 DNS 规则。没有 IPv6 DNS
+DNAT 时（内核缺少 ip6tables nat，或只提供了 IPv4 DNS relay），被选中 App
+发往路由器的 IPv6 DNS 会先命中 LAN RETURN，以明文直连：
+
+- 纯 REDIRECT 的 `BETTBOX_REDIR6` 里，按 UID 的 UDP/53 `REJECT` 排在
+  link-local/ULA RETURN 之后，失效保护被遮住；
+- TPROXY/hybrid 的 `BETTBOX_TPROXY6` 里，缺少 IPv6 DNS DNAT 时 TCP/53
+  没有专门的拒绝规则；通用 TCP `REJECT` 同样排在 LAN RETURN 之后。
+
+实现：
+
+- `helper/root-tun.c`：
+  - `install_redir_ipv6_guard()` 把按 UID 的 UDP/53 `REJECT` 放入 guard
+    batch 的最前面（loopback RETURN 之后），随后才是
+    `fe80::/10`/`fc00::/7`/`ff00::/8` 的 RETURN 与通用 TCP、UDP/443
+    `REJECT`；仍保持单个 `iptables-restore` 批次，LAN 服务与 LAN QUIC
+    继续直连。
+  - `install_tproxy6_tcp_guard()` 接收 `dns6_hijack`：DNAT 不可用时先批量
+    写入按 UID 的 TCP/53 `REJECT`，再写 LAN RETURN 与通用 TCP `REJECT`；
+    DNAT 可用时维持原规则。新增对首个捕获 UID 的 `-C` 校验，规则被静默
+    丢弃时记录 `IPv6 DNS reject guard incomplete; refusing to let TCP :53
+    bypass the LAN RETURN` 并拒绝后端。
+- `helper/tests/access-rules-test.c` 新增 `redir6ok`、`tproxy6nodns`、
+  `tproxy6dnssilent` 三个场景；`scripts/test-root-access.sh` 新增
+  `T2S_SILENT_TPROXY6_DNS` stub 与顺序/`-C` 断言，并让 stub 的 `-C`
+  能识别 `-I <builtin> 1` 挂载的链。
+
+验证（2026-12-14）：
+
+- 新断言在 root.76 helper 上失败（`nonat` 缺 IPv6 TCP/53 REJECT），
+  root.77 helper 上通过；`test-root-access`、`test-rule-batching`、
+  `test-root-capture-policy`、`test-root-ipv6-failclose`、
+  `test-tether-clients`、`test-root-uid`、`test-tun2socks-dns`、
+  `test-tun2socks-batch`、`test-root-dns6`、`test-stale-listener`、
+  `test-tether-sysctl` 全部通过；shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过。
+- CI run `49360645818`（head `227fba1`）全绿：check job 18:28:48 →
+  18:28:50 UTC；build job 18:28:53 → 18:36:39（7m46s）。
+- 产物复检：full 49,080,270 B，sha256
+  `f3c07c451c6a2801410cffbbaac6cdf51181a0fdd35a8831b47df5f39b9d530a`；
+  slim 49,133,313 B，sha256
+  `9f7d57d45c03a0d6f551e3b2e8880916c54d5aef4c5210fe67898ee7d71ba374`；
+  versionName `1.20.4-root.77`，versionCode `2026120978`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `973284d55299f2f893d0f1aec078ad2d2e514278961b16b6cd86c064fda2755c`，与
+  root.76 的 `cad849e7…9f56` 不同，确认打包的是新 helper。
+- bot5 于 2026-12-14 18:37:15 / 18:37:18 UTC 分别发送 slim 与 full。
+
 ## root.76 — DNS 回退规则也要过内核 `-C` 校验（2026-12-14）
 
 root.75 把 TPROXY 与 tether 的 DNS 回退规则提到 LAN RETURN 之前，但只信任

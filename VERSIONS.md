@@ -183,6 +183,20 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.77（2026-12-14），tag `root.77`：
+
+- 修复 IPv6 filter guard 的 DNS 顺序：`BETTBOX_REDIR6` 先按 UID REJECT
+  UDP/53，再放行 `fe80::/10` 与 `fc00::/7`；TPROXY/hybrid 在缺少 IPv6
+  DNS DNAT 时先 REJECT 按 UID 的 TCP/53，并用 `-C` 校验规则确实进入内核，
+  避免被 LAN RETURN 放行明文解析。局域网 TCP 服务与 UDP/443 仍直连。
+- 新增 `redir6ok`、`tproxy6nodns`、`tproxy6dnssilent` 主机回归与
+  `-C` 顺序断言，root.76 helper 在新断言上失败。
+- full `Bettbox-1.20.4-root.77-arm64-v8a.apk`，49080270 B，sha256
+  `f3c07c451c6a2801410cffbbaac6cdf51181a0fdd35a8831b47df5f39b9d530a`
+- slim `Bettbox-1.20.4-root.77-arm64-v8a-slim.apk`，49133313 B，sha256
+  `9f7d57d45c03a0d6f551e3b2e8880916c54d5aef4c5210fe67898ee7d71ba374`
+- versionCode `2026120978`，cert SHA-256 `857b5056…1278b9`
+
 root.76（2026-12-14），tag `root.76`：
 
 - 补上 root.75 DNS 回退规则的内核校验：TPROXY 的回退 MARK 与 tether 的
