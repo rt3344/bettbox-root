@@ -101,7 +101,8 @@ int main(int argc, char **argv) {
      */
     bool silent_dnat = strcmp(mode, "redirsilentnat") == 0 ||
                        strcmp(mode, "tproxysilentnat") == 0 ||
-                       strcmp(mode, "tethersilentnat") == 0;
+                       strcmp(mode, "tethersilentnat") == 0 ||
+                       strcmp(mode, "tunsilentnat") == 0;
     if (silent_dnat) {
         setenv("T2S_SILENT_DNAT", "1", 1);
     }
@@ -268,6 +269,28 @@ int main(int argc, char **argv) {
          * fails instead of starting a backend with plaintext DNS.
          */
         install_tether_rules("7896", "127.0.0.1:15353", "off", "");
+    } else if (strcmp(mode, "tunsilentnat") == 0 ||
+               strcmp(mode, "tunok") == 0) {
+        /*
+         * TUN (ROOT) installs the fake-DNS DNAT from install_routes(). A
+         * silently dropped rule used to be ignored: the helper still wrote
+         * its ready file, fake-IP stopped working, and captured apps' DNS
+         * to a LAN resolver left through the throw route in plaintext.
+         * install_routes() must report the failure so cmd_run() can refuse
+         * to start and the supervisor can fall back.
+         */
+        bool rc = install_routes("bbtun0", "fdfe:dcba:9876::1/126",
+                                 "10123", "198.51.100.2",
+                                 "fdfe:dcba:9876::2");
+        if (strcmp(mode, "tunsilentnat") == 0 && rc) {
+            fprintf(stderr, "install_routes accepted a silently missing "
+                    "DNS DNAT\n");
+            return 1;
+        }
+        if (strcmp(mode, "tunok") == 0 && !rc) {
+            fprintf(stderr, "install_routes rejected a complete DNS DNAT\n");
+            return 1;
+        }
     } else {
         if (strcmp(mode, "empty") != 0) {
             install_capture_rules(4);

@@ -1875,7 +1875,7 @@ static bool install_capture_rules(int family) {
     return ok;
 }
 
-static void install_routes(const char *name, const char *ipv6,
+static bool install_routes(const char *name, const char *ipv6,
                            const char *uid, const char *dns,
                            const char *dns6) {
     /*
@@ -1940,14 +1940,30 @@ static void install_routes(const char *name, const char *ipv6,
         log_msg("IPv6 capture rules not installed");
     }
 
+    /*
+     * The in-tunnel fake DNS is the only reason the core answers queries
+     * with fake-IPs. install_dns_chain() already probes the kernel because
+     * some iptables builds accept the DNAT rules and drop them; ignoring
+     * its result used to leave the helper "ready" with captured apps'
+     * :53 still on the physical path (LAN resolvers hit the throw routes).
+     * Refuse to start so the supervisor falls back to another backend.
+     */
+    bool dns_ok = true;
     if (dns != NULL && dns[0] != '\0') {
-        install_dns_chain(4, uid, dns);
+        if (!install_dns_chain(4, uid, dns)) {
+            log_msg("TUN IPv4 DNS hijack incomplete; refusing to start");
+            dns_ok = false;
+        }
     }
     if (ipv6 != NULL && ipv6[0] != '\0' && dns6 != NULL && dns6[0] != '\0') {
-        install_dns_chain(6, uid, dns6);
+        if (!install_dns_chain(6, uid, dns6)) {
+            log_msg("TUN IPv6 DNS hijack incomplete; refusing to start");
+            dns_ok = false;
+        }
     }
 
     dump_routing_state(uid);
+    return dns_ok;
 }
 
 static void monitor_app(pid_t app_pid) {
@@ -4611,7 +4627,9 @@ static int cmd_run(int argc, char **argv) {
         fail("timed out waiting for the core to start");
     }
 
-    install_routes(tun_name, ipv6, uid, dns, dns6);
+    if (!install_routes(tun_name, ipv6, uid, dns, dns6)) {
+        fail("cannot verify TUN DNS hijack; refusing to start");
+    }
 
     char ready_path[PATH_MAX];
     snprintf(ready_path, sizeof(ready_path), "%s/root-tun.ready", g_work);

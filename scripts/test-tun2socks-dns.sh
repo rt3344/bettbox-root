@@ -28,7 +28,18 @@ mkdir -p "$TMP/bin" "$TMP/work"
 for cmd in iptables ip6tables; do
   cat > "$TMP/bin/$cmd" <<'EOF'
 #!/bin/sh
-printf '%s %s\n' "$(basename "$0")" "$*" >> "$T2S_LOG"
+name=$(basename "$0")
+printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
+# Answer -C probes from the rules the stubs actually accepted. A DNAT that
+# returned 0 but was never written (T2S_SILENT_DNAT) is reported absent,
+# which is what the kernel verification added in root.79 must catch.
+case " $* " in
+  *" -C "*)
+    probe=$(printf '%s' "$*" | sed 's/ -C / -A /')
+    if grep -Fqx -- "$name $probe" "$T2S_LOG"; then exit 0; fi
+    exit 1
+    ;;
+esac
 exit 0
 EOF
   chmod +x "$TMP/bin/$cmd"
@@ -43,21 +54,50 @@ for cmd in iptables-restore ip6tables-restore; do
 prefix=iptables
 case "$(basename "$0")" in ip6tables-restore) prefix=ip6tables ;; esac
 printf 'RESTORE %s\n' "$prefix" >> "$T2S_LOG"
+table=""
 for last; do :; done
 while IFS= read -r line; do
-  case "$line" in ''|'*'*|COMMIT) continue ;; esac
-  printf '%s %s\n' "$prefix" "$line" >> "$T2S_LOG"
+  case "$line" in
+    \**) table=${line#\*} ;;
+    ''|COMMIT) ;;
+    *)
+      if [ "${T2S_SILENT_DNAT:-0}" = 1 ]; then
+        case "$line" in *" -j DNAT "*) continue ;; esac
+      fi
+      printf '%s -w 2 -t %s %s\n' "$prefix" "$table" "$line" >> "$T2S_LOG"
+      ;;
+  esac
 done < "$last"
 exit 0
 EOF
   chmod +x "$TMP/bin/$cmd"
 done
 
+# do_up() installs the policy routes through the same script; keep an `ip`
+# stub so the new kernel-verification failure can be driven end to end.
+cat > "$TMP/bin/ip" <<'EOF'
+#!/bin/sh
+printf 'ip %s\n' "$*" >> "$T2S_LOG"
+case " $* " in
+  *" link show "*) echo "2: bbtun0: <UP> mtu 9000"; exit 0 ;;
+  *" -batch "*)
+    family=4
+    case " $* " in *" -6 "*) family=6 ;; esac
+    for last; do :; done
+    while IFS= read -r line; do
+      [ -n "$line" ] && printf 'ip %s%s\n' "$family" "$line" >> "$T2S_LOG"
+    done < "$last"
+    ;;
+esac
+exit 0
+EOF
+chmod +x "$TMP/bin/ip"
+
 # Keep every helper definition and drop the command dispatch at the bottom.
 awk '/^case "\$\{1:-\}" in/{exit} {print}' "$SCRIPT" > "$TMP/functions.sh"
 
 run_case() {
-  local name=$1 dns=$2 dns6=$3 action=${4:-install_dns_rules}
+  local name=$1 dns=$2 dns6=$3 action=${4:-install_dns_rules} silent=${5:-0} rc=0
   : > "$TMP/log"
   : > "$TMP/work/root.log"
   {
@@ -68,8 +108,10 @@ run_case() {
     printf "BB_DNS6='%s'\n" "$dns6"
     echo "$action"
   } > "$TMP/case.sh"
-  T2S_LOG="$TMP/log" PATH="$TMP/bin:$PATH" sh "$TMP/case.sh"
+  T2S_LOG="$TMP/log" T2S_SILENT_DNAT="$silent" PATH="$TMP/bin:$PATH" \
+    sh "$TMP/case.sh" || rc=$?
   printf '%s\n' "$name"
+  return "$rc"
 }
 
 set_ranges() {
@@ -146,5 +188,80 @@ run_case "down removes both" "127.0.0.1:15353" "[::1]:15353" remove_dns_rules
 assert_has "down removes both" '^iptables .* -D OUTPUT -j BETTBOX_T2S_DNS$'
 assert_has "down removes both" '^ip6tables .* -D OUTPUT -j BETTBOX_T2S_DNS6$'
 assert_has "down removes both" '^ip6tables .* -X BETTBOX_T2S_DNS6$'
+
+# A DNAT accepted with exit 0 but never written must fail install_dns_rules.
+set_ranges "10101-10101"
+if run_case "silent dnats" "127.0.0.1:15353" "[::1]:15353" install_dns_rules 1; then
+  echo "FAIL [silent dnats]: install_dns_rules accepted a silently missing DNAT" >&2
+  cat "$TMP/log" >&2
+  exit 1
+fi
+assert_has "silent dnats" '^iptables .* -C BETTBOX_T2S_DNS .* --uid-owner 10101-10101 -j DNAT --to-destination 127\.0\.0\.1:15353$'
+assert_has "silent dnats" '^ip6tables .* -C BETTBOX_T2S_DNS6 .* --uid-owner 10101-10101 -j DNAT --to-destination \[::1\]:15353$'
+grep -q 'cannot verify DNS :53 redirect' "$TMP/work/root.log" || {
+  echo "FAIL [silent dnats]: missing IPv4 verification error" >&2
+  cat "$TMP/work/root.log" >&2
+  exit 1
+}
+grep -q 'cannot verify IPv6 DNS :53 redirect' "$TMP/work/root.log" || {
+  echo "FAIL [silent dnats]: missing IPv6 verification error" >&2
+  cat "$TMP/work/root.log" >&2
+  exit 1
+}
+
+# do_up() must propagate that failure: no ready file, an error status for
+# the app, and the half-installed rules removed before it exits.
+run_dns_up() {
+  local name=$1 silent=$2 rc=0
+  : > "$TMP/log"
+  : > "$TMP/work/root.log"
+  rm -f "$TMP/work/root-t2s.ready" "$TMP/work/root.status"
+  {
+    echo ". '$TMP/functions.sh'"
+    echo "BB_WORK='$TMP/work'"
+    echo "BB_UID=10123"
+    echo "BB_V6='fdfe:dcba:9876::1/126'"
+    echo "BB_DNS='127.0.0.1:15353'"
+    echo "BB_DNS6='[::1]:15353'"
+    echo "do_up bbtun0"
+  } > "$TMP/case.sh"
+  T2S_LOG="$TMP/log" T2S_SILENT_DNAT="$silent" PATH="$TMP/bin:$PATH" \
+    sh "$TMP/case.sh" || rc=$?
+  printf '%s\n' "$name"
+  return "$rc"
+}
+
+if run_dns_up "up silent dnats" 1; then
+  echo "FAIL [up silent dnats]: do_up accepted a silently missing DNAT" >&2
+  cat "$TMP/log" >&2
+  exit 1
+fi
+[ ! -e "$TMP/work/root-t2s.ready" ] || {
+  echo "FAIL [up silent dnats]: ready file written after DNS failure" >&2
+  exit 1
+}
+grep -q 'ERROR: cannot verify DNS :53 redirect; refusing to start TUN2SOCKS' \
+  "$TMP/work/root.status" || {
+  echo "FAIL [up silent dnats]: missing root.status error" >&2
+  cat "$TMP/work/root.status" 2>/dev/null >&2
+  exit 1
+}
+
+if ! run_dns_up "up complete dnats" 0; then
+  echo "FAIL [up complete dnats]: do_up rejected a complete DNS DNAT" >&2
+  cat "$TMP/log" >&2
+  cat "$TMP/work/root.log" >&2
+  exit 1
+fi
+[ -f "$TMP/work/root-t2s.ready" ] || {
+  echo "FAIL [up complete dnats]: do_up did not write the ready file" >&2
+  cat "$TMP/work/root.log" >&2
+  exit 1
+}
+grep -q 'DNS :53 redirected to 127.0.0.1:15353' "$TMP/work/root.log" || {
+  echo "FAIL [up complete dnats]: missing IPv4 redirect log" >&2
+  cat "$TMP/work/root.log" >&2
+  exit 1
+}
 
 echo "test-tun2socks-dns: all checks passed"

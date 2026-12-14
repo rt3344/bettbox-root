@@ -170,7 +170,9 @@ has "access cleanup" "RULE6 rule del pref 8923"
 write_ranges
 run_action "install_dns_ranges 4 BETTBOX_T2S_DNS 127.0.0.1:15353"
 [ "$(count '^RESTORE4 ')" -eq 1 ] || fail "dns v4" "expected 1 restore4 call"
-[ "$(count '^IPT4 ')" -eq 0 ] || fail "dns v4" "used direct iptables calls"
+[ "$(count '^IPT4 .* -j DNAT$')" -eq 0 ] || fail "dns v4" "used direct iptables -A calls"
+[ "$(count '^IPT4 .* -C BETTBOX_T2S_DNS ')" -eq 2 ] ||
+  fail "dns v4" "expected 2 kernel -C probes, got $(count '^IPT4 .* -C BETTBOX_T2S_DNS ')"
 [ "$(count '^IRULE4 ')" -eq $((RANGES_COUNT * 2)) ] ||
   fail "dns v4" "expected $((RANGES_COUNT * 2)) rules, got $(count '^IRULE4 ')"
 has "dns v4" "IRULE4 -A BETTBOX_T2S_DNS -p udp --dport 53 -m owner --uid-owner 1023-1023 -j DNAT --to-destination 127.0.0.1:15353"
@@ -178,7 +180,9 @@ has "dns v4" "IRULE4 -A BETTBOX_T2S_DNS -p udp --dport 53 -m owner --uid-owner 1
 # --- DNS IPv6: one restore file, same contents on the IPv6 chain. ----------
 run_action "install_dns_ranges 6 BETTBOX_T2S_DNS6 [::1]:15353"
 [ "$(count '^RESTORE6 ')" -eq 1 ] || fail "dns v6" "expected 1 restore6 call"
-[ "$(count '^IPT6 ')" -eq 0 ] || fail "dns v6" "used direct ip6tables calls"
+[ "$(count '^IPT6 .* -j DNAT$')" -eq 0 ] || fail "dns v6" "used direct ip6tables -A calls"
+[ "$(count '^IPT6 .* -C BETTBOX_T2S_DNS6 ')" -eq 2 ] ||
+  fail "dns v6" "expected 2 kernel -C probes, got $(count '^IPT6 .* -C BETTBOX_T2S_DNS6 ')"
 [ "$(count '^IRULE6 ')" -eq $((RANGES_COUNT * 2)) ] ||
   fail "dns v6" "expected $((RANGES_COUNT * 2)) rules, got $(count '^IRULE6 ')"
 has "dns v6" "IRULE6 -A BETTBOX_T2S_DNS6 -p tcp --dport 53 -m owner --uid-owner 1000-1000 -j DNAT --to-destination [::1]:15353"
@@ -192,7 +196,7 @@ T2S_FAIL_BATCH=1 run_action "install_access_rules 4"
 # --- Fallback 2: restore helper rejected; direct iptables replay applies. --
 T2S_FAIL_RESTORE=1 run_action "install_dns_ranges 4 BETTBOX_T2S_DNS 127.0.0.1:15353"
 [ "$(count '^RESTORE4 ')" -eq 1 ] || fail "restore fallback" "restore was not attempted"
-[ "$(count '^IPT4 .* -j DNAT')" -eq $((RANGES_COUNT * 2)) ] ||
+[ "$(count '^IPT4 .* -A .* -j DNAT')" -eq $((RANGES_COUNT * 2)) ] ||
   fail "restore fallback" "fallback did not replay every rule"
 
 echo "test-tun2socks-batch: all checks passed"

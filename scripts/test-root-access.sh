@@ -654,4 +654,24 @@ run_mode tethersilentnat
 err_has tethersilentnat "tether DNS DNAT verification failed; refusing to bypass DNS"
 has tethersilentnat "iptables -w 2 -t nat -I PREROUTING 1 -j BETTBOX_TETHER_DNS"
 
+# ---------------------------------- TUN(ROOT) DNS DNAT silently dropped
+# TUN sends the fake-DNS DNAT into its own tunnel. When iptables accepts the
+# rules and drops them, the helper used to report ready anyway: fake-IP was
+# gone and captured apps' :53 to a LAN resolver left through the throw route
+# in plaintext. install_routes() must fail, so cmd_run() exits before writing
+# root-tun.ready and the supervisor falls back to another backend.
+run_mode tunok
+err_not_has tunok "TUN IPv4 DNS hijack incomplete"
+err_not_has tunok "TUN IPv6 DNS hijack incomplete"
+has tunok "iptables -w 2 -t nat -C BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 198.51.100.2:53"
+has tunok "ip6tables -w 2 -t nat -C BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination [fdfe:dcba:9876::2]:53"
+
+run_mode tunsilentnat
+err_has tunsilentnat "TUN IPv4 DNS hijack incomplete; refusing to start"
+err_has tunsilentnat "TUN IPv6 DNS hijack incomplete; refusing to start"
+has tunsilentnat "iptables -w 2 -t nat -C BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 198.51.100.2:53"
+has tunsilentnat "ip6tables -w 2 -t nat -C BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination [fdfe:dcba:9876::2]:53"
+has_not_fragment tunsilentnat "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT"
+has_not_fragment tunsilentnat "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT"
+
 echo "test-root-access: all checks passed"

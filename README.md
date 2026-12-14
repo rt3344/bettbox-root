@@ -11,7 +11,9 @@ Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游
   Clash 核心。核心自己的 TUN 栈、fake-IP、DNS 劫持和规则全部复用；helper
   在 nat OUTPUT 把 IPv4/IPv6 的 :53 DNAT 到隧道内的 fake DNS 地址
   （`198.51.100.2` / `fdfe:dcba:9876::2`，不带端口时按 :53 处理），核心
-  TUN 栈据此返回 fake-IP；IPv6 捕获路由安装失败时捕获表改用
+  TUN 栈据此返回 fake-IP；两族 DNAT 安装后都用内核 `-C` 复核，规则缺失或
+  被静默丢弃时 helper 不写 ready 文件并退出，由捕获策略回退到下一后端，
+  避免 fake-IP 失效后查询直连（root.79）；IPv6 捕获路由安装失败时捕获表改用
   `unreachable default`，流量被丢弃而不是绕过隧道走物理网络；连接
   列表的进程/应用图标也通过 root shell 读取 `/proc/net` 的 UID 映射还原。
   查找先按完整四元组匹配，再按源地址/端口兜底；TIME_WAIT 等 inode 0 的
@@ -21,7 +23,9 @@ Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游
   DNS 当普通 SOCKS UDP 转发，因此脚本额外在 nat OUTPUT 把 IPv4/IPv6 的 :53
   DNAT 到核心 DNS 监听（默认 `127.0.0.1:15353`；IPv6 走核心在
   `[::1]:15353` 上的中继，仅绑定回环地址），fake-IP 才生效；只有核心 DNS
-  真正绑定后才安装该规则，避免把 DNS 指到未监听的端口。hev 同样用
+  真正绑定后才安装该规则，避免把 DNS 指到未监听的端口；安装后对首个捕获
+  区间做 UDP/TCP `-C` 复核，规则未真正进内核时拒绝启动，访问列表为空则只
+  记录 fake-IP 不可用、不影响启动（root.79）。hev 同样用
   `NETLINK_SOCK_DIAG` 解析原 socket 的 UID，以 `uid:<数字 UID>:<令牌>`
   认证，UID 与 PROCESS-NAME 规则可用。
 - **REDIRECT (ROOT)**（`rootModeType=redir`）：核心在本进程绑定 redir
@@ -94,7 +98,10 @@ RETURN 静默放行（root.76）。IPv6 的两个 filter guard 同样把 DNS 失
 `fe80::/10` 与 `fc00::/7`（root.77）。纯 REDIRECT 的 `BETTBOX_REDIR6` 还会
 在 LAN RETURN 前按 UID REJECT TCP/53，并用 `-C` 校验该规则，确保 UDP 被拒
 后解析器的 TCP 重试也不会明文直连，同时保留局域网其他 TCP 服务与 UDP/443
-直连（root.78）。
+直连（root.78）。TUN (ROOT) 与 TUN2SOCKS 的 fake-DNS `:53` DNAT 也做内核
+`-C` 复核：TUN 两族 DNAT 任一缺失即拒绝写 ready 并由捕获策略回退，
+TUN2SOCKS 在访问列表非空时拒绝启动，避免 iptables 返回成功但规则未落地后
+查询经 LAN 直连（root.79）。
 
 ### 热点 / USB 共享捕获（root.36）
 
