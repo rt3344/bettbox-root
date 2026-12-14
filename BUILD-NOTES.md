@@ -2269,6 +2269,56 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.70 — 双栈 IPv6 guard 失败时拒绝启动，IPv4-only 仍 best-effort（2026-12-14）
+
+纯 REDIRECT 的 `install_redir_ipv6_guard()` 会 `REJECT` 捕获应用的 IPv6
+TCP、QUIC 与 DNS，但 `install_redir_rules()` 直接丢弃返回值：guard 装不上
+时 IPv4 REDIRECT 照常启动。双栈网络里浏览器会选择 IPv6 直连，页面能打开，
+连接页却看不到；这与 root.65–root.69 修掉的泄漏同类。
+
+实现：
+
+- `helper/root-tun.c`：新增 `host_has_ipv6()`，读 `/proc/net/if_inet6` 的
+  scope 00（全局，含 ULA），跳过 `lo`；链路本地 `fe80::` 不算，IPv4-only
+  Wi-Fi 上也有它。guard 失败且存在捕获区间时：
+  - 有全局 IPv6：`ok = false`，日志 `IPv6 guard incomplete; refusing to
+    start REDIRECT while IPv6 is present`，由 supervisor 回退 TUN2SOCKS；
+  - 只有链路本地：日志 `IPv6 guard unavailable; no global IPv6 address`，
+    IPv4 REDIRECT 继续启动；
+  - 无捕获 UID：日志 `IPv6 guard unavailable (no captured UIDs)`，不阻塞。
+- 同函数的内核校验补上第一个捕获区间的 UDP/53 `REJECT`（原先只校验 TCP
+  与 UDP/443），与 root.68/root.69 的「不信退出码」一致。
+- `helper/tests/access-rules-test.c` + `scripts/test-root-access.sh`：新增
+  `T2S_NO_REDIR6_GUARD` 桩与 `redir6guardfail` / `redir6guardfail4` 两个
+  模式，测试通过 `-DIPV6_ADDR_PATH` 指向 fixture：
+  - `redir6guardfail` 用 `2001:db8::1`（scope 00）断言拒绝启动、
+    `install_redir_rules()` 返回 false、且 IPv4 TCP REDIRECT 仍在；
+  - `redir6guardfail4` 只有 `fe80::1`（scope 20）断言不拒绝、返回 true，
+    IPv4 REDIRECT 正常。
+- `test-root-access.sh` 的 `run_mode` 现在会检查测试二进制退出码，错误的
+  fail-close 判断不再被静默忽略。
+
+验证（2026-12-14）：
+
+- 15 项 host 回归全部通过；新测试在 root.69 helper 上打印
+  `install_redir_rules accepted an incomplete IPv6 guard while IPv6 is
+  present` 并失败，确认判据能抓住旧行为。
+- CI run `49325295661`（head `35158f5`）全绿：check job 15:43:10 →
+  15:43:15 UTC；build job 15:43:18 → 15:51:07（7m49s）。
+- 发布产物用 `scripts/verify-apk.sh` 复检：versionName `1.20.4-root.70`，
+  versionCode `2026120971`，native-code 仅 `arm64-v8a`，v2 签名，
+  zipalign `-P 16 4` 通过，14 个库满足 16 KB ELF 对齐；APK 内
+  `libbettbox-root-tunfd.so` 的 sha256 为
+  `a35be4607af296df035b05a0a33a3937e5c2f1628c02f84d312b5997e029e154`，
+  与 root.69 的 `07f09b4c…d714` 不同。
+- full: `Bettbox-1.20.4-root.70-arm64-v8a.apk`，49076862 字节，sha256
+  `b6eb66778e627e1e833375bc3c35cd72c11489f354c9003689a4ab6782e26a91`。
+- slim（安装用）: `Bettbox-1.20.4-root.70-arm64-v8a-slim.apk`，
+  49129217 字节，sha256
+  `a11a5dcac731790d73ef0ac1857471ffa747cc7e65e56beb98f5954929963484`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过。
+- bot5 于 2026-12-14 15:56:31 / 15:56:33 UTC 分别发送 full 与 slim。
+
 ## root.69 — QUIC 与 IPv6 TCP 防护装不上时拒绝启动（2026-12-14）
 
 root.68 把 DNS DNAT 改成以内核 `-C` 校验为准，但同一类「命令返回成功而规则

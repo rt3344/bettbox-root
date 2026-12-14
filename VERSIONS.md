@@ -180,6 +180,21 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.70（2026-12-14），tag `root.70`：
+
+- 纯 REDIRECT 的 IPv6 guard 在存在全局 IPv6 地址时安装或校验失败，不再
+  带着 IPv4-only 规则继续启动：拒绝启动并回退 TUN2SOCKS，避免捕获应用的
+  IPv6 TCP/QUIC/DNS 直连；只有 `fe80::` 链路本地地址的 IPv4-only 网络仍
+  按 best-effort 启动。
+- guard 的内核校验补上 UDP/53 `REJECT`；`test-root-access` 新增
+  `redir6guardfail`/`redir6guardfail4`，root.69 helper 在拒绝用例上失败。
+- full `Bettbox-1.20.4-root.70-arm64-v8a.apk`，49076862 B，sha256
+  `b6eb66778e627e1e833375bc3c35cd72c11489f354c9003689a4ab6782e26a91`
+- slim `Bettbox-1.20.4-root.70-arm64-v8a-slim.apk`，49129217 B，sha256
+  `a11a5dcac731790d73ef0ac1857471ffa747cc7e65e56beb98f5954929963484`
+- versionCode `2026120971`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 15:56:31 / 15:56:33 UTC 分别发送 full 与 slim。
+
 root.69（2026-12-14），tag `root.69`：
 
 - 纯 REDIRECT 的 UDP/443 QUIC 拒绝链建立或内核校验失败时，不再带病启动：
