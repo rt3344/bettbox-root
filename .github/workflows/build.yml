@@ -36,6 +36,7 @@ jobs:
         id: upstream
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_ROOT_REV: ${{ inputs.root_rev }}
         run: |
@@ -71,6 +72,7 @@ jobs:
         id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           INPUT_ROOT_REV: ${{ inputs.root_rev }}
           TAG: ${{ steps.upstream.outputs.tag }}
           RELEASE_TAG: ${{ steps.upstream.outputs.release_tag }}
