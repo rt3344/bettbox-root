@@ -2269,6 +2269,67 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.68 — DNS DNAT 以内核校验为准，静默丢规则时保持 fail-close（2026-12-14）
+
+`install_dns_chain()` 与 REDIRECT/热点 nat 链的 `:53` DNAT 都只看 iptables
+退出码，但同一文件在 TCP/QUIC 规则上已经写明：部分 iptables 会返回成功而
+规则并不存在。DNAT 静默缺失时，`dns_installed` / `g_redir_dns_installed`
+仍为 true：
+
+- 纯 REDIRECT 会跳过 root.67 的 UDP/53 `REJECT`，捕获应用的明文 DNS 直连；
+- TPROXY/hybrid 会把 `:53 RETURN` 出捕获链，IPv4/IPv6 DNS 直连；
+- 热点在 mangle 里先 `RETURN` :53，再安装 nat DNAT；DNAT 静默缺失时客户端
+  DNS 直连。
+
+实现：
+
+- `helper/root-tun.c`：DNS DNAT 批量写入后，对第一个捕获区间的 UDP/TCP
+  规则做内核 `-C` 校验（批量是事务性的，首条不存在即整批不可信）。校验
+  失败时 `install_dns_chain()` 返回 false，REDIRECT 链的 `dns_installed`
+  置 false：
+  - 纯 REDIRECT 因此安装 root.67 的 UDP/53 `REJECT`；拒绝规则仍无法确认
+    时启动失败，由 supervisor 回退 TUN2SOCKS；
+  - 纯 TPROXY/hybrid 不再 `RETURN` :53，查询留在 MARK 捕获路径里由 hev
+    当普通 UDP 代理；
+  - 热点 `install_tether_dns_guard()` 返回 false，`cmd_tether()` 拒绝启动
+    热点后端，而不是带着明文 DNS 继续。
+- `helper/tests/access-rules-test.c` + `scripts/test-root-access.sh`：新增
+  `T2S_SILENT_DNAT` 桩，模拟 iptables 对 `-A ... -j DNAT` 返回 0 但不落
+  规则。`redirsilentnat` 断言 QUIC 链出现 UDP/53 `REJECT`；
+  `tproxysilentnat` 断言两族都不再 `RETURN` :53 且 MARK 仍在；
+  `tethersilentnat` 断言热点 DNS DNAT 校验失败。root.67 的 helper 在
+  `redirsilentnat` 上失败
+  （`missing: iptables ... BETTBOX_QUIC -p udp --dport 53 ... -j REJECT`）。
+- `scripts/test-root-dns6.sh` 的 `-C` 桩改为按已接受的 `-A` 行回答 DNS
+  DNAT 探测，保证 `tun` 模式的返回值判据仍有效。
+- README 的 REDIRECT/TPROXY/hybrid/热点段落改为“内核 `-C` 校验通过才
+  `RETURN`”。
+
+验证（2026-12-14）：
+
+- `test-rule-batching`、`test-root-dns6`、`test-root-ipv6-failclose`、
+  `test-root-access`、`test-root-uid`、`test-tun2socks-dns`、
+  `test-tun2socks-batch`、`test-root-capture-policy`、`test-tether-clients`、
+  `test-hev-tproxy`、`test-hev-tunnel`、`test-hev-tproxy-shape`、
+  `test-stale-listener`、`test-tether-sysctl`、`test-ndk-match` 全部通过。
+- CI run `49315222187`（head `7863491`）全绿：check job 14:56:53 →
+  14:56:57 UTC；build job 14:56:59 → 15:05:43（8m44s），其中 Build 步骤
+  14:59:29 → 15:04:21（4m52s），发布步骤随后完成。
+- 发布产物用 `scripts/verify-apk.sh` 复检：versionName
+  `1.20.4-root.68`，versionCode `2026120969`，native-code 仅
+  `arm64-v8a`，v2 签名，zipalign `-P 16 4` 通过，14 个库满足
+  16 KB ELF 对齐；APK 内 `libbettbox-root-tunfd.so` 的 sha256 为
+  `3962d54db296924389bbd6eceb70158bd183d332a51c58bdd0bc2f57f56b53c4`，
+  与 root.67 的 `5022a6b7…a0a1` 不同，确认打包的是新 helper。
+- full: `Bettbox-1.20.4-root.68-arm64-v8a.apk`，49076414 字节，
+  sha256 `10907f386cd13051ba1d6a4859b662c15a1eddeb8f6953b0d6f40dec83d21b3b`。
+- slim（安装用）: `Bettbox-1.20.4-root.68-arm64-v8a-slim.apk`，
+  49129217 字节，sha256
+  `d606fc135003ba5ee1ba90b28f7fc0730123cc483c7fa1d89840063540ded422`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过。
+- bot5 于 2026-12-14 15:07:16 / 15:07:20 UTC 分别发送 full 与 slim
+  （两个独立文件，不能合并成相册）。
+
 ## root.67 — REDIRECT 缺 DNS DNAT 时拒绝 UDP/53；过滤模式高亮圆角（2026-12-14）
 
 `cmd_redir()` 以 `quic_guard=true` 调用 `install_redir_rules()`，但纯

@@ -180,6 +180,23 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.68（2026-12-14），tag `root.68`：
+
+- DNS DNAT 不再只信 iptables 退出码：REDIRECT、TPROXY/hybrid 与热点链在
+  写入后对第一个捕获区间做内核 `-C` 校验；命令返回成功但规则不存在时，
+  纯 REDIRECT 安装 UDP/53 `REJECT`（仍失败则回退 TUN2SOCKS），
+  TPROXY/hybrid 不再 `RETURN` :53 而是留在捕获链内由 hev 代理解析，
+  热点后端拒绝启动，避免客户端 DNS 直连。
+- `test-root-access` 新增 `redirsilentnat`/`tproxysilentnat`/
+  `tethersilentnat` 静默丢 DNAT 场景；root.67 helper 在
+  `redirsilentnat` 上失败。
+- full `Bettbox-1.20.4-root.68-arm64-v8a.apk`，49076414 B，sha256
+  `10907f386cd13051ba1d6a4859b662c15a1eddeb8f6953b0d6f40dec83d21b3b`
+- slim `Bettbox-1.20.4-root.68-arm64-v8a-slim.apk`，49129217 B，sha256
+  `d606fc135003ba5ee1ba90b28f7fc0730123cc483c7fa1d89840063540ded422`
+- versionCode `2026120969`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 15:07:16 / 15:07:20 UTC 分别发送 full 与 slim。
+
 root.67（2026-12-14），tag `root.67`：
 
 - 纯 REDIRECT 在核心 DNS 监听未就绪或 `:53` DNAT 安装失败时，不再让
