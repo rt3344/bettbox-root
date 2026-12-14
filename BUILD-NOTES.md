@@ -2250,6 +2250,50 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.58 — 记住域名测试范围（2026-12-14）
+
+root.57 的范围 chip 每次重新打开页面都会回到「全部节点」，只想测某个
+地区组的用户每次都要重选，快速返回再进入时还容易误测整个订阅。
+
+实现（`0062`）：
+
+- 范围 chip 的选择写入工具箱存储（key `domainTestTarget`），重新打开
+  域名测试页时恢复上次的组/节点；开始测试时也会保存一次。
+- 新增 `encodeDomainTestTarget` / `decodeDomainTestTarget` 纯函数和 1 项
+  单测：缺失、非 JSON、字段类型不对、未知范围或空组名都回退默认，不会
+  因坏数据卡住页面。
+- 存储加载期间用户已手动选过范围时不再覆盖；测试进行中也不覆盖。
+- 订阅切换后失效的范围仍由 `normalizeDomainTestTarget` 在开始测试时回退
+  到全部节点。
+
+验证（2026-12-14）：
+
+- 补丁栈 0001–0062 在干净 `v1.20.4` 树上 `git am --3way` 通过。
+- `flutter analyze` 无问题。
+- `flutter test test/common/domain_test_test.dart
+  test/pages/batch_target_test.dart test/pages/toolbox_tv_test.dart`
+  共 18 项全部通过。
+- 十三个主机回归全部通过：`test-root-access`、`test-root-dns6`、
+  `test-root-capture-policy`（54 项）、`test-rule-batching`、
+  `test-stale-listener`、`test-root-uid`、`test-tether-clients`、
+  `test-tun2socks-batch`、`test-tun2socks-dns`、`test-hev-tunnel`、
+  `test-hev-tproxy`、`test-hev-tproxy-shape`、`test-ndk-match`
+  （21 项，NDK 28.2.13676358）。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok，versionName
+  `1.20.4-root.58`，versionCode `2026120959`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign
+  `-P 16 4` 通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.58-arm64-v8a.apk`，49107030 字节，
+  sha256 `a61c5326fc2f05bc82572287365b55b1cd86c72db9e07d8f07e0c2e0e0cad104`。
+- slim（安装用）: `Bettbox-1.20.4-root.58-arm64-v8a-slim.apk`，49157889
+  字节，sha256
+  `c510f521cbcb5b526a96c895b23d9df6e81b7503948043cd8425b460446c3194`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- 本环境没有 Android 真机/模拟器，范围恢复只验证到 analyze、单元测试
+  与 APK 打包层面，未做真机点按联调。
+- bot5 于 2026-12-14 06:51 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
+
 ## root.57 — 域名测试可选测试范围（2026-12-13）
 
 域名测试默认一次跑完当前订阅的全部节点，节点多时既慢，又会对目标站点
