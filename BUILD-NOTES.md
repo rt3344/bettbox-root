@@ -45,7 +45,11 @@ rules and patch index, and `history/` for the 28 pre-import source commits.
   Flutter must be 3.47.9 (Dart 3.13.7).
   Note: the `ANDROID_KEYSTORE_*` injection block writes `android/local.properties`
   (fixed 2026-12-11; earlier it wrote the repo-root file, so it was ignored and
-  the build fell back to the debug signing config). With
+  the build fell back to the debug signing config). It also removes its own
+  `storePassword`/`keyAlias`/`keyPassword` lines and starts on a fresh line
+  (fixed 2026-12-14; Flutter can leave the file without a trailing newline, so
+  a blind append glued `storePassword` onto the old value and Gradle rejected
+  the keystore password). With
   `XDG_CONFIG_HOME=/home/runner/.config` the debug config resolves to the same
   `~/.config/.android/debug.keystore`, so the resulting signature still matches
   root.1/root.2 (verified: v2, SHA-256 857b5056…1278b9).
@@ -2245,6 +2249,47 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   12:41:51 UTC 发送成功。两个 ~50 MiB APK 不能合并成相册
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
+
+## root.57 — 域名测试可选测试范围（2026-12-13）
+
+域名测试默认一次跑完当前订阅的全部节点，节点多时既慢，又会对目标站点
+发出几十次并发请求；用户通常只关心某个地区组或单个落地节点。
+
+实现（`0061`）：
+
+- 输入框下新增范围 chip，复用批量测速的「选择检测范围」弹层，可在
+  全部节点 / 某个代理组 / 单个节点之间切换。
+- 切换范围后清空旧结果，避免 chip 显示的范围与列表里的结果不一致；
+  开始新测试仍会按新范围重新收集节点。
+- 新增纯函数 `normalizeDomainTestTarget` 与 1 项单测：订阅切换或更新后
+  失效的组/节点自动回退到全部节点，不会静默测 0 个节点。
+
+验证（2026-12-13）：
+
+- 补丁栈 0001–0061 在干净 `v1.20.4` 树上 `git am --3way` 通过。
+- `flutter analyze` 无问题。
+- `flutter test test/common/domain_test_test.dart
+  test/pages/batch_target_test.dart test/pages/toolbox_tv_test.dart`
+  共 17 项全部通过。
+- 十三个主机回归全部通过：`test-root-access`、`test-root-dns6`、
+  `test-root-capture-policy`（54 项）、`test-rule-batching`、
+  `test-stale-listener`、`test-root-uid`、`test-tether-clients`、
+  `test-tun2socks-batch`、`test-tun2socks-dns`、`test-hev-tunnel`、
+  `test-hev-tproxy`、`test-hev-tproxy-shape`、`test-ndk-match`
+  （21 项，NDK 28.2.13676358）。
+- `scripts/build.sh` 全量构建通过：`verify-apk` ok，versionName
+  `1.20.4-root.57`，versionCode `2026120958`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign
+  `-P 16 4` 通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.57-arm64-v8a.apk`，FULL_SIZE 字节，
+  sha256 `FULL_SHA`。
+- slim（安装用）: `Bettbox-1.20.4-root.57-arm64-v8a-slim.apk`，SLIM_SIZE
+  字节，sha256 `SLIM_SHA`；v2+v3 签名，`zipalign -c -P 16 4` 通过，
+  体积低于 50 MiB 上限。
+- 本环境没有 Android 真机/模拟器，范围 chip 只验证到 analyze、纯函数
+  单测与 APK 打包层面，未做真机点按联调。
+- bot5 于 2026-12-13 待补 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
 
 ## root.56 — 域名测试只看失败节点（2026-12-13）
 

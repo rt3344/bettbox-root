@@ -119,6 +119,15 @@ HELPER_CC=$(find "$ANDROID_NDK/toolchains/llvm/prebuilt" -maxdepth 3 \
 
 if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
   printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/keystore.jks
+  # Flutter rewrites local.properties between builds and can leave the last
+  # line without a trailing newline. Appending blindly then glues
+  # "storePassword=..." onto the previous value and Gradle reports a wrong
+  # keystore password. Drop our keys and start on a fresh line every time so
+  # repeated builds reuse the tree safely.
+  touch android/local.properties
+  sed -i -e '/^storePassword=/d' -e '/^keyAlias=/d' -e '/^keyPassword=/d' \
+    android/local.properties
+  printf '\n' >> android/local.properties
   cat >> android/local.properties <<EOF
 storePassword=$ANDROID_KEYSTORE_PASSWORD
 keyAlias=${ANDROID_KEY_ALIAS:-bettbox}
