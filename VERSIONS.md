@@ -190,6 +190,23 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.92（2026-12-14），tag `root.92`：
+
+- TPROXY 的 PREROUTING 目标链不再只探测 IPv4 TCP 与 IPv6 UDP：IPv4 UDP
+  规则承载所有被 MARK 的代理 UDP（含 DNS 兜底路径），若被以 0 接受却
+  静默丢弃，策略路由仍把包送到 lo，但没有 socket 接管，流量被黑洞而后端
+  报告 ready；IPv6 TCP 规则缺失同样不可见。现在用一次
+  `iptables -t mangle -S BETTBOX_TPROXY_PRE` 读取整链，要求 tcp/udp 两个
+  协议都有 mark + TPROXY 目标；缺失时点名 family 与 missing 掩码并拒绝
+  启动。
+- 新增 `tproxypre4udp` / `tproxypre6tcp` 场景主机回归；root.91 helper 在
+  新断言上失败；iptables stub 支持按 family/协议静默丢弃目标规则。
+- full `Bettbox-1.20.4-root.92-arm64-v8a.apk`，49084590 B，sha256
+  `ecfb25f4da3aaeb2eddf8debbd9f1fdf018c102dbc396d504a5bd76d3c870cf4`
+- slim `Bettbox-1.20.4-root.92-arm64-v8a-slim.apk`，49137409 B，sha256
+  `4033beb55f8dfa236848563900208f8309c0955d00182b5b13b16eb54661401b`
+- versionCode `2026120993`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 23:58 UTC 分别发送 full 与 slim。
 root.91（2026-12-14），tag `root.91`：
 
 - tether（热点/USB 共享）不再只探测第一个接口模式：后续模式

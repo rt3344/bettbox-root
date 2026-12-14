@@ -2269,6 +2269,47 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.92 — PREROUTING TPROXY 目标的每个协议都要在内核里（2026-12-14）
+
+root.91 之后 tether 已逐接口复核，但 TPROXY 的 PREROUTING 目标链仍只探测
+两条规则：IPv4 TCP 与 IPv6 UDP。实际承载代理流量的 IPv4 UDP（以及 IPv6
+TCP）从未复核：`install_tproxy_pre_rules()` 为每个 family 安装 tcp/udp
+两条规则，若 IPv4 UDP 规则被以 0 接受却静默丢弃，被 MARK 的 UDP 包仍会被
+策略路由送到 lo，但没有 socket 接管，所有代理 UDP（包括 DNS 兜底 MARK
+路径）被黑洞，后端却报告 ready；IPv6 TCP 规则缺失同样不可见。
+
+实现：
+
+- 新增 `tproxy_pre_rules_present(family, port, mark)`：一次
+  `iptables -t mangle -S BETTBOX_TPROXY_PRE` 读取链，要求 tcp/udp 两个
+  协议各有 `-m mark --mark <mark> -j TPROXY --on-port <port>
+  --tproxy-mark <mark>`；缺失时点名 family 与 missing 掩码。
+- `install_tproxy_pre_rules()` 安装后立即复核，失败即返回 false；
+  `install_tproxy_rules()` 删除原先只查 IPv4 TCP / IPv6 UDP 的两条
+  `-C` 探测与不再使用的 mark 字符串。
+- 测试：新增 `tproxypre4udp`（只丢 IPv4 UDP 目标）、`tproxypre6tcp`
+  （只丢 IPv6 TCP 目标）；iptables stub 支持按 family/协议静默丢弃；
+  root.91 helper 在新断言上失败。
+
+验证（2026-12-14）：
+
+- 红测：root.91 helper（`b7652a3`）上 `tproxypre4udp` 与
+  `tproxypre6tcp` 均失败
+  （`install_tproxy_rules accepted a partially missing TPROXY target`）；
+  root.92 上通过，日志分别点名 `family=4 missing=0x2` 与
+  `family=6 missing=0x1`。
+- 全量 11 项主机回归全部通过；修改的测试脚本 shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过（sha256 `13e98af61253f53129d387035879025aaeb104586fd543b9525b868fffeb8b36`）。
+- CI run `49418592647`（head `90bf1db`）全绿：check job `23:22:11–23:22:18 UTC`；
+  build job `23:22:20–23:31:38 UTC`。
+- 产物复检：full `49084590` B，sha256 `ecfb25f4da3aaeb2eddf8debbd9f1fdf018c102dbc396d504a5bd76d3c870cf4`；
+  slim `49137409` B，sha256 `4033beb55f8dfa236848563900208f8309c0955d00182b5b13b16eb54661401b`；versionName
+  `1.20.4-root.92`，versionCode `2026120993`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `724785c966388e450eae8012dffd765ac4286efded7de22259bd8f2012294c9d`。
+- bot5 于 `23:58 UTC` 分别发送 full 与 slim。
+
 ## root.91 — tether 的每个接口模式、每条规则都要在内核里（2026-12-14）
 
 root.90 之后 TPROXY 路径已逐区间复核，但 tether（热点/USB 共享）仍只探测
