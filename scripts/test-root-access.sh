@@ -198,6 +198,18 @@ if [ -n "$T2S_SILENT_REDIR6_DNS_TCP" ] && [ "$name" = "ip6tables" ]; then
     *" -A BETTBOX_REDIR6 -p tcp --dport 53 "*" -j REJECT "*) exit 0 ;;
   esac
 fi
+# Drop only one captured range's filter REJECT rules: the first-range probe
+# still succeeds while that range keeps leaking QUIC / IPv6 outside the proxy.
+if [ "$name" = "iptables" ] && [ -n "${T2S_SILENT_REJECT_RANGE:-}" ]; then
+  case " $* " in
+    *" -A "*" --uid-owner $T2S_SILENT_REJECT_RANGE -j REJECT "*) exit 0 ;;
+  esac
+fi
+if [ "$name" = "ip6tables" ] && [ -n "${T2S_SILENT_REJECT_RANGE6:-}" ]; then
+  case " $* " in
+    *" -A "*" --uid-owner $T2S_SILENT_REJECT_RANGE6 -j REJECT "*) exit 0 ;;
+  esac
+fi
 # Accept the DNS fallback MARK / tether fallback TPROXY rules with exit 0
 # but never record them: the kernel -C probes must catch the silent drop.
 if [ -n "$T2S_SILENT_DNS_MARK" ]; then
@@ -223,14 +235,16 @@ printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
 case " $* " in
   *" -S "*)
     chain=""
+    table="nat"
     prev=""
     for arg; do
       [ "$prev" = "-S" ] && chain=$arg
+      [ "$prev" = "-t" ] && table=$arg
       prev=$arg
     done
     [ -n "$chain" ] || exit 1
-    grep -F -- "$name -w 2 -t nat -A $chain " "$T2S_LOG" 2>/dev/null |
-      sed "s/^$name -w 2 -t nat //"
+    grep -F -- "$name -w 2 -t $table -A $chain " "$T2S_LOG" 2>/dev/null |
+      sed "s/^$name -w 2 -t $table //"
     exit 0
     ;;
 esac
@@ -306,6 +320,16 @@ while IFS= read -r line; do
       if [ -n "$T2S_SILENT_REDIR6_DNS_TCP" ]; then
         case " $line " in
           *" -A BETTBOX_REDIR6 -p tcp --dport 53 "*" -j REJECT "*) continue ;;
+        esac
+      fi
+      if [ "$name" = "iptables" ] && [ -n "${T2S_SILENT_REJECT_RANGE:-}" ]; then
+        case " $line " in
+          *" --uid-owner $T2S_SILENT_REJECT_RANGE -j REJECT "*) continue ;;
+        esac
+      fi
+      if [ "$name" = "ip6tables" ] && [ -n "${T2S_SILENT_REJECT_RANGE6:-}" ]; then
+        case " $line " in
+          *" --uid-owner $T2S_SILENT_REJECT_RANGE6 -j REJECT "*) continue ;;
         esac
       fi
       if [ -n "$T2S_SILENT_DNS_MARK" ]; then
@@ -617,6 +641,16 @@ err_has redirquicfail "UDP reject guard incomplete; refusing to start REDIRECT"
 has redirquicfail "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 127.0.0.1:15353"
 has_not_fragment redirquicfail "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 443"
 
+# ------------------ one range's UDP/443 reject silently dropped (REDIRECT)
+# Only the second captured range's QUIC reject is accepted with exit 0 but
+# never installed. The old first-range -C probe still passed, so browsers in
+# 10103-10103 sent QUIC outside the tunnel. The chain listing must refuse the
+# backend instead of trusting the first range.
+run_mode redirquicrange
+err_has redirquicrange "REJECT rule verification failed (family=4 chain=BETTBOX_QUIC range=10103-10103"
+err_has redirquicrange "UDP reject guard incomplete; refusing to start REDIRECT"
+has redirquicrange "iptables -w 2 -t filter -S BETTBOX_QUIC"
+
 # ---------------------------- IPv6 guard unavailable while IPv6 is present
 # Pure REDIRECT cannot proxy IPv6. When the guard cannot be installed and the
 # host has a global IPv6 address, captured apps would connect over IPv6
@@ -646,9 +680,9 @@ err_not_has redir6ok "refusing to start REDIRECT"
 err_not_has redir6ok "IPv6 guard unavailable"
 has redir6ok "ip6tables -w 2 -t filter -A OUTPUT -j BETTBOX_REDIR6"
 has redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
-has redir6ok "ip6tables -w 2 -t filter -C BETTBOX_REDIR6 -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+has redir6ok "ip6tables -w 2 -t filter -S BETTBOX_REDIR6"
 has redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
-has redir6ok "ip6tables -w 2 -t filter -C BETTBOX_REDIR6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+has redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p udp --dport 443 -m owner --uid-owner 10103-10103 -j REJECT"
 before redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -d fe80::/10 -j RETURN"
 before redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -d fc00::/7 -j RETURN"
 before redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -d fe80::/10 -j RETURN"
@@ -662,7 +696,7 @@ before redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -d fe80::/10 -j RETU
 # RETURN carry the resolver's TCP retry out in plaintext.
 run_mode redir6dns6silent
 err_has redir6dns6silent "IPv6 guard incomplete; refusing to start REDIRECT while IPv6 is present"
-has redir6dns6silent "ip6tables -w 2 -t filter -C BETTBOX_REDIR6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+has redir6dns6silent "ip6tables -w 2 -t filter -S BETTBOX_REDIR6"
 has redir6dns6silent "ip6tables -w 2 -t filter -D OUTPUT -j BETTBOX_REDIR6"
 has redir6dns6silent "ip6tables -w 2 -t filter -X BETTBOX_REDIR6"
 has_not_fragment redir6dns6silent "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p tcp --dport 53"
@@ -688,6 +722,19 @@ err_has redir6partial6 "IPv6 guard incomplete; refusing to start REDIRECT while 
 has redir6partial6 "ip6tables -w 2 -t filter -D OUTPUT -j BETTBOX_REDIR6"
 has redir6partial6 "ip6tables -w 2 -t filter -X BETTBOX_REDIR6"
 before redir6partial6 "ip6tables -w 2 -t filter -D OUTPUT -j BETTBOX_REDIR6" "iptables -w 2 -t nat -C BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+
+# ------------------ one range's IPv6 rejects silently dropped (REDIR6)
+# Only 10103-10103's REJECT rules are missing from the IPv6 guard. The old
+# first-range -C probe passed, so that captured app kept using IPv6 (and IPv6
+# QUIC) outside the proxy. With IPv6 present the backend must refuse to start
+# and remove the half-installed chain.
+run_mode redir6rejectrange
+err_has redir6rejectrange "REJECT rule verification failed (family=6 chain=BETTBOX_REDIR6 range=10103-10103"
+err_has redir6rejectrange "IPv6 guard verification failed; IPv6 may bypass the proxy"
+err_has redir6rejectrange "IPv6 guard incomplete; refusing to start REDIRECT while IPv6 is present"
+has redir6rejectrange "ip6tables -w 2 -t filter -S BETTBOX_REDIR6"
+has redir6rejectrange "ip6tables -w 2 -t filter -D OUTPUT -j BETTBOX_REDIR6"
+has redir6rejectrange "ip6tables -w 2 -t filter -X BETTBOX_REDIR6"
 
 # ------------------------------------ DNAT accepted but not installed (TPROXY)
 # Hybrid's REDIRECT-chain DNAT and the IPv6 relay chain are silently absent.

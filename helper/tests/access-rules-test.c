@@ -164,13 +164,27 @@ int main(int argc, char **argv) {
      */
     bool redir6_fail_present = strcmp(mode, "redir6guardfail") == 0 ||
                                strcmp(mode, "redir6partial6") == 0 ||
-                               strcmp(mode, "redir6dns6silent") == 0;
+                               strcmp(mode, "redir6dns6silent") == 0 ||
+                               strcmp(mode, "redir6rejectrange") == 0;
     bool redir6_ok = strcmp(mode, "redir6ok") == 0;
     bool redir6_present = redir6_fail_present || redir6_ok;
     bool redir6_absent = strcmp(mode, "redir6guardfail4") == 0 ||
                          strcmp(mode, "redir6partial") == 0;
     bool redir6_partial = strcmp(mode, "redir6partial") == 0 ||
                           strcmp(mode, "redir6partial6") == 0;
+    /*
+     * redirquicrange drops only the second captured range's UDP/443 REJECT
+     * from the IPv4 QUIC chain; redir6rejectrange drops the same range's
+     * REJECT rules from the IPv6 guard. The old first-range -C probe still
+     * found the first rule and approved the backend while 10103-10103 kept
+     * sending QUIC (or IPv6) outside the proxy.
+     */
+    if (strcmp(mode, "redirquicrange") == 0) {
+        setenv("T2S_SILENT_REJECT_RANGE", "10103-10103", 1);
+    }
+    if (strcmp(mode, "redir6rejectrange") == 0) {
+        setenv("T2S_SILENT_REJECT_RANGE6", "10103-10103", 1);
+    }
     if (redir6_partial) {
         /* Accept the REJECT -A lines with exit 0 but never install them, so
          * the guard fails its kernel -C verification after the hook is up. */
@@ -198,19 +212,27 @@ int main(int argc, char **argv) {
         strcmp(mode, "redirsilentnat") == 0 ||
         strcmp(mode, "redirnatpartial") == 0 ||
         strcmp(mode, "redirquicfail") == 0 ||
+        strcmp(mode, "redirquicrange") == 0 ||
         redir6_present || redir6_absent) {
         /*
          * cmd_redir() calls install_redir_rules() with quic_guard=true and
          * has no TUN/TPROXY fallback. With the core DNS listener
          * unavailable (redirnodns), the nat DNAT silently dropped
          * (redirsilentnat), the UDP/443 reject chain unavailable
-         * (redirquicfail), the IPv6 guard unavailable while IPv6 is present
+         * (redirquicfail), one range's UDP/443 reject dropped
+         * (redirquicrange), the IPv6 guard unavailable while IPv6 is present
          * (redir6guardfail), or its REJECT rules silently dropped
-         * (redir6partial6), install_redir_rules() must refuse to start. On an
-         * IPv4-only host (redir6guardfail4, redir6partial) the IPv6 guard is
-         * best-effort and the IPv4 redirect must still start.
+         * (redir6partial6, redir6rejectrange), install_redir_rules() must
+         * refuse to start. On an IPv4-only host (redir6guardfail4,
+         * redir6partial) the IPv6 guard is best-effort and the IPv4 redirect
+         * must still start.
          */
         bool rc = install_redir_rules("7892", "10123", dns, true);
+        if (strcmp(mode, "redirquicrange") == 0 && rc) {
+            fprintf(stderr, "install_redir_rules accepted a partially missing "
+                    "QUIC reject\n");
+            return 1;
+        }
         if (redir6_fail_present && rc) {
             fprintf(stderr, "install_redir_rules accepted an incomplete "
                     "IPv6 guard while IPv6 is present\n");

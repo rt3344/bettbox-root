@@ -1814,6 +1814,127 @@ static bool dns_dnat_ranges_present(int family, const char *chain,
     return true;
 }
 
+enum {
+    REJECT_RULE_TCP = 1u << 0,
+    REJECT_RULE_UDP443 = 1u << 1,
+    REJECT_RULE_UDP53 = 1u << 2,
+    REJECT_RULE_TCP53 = 1u << 3,
+};
+
+/*
+ * Verify every captured UID range still has its REJECT rules with a single
+ * `iptables -S` listing. A first-range -C probe is not enough: the per-rule
+ * fallback used when iptables-restore is missing applies rules one at a
+ * time, so a later range can be accepted with exit 0 and never reach the
+ * kernel while the first range still answers -C. For QUIC that leaks browser
+ * UDP/443 outside the tunnel; for the IPv6 guard it lets captured apps use
+ * IPv6 directly. Matching only the requested chain avoids trusting rules
+ * that landed in a different table.
+ */
+static bool reject_ranges_present(int family, const char *table,
+                                  const char *chain, unsigned need) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/reject-rules.%d", g_work,
+             (int) getpid());
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        log_msg("cannot create reject rule probe file: %s", strerror(errno));
+        return false;
+    }
+    const char *argv[12];
+    int n = 0;
+    argv[n++] = iptables_path(family);
+    argv[n++] = "-w";
+    argv[n++] = "2";
+    argv[n++] = "-t";
+    argv[n++] = table;
+    argv[n++] = "-S";
+    argv[n++] = chain;
+    argv[n] = NULL;
+    int code = runv_to(fd, argv[0], argv);
+    close(fd);
+
+    unsigned seen[MAX_ACCESS_RANGES];
+    memset(seen, 0, sizeof(seen));
+    bool listed = false;
+    if (code == 0) {
+        FILE *file = fopen(path, "r");
+        if (file != NULL) {
+            listed = true;
+            char line[1024];
+            while (fgets(line, sizeof(line), file) != NULL) {
+                if (strstr(line, "-j REJECT") == NULL) {
+                    continue;
+                }
+                const char *owner = strstr(line, "--uid-owner ");
+                if (owner == NULL) {
+                    continue;
+                }
+                owner += strlen("--uid-owner ");
+                char value[64];
+                size_t len = 0;
+                while (owner[len] != '\0' && owner[len] != ' ' &&
+                       owner[len] != '\t' && owner[len] != '\n' &&
+                       len + 1 < sizeof(value)) {
+                    value[len] = owner[len];
+                    len++;
+                }
+                value[len] = '\0';
+                unsigned bit = 0;
+                if (strstr(line, " -p udp ") != NULL) {
+                    if (strstr(line, "--dport 443 ") != NULL) {
+                        bit = REJECT_RULE_UDP443;
+                    } else if (strstr(line, "--dport 53 ") != NULL) {
+                        bit = REJECT_RULE_UDP53;
+                    }
+                } else if (strstr(line, " -p tcp ") != NULL) {
+                    if (strstr(line, "--dport 53 ") != NULL) {
+                        bit = REJECT_RULE_TCP53;
+                    } else if (strstr(line, "--dport ") == NULL) {
+                        bit = REJECT_RULE_TCP;
+                    }
+                }
+                if (bit == 0) {
+                    continue;
+                }
+                for (size_t i = 0; i < g_access_range_count; i++) {
+                    char range[64];
+                    snprintf(range, sizeof(range), "%llu-%llu",
+                             g_access_ranges[i].start,
+                             g_access_ranges[i].end);
+                    if (strcmp(value, range) == 0) {
+                        seen[i] |= bit;
+                        break;
+                    }
+                }
+            }
+            fclose(file);
+        }
+    }
+    unlink(path);
+    if (code != 0) {
+        log_msg("cannot list reject chain (family=%d chain=%s)", family,
+                chain);
+        return false;
+    }
+    if (!listed) {
+        log_msg("cannot read reject rule listing (family=%d chain=%s)",
+                family, chain);
+        return false;
+    }
+    for (size_t i = 0; i < g_access_range_count; i++) {
+        unsigned missing = need & ~seen[i];
+        if (missing != 0) {
+            log_msg("REJECT rule verification failed "
+                    "(family=%d chain=%s range=%llu-%llu missing=0x%x)",
+                    family, chain, g_access_ranges[i].start,
+                    g_access_ranges[i].end, missing);
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool install_dns_chain(int family, const char *uid,
                               const char *listen) {
     /*
@@ -2622,27 +2743,13 @@ static bool install_redir_ipv6_guard(const char *uid) {
                                NULL};
     bool verify_ok = run_iptables(6, check_hook) == 0 &&
                      run_iptables(6, check_app) == 0;
-    char first_range[64];
-    if (first_access_range(first_range, sizeof(first_range))) {
-        const char *check_tcp[] = {"-t", "filter", "-C", REDIR6_CHAIN, "-p",
-                                   "tcp", "-m", "owner", "--uid-owner",
-                                   first_range, "-j", "REJECT", NULL};
-        const char *check_quic[] = {"-t", "filter", "-C", REDIR6_CHAIN, "-p",
-                                    "udp", "--dport", "443", "-m", "owner",
-                                    "--uid-owner", first_range, "-j",
-                                    "REJECT", NULL};
-        const char *check_dns[] = {"-t", "filter", "-C", REDIR6_CHAIN, "-p",
-                                   "udp", "--dport", "53", "-m", "owner",
-                                   "--uid-owner", first_range, "-j",
-                                   "REJECT", NULL};
-        const char *check_dns_tcp[] = {
-            "-t", "filter", "-C", REDIR6_CHAIN, "-p", "tcp", "--dport",
-            "53", "-m", "owner", "--uid-owner", first_range, "-j",
-            "REJECT", NULL};
-        verify_ok = verify_ok && run_iptables(6, check_tcp) == 0 &&
-                    run_iptables(6, check_quic) == 0 &&
-                    run_iptables(6, check_dns) == 0 &&
-                    run_iptables(6, check_dns_tcp) == 0;
+    if (g_access_range_count > 0) {
+        verify_ok = verify_ok &&
+                    reject_ranges_present(6, "filter", REDIR6_CHAIN,
+                                          REJECT_RULE_TCP |
+                                          REJECT_RULE_UDP443 |
+                                          REJECT_RULE_UDP53 |
+                                          REJECT_RULE_TCP53);
     }
     if (!verify_ok) {
         ok = false;
@@ -3018,24 +3125,21 @@ static bool install_redir_rules(const char *port, const char *uid,
         }
 
         /* The REDIRECT counters only cover the nat chain. Verify the filter
-         * chain and its REJECT rule too: a missing rule means browser QUIC
-         * silently bypasses the proxy, which looks exactly like "connections
-         * are missing" in the UI. */
+         * chain hook and every captured range's REJECT rules: a missing rule
+         * means browser QUIC silently bypasses the proxy, which looks exactly
+         * like "connections are missing" in the UI. */
         const char *check_quic_hook[] = {"-t", "filter", "-C", "OUTPUT", "-j",
                                          QUIC_CHAIN, NULL};
-        char first_range[64];
-        bool has_range = first_access_range(first_range, sizeof(first_range));
         if (run_iptables(4, check_quic_hook) != 0) {
             quic_ok = false;
         }
-        if (has_range) {
-            const char *check_quic_reject[] = {
-                "-t", "filter", "-C", QUIC_CHAIN, "-p", "udp", "--dport",
-                "443", "-m", "owner", "--uid-owner", first_range, "-j",
-                "REJECT", NULL};
-            if (run_iptables(4, check_quic_reject) != 0) {
-                quic_ok = false;
-            }
+        unsigned need = REJECT_RULE_UDP443;
+        if (dns_reject) {
+            need |= REJECT_RULE_UDP53;
+        }
+        if (g_access_range_count > 0 &&
+            !reject_ranges_present(4, "filter", QUIC_CHAIN, need)) {
+            quic_ok = false;
         }
         if (quic_ok) {
             log_msg("quic rules installed: udp/443 -> REJECT");
@@ -3043,15 +3147,7 @@ static bool install_redir_rules(const char *port, const char *uid,
             log_msg("QUIC reject rule verification failed; UDP 443 may leak");
         }
         if (dns_reject) {
-            bool dns_reject_ok = quic_ok && has_range;
-            if (dns_reject_ok) {
-                const char *check_dns_reject[] = {
-                    "-t", "filter", "-C", QUIC_CHAIN, "-p", "udp", "--dport",
-                    "53", "-m", "owner", "--uid-owner", first_range, "-j",
-                    "REJECT", NULL};
-                dns_reject_ok = run_iptables(4, check_dns_reject) == 0;
-            }
-            if (dns_reject_ok) {
+            if (quic_ok) {
                 log_msg("DNS DNAT unavailable; udp/53 -> REJECT (TCP DNS via "
                         "the REDIRECT listener)");
             } else {
