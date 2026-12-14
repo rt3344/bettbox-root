@@ -2269,6 +2269,51 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.71 — IPv6 guard 半装失败时拆链（2026-12-14）
+
+root.70 让 IPv6 guard 在双栈网络里 fail-close，但在 IPv4-only 主机上仍是
+best-effort：`install_redir_ipv6_guard()` 失败时只返回 false，
+`install_redir_rules()` 记一条 `IPv6 guard unavailable; no global IPv6
+address` 就继续启动 IPv4 REDIRECT。问题是 guard 可能已经挂上 OUTPUT hook、
+装好部分豁免规则，只是最后的内核 `-C` 校验没通过；这条半装的
+`BETTBOX_REDIR6` 链会留在内核里。若网络之后获得 IPv6（同一 REDIRECT 不会
+重启），残链只拒绝部分族，其余 IPv6 流量直连，看起来却像「guard 在工作」。
+
+实现：
+
+- `helper/root-tun.c`：`install_redir_ipv6_guard()` 的失败分支调用
+  `cleanup_output_chain(6, "filter", REDIR6_CHAIN)`，先拆 `-D OUTPUT -j
+  BETTBOX_REDIR6` hook 再 `-X` 链；IPv4-only 继续启动与双栈拒绝启动两条
+  路径都走这里，启动前不再留下半套 guard。
+- `helper/tests/access-rules-test.c` + `scripts/test-root-access.sh`：新增
+  `T2S_SILENT_REDIR6_REJECT` 桩——`ip6tables -A ... -j REJECT` 返回 0 但
+  不记账，让 hook 和豁免装好之后 `-C` 才失败；新增 `redir6partial`
+  （只有 `fe80::1`）与 `redir6partial6`（`2001:db8::1`）两个模式。测试
+  新增 `before()` 断言：`-D/-X` 必须出现在最终 IPv4 REDIRECT 内核 `-C`
+  之前，用来区分「失败 guard 自己清理」与「后端收尾统一拆除」。
+- README 的 REDIRECT 段落补充「只有链路本地地址时仍 best-effort 启动，
+  但会拆掉半装 guard 链」。
+
+验证（2026-12-14）：
+
+- 15 项 host 回归全部通过；新断言在 root.70 helper 上失败（清理晚于
+  IPv4 REDIRECT 校验），在 root.71 helper 上通过。
+- CI run `49331662598`（head `4d37377`）全绿：check job 16:12:28 →
+  16:12:31 UTC；build job 16:12:33 → 16:19:29（6m56s）。
+- 发布产物用 `scripts/verify-apk.sh` 复检：versionName `1.20.4-root.71`，
+  versionCode `2026120972`，native-code 仅 `arm64-v8a`，v2 签名，
+  zipalign `-P 16 4` 通过，14 个库满足 16 KB ELF 对齐；APK 内
+  `libbettbox-root-tunfd.so` 的 sha256 为
+  `63f89ac2ea54bb146f63222ed827c02a34fba4971502a86eec300a3047c178f2`，
+  与 root.70 的 `a35be460…e154` 不同。
+- full: `Bettbox-1.20.4-root.71-arm64-v8a.apk`，49076938 字节，sha256
+  `8250a1e752f0cd16a245be8143627e56a7d44174db26d3d3b2644845240b25c4`。
+- slim（安装用）: `Bettbox-1.20.4-root.71-arm64-v8a-slim.apk`，
+  49129217 字节，sha256
+  `942a85d49b27560233f2fc8c278d96bef1ec238011d62c5014b6b97e992b31f4`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过。
+- bot5 于 2026-12-14 16:23:46 UTC 分别发送 full 与 slim。
+
 ## root.70 — 双栈 IPv6 guard 失败时拒绝启动，IPv4-only 仍 best-effort（2026-12-14）
 
 纯 REDIRECT 的 `install_redir_ipv6_guard()` 会 `REJECT` 捕获应用的 IPv6

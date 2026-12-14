@@ -180,6 +180,20 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.71（2026-12-14），tag `root.71`：
+
+- IPv4-only 主机上 IPv6 guard 只装了一半就校验失败时，启动前拆掉
+  `BETTBOX_REDIR6` hook 与整条链，不再把残链留给后续网络；若之后获得
+  IPv6，不会出现只拒绝部分族、其余直连的泄漏。
+- `test-root-access` 新增 `redir6partial`/`redir6partial6`，并断言
+  `-D/-X` 早于最终 IPv4 REDIRECT 内核校验；root.70 helper 在顺序断言上
+  失败。
+- full `Bettbox-1.20.4-root.71-arm64-v8a.apk`，49076938 B，sha256
+  `8250a1e752f0cd16a245be8143627e56a7d44174db26d3d3b2644845240b25c4`
+- slim `Bettbox-1.20.4-root.71-arm64-v8a-slim.apk`，49129217 B，sha256
+  `942a85d49b27560233f2fc8c278d96bef1ec238011d62c5014b6b97e992b31f4`
+- versionCode `2026120972`，cert SHA-256 `857b5056…1278b9`
+
 root.70（2026-12-14），tag `root.70`：
 
 - 纯 REDIRECT 的 IPv6 guard 在存在全局 IPv6 地址时安装或校验失败，不再
