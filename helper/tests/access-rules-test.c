@@ -23,6 +23,17 @@ static int write_file(const char *work, const char *name, const char *data) {
     return 0;
 }
 
+static int write_path(const char *path, const char *data) {
+    FILE *file = fopen(path, "w");
+    if (file == NULL) {
+        perror(path);
+        return -1;
+    }
+    fputs(data, file);
+    fclose(file);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "allow";
 
@@ -98,18 +109,49 @@ int main(int argc, char **argv) {
     if (strcmp(mode, "tproxy6guardfail") == 0) {
         setenv("T2S_NO_V6_GUARD", "1", 1);
     }
+    /*
+     * redir6guardfail: the pure-REDIRECT IPv6 guard cannot be installed while
+     * this host has a global IPv6 address, so install_redir_rules() must
+     * refuse to start. redir6guardfail4 is the same failure on an IPv4-only
+     * host: no IPv6 address exists, so the guard is best-effort and the IPv4
+     * redirect may start.
+     */
+    bool redir6_present = strcmp(mode, "redir6guardfail") == 0;
+    bool redir6_absent = strcmp(mode, "redir6guardfail4") == 0;
+    if (redir6_present || redir6_absent) {
+        setenv("T2S_NO_REDIR6_GUARD", "1", 1);
+        const char *addr = redir6_present
+            ? "20010db8000000000000000000000001 02 40 00 00 wlan0\n"
+            : "fe800000000000000000000000000001 02 40 20 80 wlan0\n";
+        if (write_path(IPV6_ADDR_PATH, addr) != 0) {
+            return 1;
+        }
+    }
 
     if (strcmp(mode, "redirnodns") == 0 ||
         strcmp(mode, "redirsilentnat") == 0 ||
-        strcmp(mode, "redirquicfail") == 0) {
+        strcmp(mode, "redirquicfail") == 0 ||
+        redir6_present || redir6_absent) {
         /*
          * cmd_redir() calls install_redir_rules() with quic_guard=true and
          * has no TUN/TPROXY fallback. With the core DNS listener
          * unavailable (redirnodns), the nat DNAT silently dropped
-         * (redirsilentnat) or the UDP/443 reject chain unavailable
-         * (redirquicfail), install_redir_rules() must refuse to start.
+         * (redirsilentnat), the UDP/443 reject chain unavailable
+         * (redirquicfail) or the IPv6 guard unavailable while IPv6 is
+         * present (redir6guardfail), install_redir_rules() must refuse to
+         * start. On an IPv4-only host (redir6guardfail4) the IPv6 guard is
+         * best-effort and the IPv4 redirect must still start.
          */
-        install_redir_rules("7892", "10123", dns, true);
+        bool rc = install_redir_rules("7892", "10123", dns, true);
+        if (redir6_present && rc) {
+            fprintf(stderr, "install_redir_rules accepted an incomplete "
+                    "IPv6 guard while IPv6 is present\n");
+            return 1;
+        }
+        if (redir6_absent && !rc) {
+            fprintf(stderr, "install_redir_rules failed without IPv6\n");
+            return 1;
+        }
     } else if (strcmp(mode, "tproxysilentnat") == 0 ||
                strcmp(mode, "tproxy6guardfail") == 0) {
         /*

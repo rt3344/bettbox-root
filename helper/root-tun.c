@@ -62,6 +62,10 @@
 #ifndef IP6TABLES_RESTORE_PATH
 #define IP6TABLES_RESTORE_PATH "/system/bin/ip6tables-restore"
 #endif
+/* Tests point this at a fixture; the device reads the kernel address list. */
+#ifndef IPV6_ADDR_PATH
+#define IPV6_ADDR_PATH "/proc/net/if_inet6"
+#endif
 
 #define TABLE "100"
 #define PREF_BYPASS_APP "8800"
@@ -2111,6 +2115,39 @@ static bool ensure_pre_hook(int family, const char *table, const char *builtin,
 }
 
 /*
+ * Scope 00 in /proc/net/if_inet6 is a global address (including ULA). A
+ * link-local fe80:: address exists on IPv4-only Wi-Fi too, so it must not
+ * count: the IPv6 guard is only essential when this host can actually reach
+ * IPv6. Loopback is skipped for the same reason.
+ */
+static bool host_has_ipv6(void) {
+    FILE *file = fopen(IPV6_ADDR_PATH, "r");
+    if (file == NULL) {
+        return false;
+    }
+    char line[256];
+    bool found = false;
+    while (fgets(line, sizeof(line), file) != NULL) {
+        char addr[33];
+        char ifname[64];
+        unsigned index;
+        unsigned prefix;
+        unsigned scope;
+        unsigned flags;
+        if (sscanf(line, "%32s %x %x %x %x %63s", addr, &index, &prefix,
+                   &scope, &flags, ifname) != 6) {
+            continue;
+        }
+        if (scope == 0 && strcmp(ifname, "lo") != 0) {
+            found = true;
+            break;
+        }
+    }
+    fclose(file);
+    return found;
+}
+
+/*
  * The REDIRECT listener binds 127.0.0.1, so IPv6 TCP cannot be proxied at
  * all. If IPv6 is left untouched, a browser that picks an IPv6 address
  * connects directly: the page loads, but the connection never reaches the
@@ -2216,8 +2253,13 @@ static bool install_redir_ipv6_guard(const char *uid) {
                                     "udp", "--dport", "443", "-m", "owner",
                                     "--uid-owner", first_range, "-j",
                                     "REJECT", NULL};
+        const char *check_dns[] = {"-t", "filter", "-C", REDIR6_CHAIN, "-p",
+                                   "udp", "--dport", "53", "-m", "owner",
+                                   "--uid-owner", first_range, "-j",
+                                   "REJECT", NULL};
         verify_ok = verify_ok && run_iptables(6, check_tcp) == 0 &&
-                    run_iptables(6, check_quic) == 0;
+                    run_iptables(6, check_quic) == 0 &&
+                    run_iptables(6, check_dns) == 0;
     }
     if (!verify_ok) {
         ok = false;
@@ -2590,10 +2632,22 @@ static bool install_redir_rules(const char *port, const char *uid,
             ok = false;
         }
 
-        /* IPv4-only rules leave IPv6 untouched; browsers then bypass the proxy
-         * and their pages never appear in the connections page. This guard is
-         * best-effort: it must not prevent the IPv4 redirect from starting. */
-        install_redir_ipv6_guard(uid);
+        /* IPv4-only rules leave IPv6 untouched; browsers then choose IPv6 and
+         * bypass the proxy. The guard is best-effort on IPv4-only networks,
+         * where no global IPv6 address exists. If this host does have one, a
+         * missing guard would leak captured app traffic: abort and let the
+         * supervisor fall back to TUN2SOCKS, which carries IPv6. */
+        if (!install_redir_ipv6_guard(uid)) {
+            if (g_access_range_count > 0 && host_has_ipv6()) {
+                log_msg("IPv6 guard incomplete; refusing to start REDIRECT "
+                        "while IPv6 is present");
+                ok = false;
+            } else if (g_access_range_count > 0) {
+                log_msg("IPv6 guard unavailable; no global IPv6 address");
+            } else {
+                log_msg("IPv6 guard unavailable (no captured UIDs)");
+            }
+        }
     }
 
     /* Trust the kernel, not the command exit codes: some iptables builds

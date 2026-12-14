@@ -41,6 +41,12 @@ err_has() {
   grep -Fq -- "$2" "$TMP/err" || fail "$1" "missing stderr: $2"
 }
 
+err_not_has() {
+  if grep -Fq -- "$2" "$TMP/err"; then
+    fail "$1" "unexpected stderr: $2"
+  fi
+}
+
 json_has() {
   grep -Fq -- "$2" "$BPF_JSON" || fail "$1" "missing in bpf config: $2"
 }
@@ -109,6 +115,11 @@ if [ -n "$T2S_NO_V6_GUARD" ] && [ "$name" = "ip6tables" ]; then
     *" BETTBOX_TPROXY6 "*) exit 1 ;;
   esac
 fi
+if [ -n "$T2S_NO_REDIR6_GUARD" ] && [ "$name" = "ip6tables" ]; then
+  case " $* " in
+    *" BETTBOX_REDIR6 "*) exit 1 ;;
+  esac
+fi
 printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
 # Answer every -C probe from the -A lines that were actually accepted: that is
 # how the tests distinguish "rule added" from "exit 0 but dropped/unavailable".
@@ -161,6 +172,11 @@ while IFS= read -r line; do
           *" BETTBOX_QUIC "*) continue ;;
         esac
       fi
+      if [ -n "$T2S_NO_REDIR6_GUARD" ]; then
+        case "$line" in
+          *" BETTBOX_REDIR6 "*) continue ;;
+        esac
+      fi
       printf '%s -w 2 -t %s %s\n' "$name" "$table" "$line" >> "$T2S_LOG"
       ;;
   esac
@@ -176,6 +192,7 @@ command -v cc >/dev/null || {
   exit 1
 }
 cc -O0 "-DIP_PATH=\"$TMP/bin/ip\"" \
+  "-DIPV6_ADDR_PATH=\"$TMP/if_inet6\"" \
   -o "$TMP/access-test" "$REPO_DIR/helper/tests/access-rules-test.c" \
   2> "$TMP/cc.log" || {
   cat "$TMP/cc.log" >&2
@@ -186,8 +203,11 @@ cc -O0 "-DIP_PATH=\"$TMP/bin/ip\"" \
 run_mode() {
   : > "$TMP/log"
   : > "$TMP/err"
-  T2S_LOG="$TMP/log" PATH="$TMP/bin:$PATH" \
-    "$TMP/access-test" "$1" > "$TMP/bpf-path" 2> "$TMP/err"
+  if ! T2S_LOG="$TMP/log" PATH="$TMP/bin:$PATH" \
+      "$TMP/access-test" "$1" > "$TMP/bpf-path" 2> "$TMP/err"; then
+    cat "$TMP/err" >&2
+    fail "$1" "access-test rejected the case"
+  fi
   BPF_JSON=$(tail -n1 "$TMP/bpf-path")
   [ -f "$BPF_JSON" ] || fail "$1" "bpf config not written"
 }
@@ -346,6 +366,23 @@ run_mode redirquicfail
 err_has redirquicfail "UDP reject guard incomplete; refusing to start REDIRECT"
 has redirquicfail "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 127.0.0.1:15353"
 has_not_fragment redirquicfail "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 443"
+
+# ---------------------------- IPv6 guard unavailable while IPv6 is present
+# Pure REDIRECT cannot proxy IPv6. When the guard cannot be installed and the
+# host has a global IPv6 address, captured apps would connect over IPv6
+# directly; the backend must refuse to start and fall back to TUN2SOCKS.
+run_mode redir6guardfail
+err_has redir6guardfail "IPv6 guard incomplete; refusing to start REDIRECT while IPv6 is present"
+has redir6guardfail "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+has_not_fragment redir6guardfail "ip6tables -w 2 -t filter -A OUTPUT -j BETTBOX_REDIR6"
+
+# ---------------------------- IPv6 guard unavailable on an IPv4-only host
+# A link-local fe80:: address exists even on IPv4-only Wi-Fi; it must not turn
+# the IPv6 guard failure into a false abort. The IPv4 redirect has to start.
+run_mode redir6guardfail4
+err_has redir6guardfail4 "IPv6 guard unavailable; no global IPv6 address"
+err_not_has redir6guardfail4 "refusing to start REDIRECT"
+has redir6guardfail4 "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
 
 # ------------------------------------ DNAT accepted but not installed (TPROXY)
 # Hybrid's REDIRECT-chain DNAT and the IPv6 relay chain are silently absent.
