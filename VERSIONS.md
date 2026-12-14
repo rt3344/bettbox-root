@@ -183,6 +183,18 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.72（2026-12-14），tag `root.72`：
+
+- 恢复 root.42 的订阅热重载顶部进度条（0044）：切换订阅热重载时应用栏
+  顶部重新显示横向 `LinearProgressIndicator`，覆盖配置应用、关闭旧连接、
+  清 fake-IP/DNS 缓存；失败恢复原订阅并提示。
+- root.59 清理时删除的 0044 是唯一恢复项，0046、0048–0062 仍不恢复。
+- full `Bettbox-1.20.4-root.72-arm64-v8a.apk`，49077566 B，sha256
+  `307b1147e7f40c07e439cddc037a658ce69347370070bbadbb1fc9fc1e478a04`
+- slim `Bettbox-1.20.4-root.72-arm64-v8a-slim.apk`，49129217 B，sha256
+  `f581b50bff416372b4bec6b05e9f2386dee2445b523dfb38f00d159a4874c0e9`
+- versionCode `2026120973`，cert SHA-256 `857b5056…1278b9`
+
 root.71（2026-12-14），tag `root.71`：
 
 - IPv4-only 主机上 IPv6 guard 只装了一半就校验失败时，启动前拆掉

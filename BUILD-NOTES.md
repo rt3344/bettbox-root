@@ -2269,6 +2269,41 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.72 — 恢复订阅热重载顶部进度条（2026-12-14）
+
+root.42 曾用 0044 在订阅热重载时显示应用栏顶部的横向
+`LinearProgressIndicator`；root.59 精简通用补丁栈时把 0044 和其他 16 个
+非 ROOT 补丁一起删除（`82002b1`），此后 root.59–root.71 的订阅切换是
+静默的：没有重启 splash，也没有顶部进度条，用户看不到切换正在进行。
+
+实现：
+
+- 从 root.42 的 `c75b61b` 原样恢复
+  `patches/0044-root-hot-reload-progress.patch`，只改
+  `lib/controller.dart` 的 `handleChangeProfile()` 热重载分支：进入时把
+  `loadingProvider` 置 true，`finally` 收起；覆盖 `_applyProfile()`、
+  `closeConnections`、`flushFakeIP`、`flushDnsCache`，失败恢复原订阅并
+  提示。
+- 这是 root.59 清理的唯一例外；0046、0048–0062 仍保持删除。VERSIONS
+  的补丁索引和「已移除」表已同步，CI release notes 也改为
+  「ROOT 捕获相关补丁与订阅热重载顶部进度条」。
+- 未改 hot 判定、切换路径、加载态的其他调用点；未恢复其他通用补丁。
+
+验证（2026-12-14）：
+
+- 在干净 v1.20.4 树 `git am` 全部 50 个补丁通过；0044 位于 0043 之后，
+  后续补丁不触碰同一 controller 块。
+- CI run `49336745175`（head `c842d73`）全绿：check job 16:35:39 →
+  16:35:44 UTC；build job 16:35:46 → 16:43:25（7m39s）。
+- 产物复检：full 49,077,566 B，sha256
+  `307b1147e7f40c07e439cddc037a658ce69347370070bbadbb1fc9fc1e478a04`；
+  slim 49,129,217 B，sha256
+  `f581b50bff416372b4bec6b05e9f2386dee2445b523dfb38f00d159a4874c0e9`；
+  versionName `1.20.4-root.72`，versionCode `2026120973`，cert
+  `857b5056…1278b9`；v2 签名（slim v2+v3），zipalign `-P 16 4`、14 个
+  库 16 KB ELF 对齐、helper `63f89ac2…178f2` 均通过。
+- bot5 于 2026-12-14 16:44:11 / 16:44:17 UTC 分别发送 full 与 slim。
+
 ## root.71 — IPv6 guard 半装失败时拆链（2026-12-14）
 
 root.70 让 IPv6 guard 在双栈网络里 fail-close，但在 IPv4-only 主机上仍是
