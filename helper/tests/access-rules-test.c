@@ -65,7 +65,9 @@ int main(int argc, char **argv) {
     const char *dns = no_dns ? "" : "127.0.0.1:15353";
     const char *dns6 = no_dns ? "" : "[::1]:15353";
     if (strcmp(mode, "tproxy6nodns") == 0 ||
-        strcmp(mode, "tproxy6dnssilent") == 0) {
+        strcmp(mode, "tproxy6dnssilent") == 0 ||
+        strcmp(mode, "tproxy6rejectrange") == 0 ||
+        strcmp(mode, "tproxy6dnsrange") == 0) {
         /* The IPv4 DNS relay exists, but there is no IPv6 relay. */
         dns6 = "";
     }
@@ -164,6 +166,18 @@ int main(int argc, char **argv) {
     }
     if (strcmp(mode, "tproxy6dnssilent") == 0) {
         setenv("T2S_SILENT_TPROXY6_DNS", "1", 1);
+    }
+    /*
+     * tproxy6rejectrange/tproxy6dnsrange drop only the second captured
+     * range's generic TCP reject or TCP :53 reject. The old first-range -C
+     * probes still found the first range and approved the backend while
+     * 10103-10103 kept using IPv6 TCP directly.
+     */
+    if (strcmp(mode, "tproxy6rejectrange") == 0) {
+        setenv("T2S_SILENT_TPROXY6_REJECT_RANGE", "10103-10103", 1);
+    }
+    if (strcmp(mode, "tproxy6dnsrange") == 0) {
+        setenv("T2S_SILENT_TPROXY6_DNS_RANGE", "10103-10103", 1);
     }
     /*
      * redirquicfail: the filter chain that rejects UDP/443 cannot be created.
@@ -311,11 +325,13 @@ int main(int argc, char **argv) {
             return 1;
         }
     } else if (strcmp(mode, "tproxy6nodns") == 0 ||
-               strcmp(mode, "tproxy6dnssilent") == 0) {
+               strcmp(mode, "tproxy6dnssilent") == 0 ||
+               strcmp(mode, "tproxy6rejectrange") == 0 ||
+               strcmp(mode, "tproxy6dnsrange") == 0) {
         /*
          * IPv4 has a DNS relay, IPv6 does not. Captured apps' TCP/53 to the
          * router must be rejected ahead of the IPv6 LAN RETURNs, and a
-         * silently dropped reject must fail the kernel -C probe.
+         * partially or silently dropped reject must fail the chain listing.
          */
         bool rc = install_tproxy_rules("10123", "7895", dns, dns6, true);
         if (strcmp(mode, "tproxy6nodns") == 0 && !rc) {
@@ -326,6 +342,12 @@ int main(int argc, char **argv) {
         if (strcmp(mode, "tproxy6dnssilent") == 0 && rc) {
             fprintf(stderr, "install_tproxy_rules accepted a silently "
                     "missing IPv6 DNS reject\n");
+            return 1;
+        }
+        if ((strcmp(mode, "tproxy6rejectrange") == 0 ||
+             strcmp(mode, "tproxy6dnsrange") == 0) && rc) {
+            fprintf(stderr, "install_tproxy_rules accepted a partially "
+                    "missing IPv6 TCP reject\n");
             return 1;
         }
     } else if (strcmp(mode, "tetherdnsdown") == 0) {

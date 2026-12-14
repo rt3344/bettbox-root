@@ -238,15 +238,6 @@ static void add_access_range(unsigned long long start,
     g_access_range_count++;
 }
 
-static bool first_access_range(char *out, size_t size) {
-    if (g_access_range_count == 0) {
-        return false;
-    }
-    snprintf(out, size, "%llu-%llu", g_access_ranges[0].start,
-             g_access_ranges[0].end);
-    return true;
-}
-
 static void default_access_ranges(unsigned long long app_uid) {
     g_access_range_count = 0;
     if (app_uid > 1ULL) {
@@ -3076,24 +3067,19 @@ static bool install_tproxy6_tcp_guard(const char *uid, bool dns6_hijack) {
                                NULL};
     bool verify_ok = run_iptables(6, check_hook) == 0 &&
                      run_iptables(6, check_app) == 0;
-    char first_range[64];
-    if (first_access_range(first_range, sizeof(first_range))) {
-        const char *check_reject[] = {"-t", "filter", "-C", TPROXY6_GUARD,
-                                      "-p", "tcp", "-m", "owner",
-                                      "--uid-owner", first_range, "-j",
-                                      "REJECT", NULL};
-        verify_ok = verify_ok && run_iptables(6, check_reject) == 0;
+    if (g_access_range_count > 0) {
+        /*
+         * Every captured range needs its generic TCP reject and, without an
+         * IPv6 DNS DNAT, the earlier TCP :53 reject. The old first-range -C
+         * probes passed while a later range accepted with exit 0 and
+         * silently dropped kept using IPv6 TCP directly.
+         */
+        unsigned need = REJECT_RULE_TCP;
         if (dns6_reject) {
-            const char *check_dns[] = {"-t", "filter", "-C", TPROXY6_GUARD,
-                                       "-p", "tcp", "--dport", "53", "-m",
-                                       "owner", "--uid-owner", first_range,
-                                       "-j", "REJECT", NULL};
-            if (run_iptables(6, check_dns) != 0) {
-                log_msg("IPv6 DNS reject guard incomplete; refusing to let "
-                        "TCP :53 bypass the LAN RETURN");
-                verify_ok = false;
-            }
+            need |= REJECT_RULE_TCP53;
         }
+        verify_ok = verify_ok &&
+                    reject_ranges_present(6, "filter", TPROXY6_GUARD, need);
     }
     if (!verify_ok) {
         ok = false;

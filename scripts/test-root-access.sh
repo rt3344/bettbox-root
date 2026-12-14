@@ -265,6 +265,23 @@ if [ -n "$T2S_SILENT_TPROXY6_DNS" ] && [ "$name" = "ip6tables" ]; then
     *" -A BETTBOX_TPROXY6 -p tcp --dport 53 "*" -j REJECT "*) exit 0 ;;
   esac
 fi
+# Drop only one captured range's IPv6 TCP reject (generic or :53): the
+# first-range probe still succeeds while that range keeps using IPv6 TCP.
+if [ "$name" = "ip6tables" ] && [ -n "${T2S_SILENT_TPROXY6_REJECT_RANGE:-}" ]; then
+  case " $* " in
+    *" -A BETTBOX_TPROXY6 "*" --uid-owner $T2S_SILENT_TPROXY6_REJECT_RANGE -j REJECT "*)
+      case " $* " in
+        *" --dport "*) ;;
+        *) exit 0 ;;
+      esac
+      ;;
+  esac
+fi
+if [ "$name" = "ip6tables" ] && [ -n "${T2S_SILENT_TPROXY6_DNS_RANGE:-}" ]; then
+  case " $* " in
+    *" -A BETTBOX_TPROXY6 "*" --dport 53 "*" --uid-owner $T2S_SILENT_TPROXY6_DNS_RANGE -j REJECT "*) exit 0 ;;
+  esac
+fi
 printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
 # Replay the chain's accepted rules for -S so the all-ranges DNS verification
 # sees exactly what reached this fake kernel.
@@ -411,6 +428,21 @@ while IFS= read -r line; do
       if [ -n "$T2S_SILENT_TPROXY6_DNS" ]; then
         case " $line " in
           *BETTBOX_TPROXY6*"--dport 53"*" -j REJECT "*) continue ;;
+        esac
+      fi
+      if [ "$name" = "ip6tables" ] && [ -n "${T2S_SILENT_TPROXY6_REJECT_RANGE:-}" ]; then
+        case " $line " in
+          *" BETTBOX_TPROXY6 "*" --uid-owner $T2S_SILENT_TPROXY6_REJECT_RANGE -j REJECT "*)
+            case " $line " in
+              *" --dport "*) ;;
+              *) continue ;;
+            esac
+            ;;
+        esac
+      fi
+      if [ "$name" = "ip6tables" ] && [ -n "${T2S_SILENT_TPROXY6_DNS_RANGE:-}" ]; then
+        case " $line " in
+          *" BETTBOX_TPROXY6 "*" --dport 53 "*" --uid-owner $T2S_SILENT_TPROXY6_DNS_RANGE -j REJECT "*) continue ;;
         esac
       fi
       printf '%s -w 2 -t %s %s\n' "$name" "$table" "$line" >> "$T2S_LOG"
@@ -594,7 +626,7 @@ has nonat "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --ui
 # link-local/ULA RETURNs; the generic TCP reject stays after them so direct
 # LAN services still work.
 has nonat "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
-has nonat "ip6tables -w 2 -t filter -C BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+has nonat "ip6tables -w 2 -t filter -S BETTBOX_TPROXY6"
 before nonat "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -d fe80::/10 -j RETURN"
 before nonat "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -d fc00::/7 -j RETURN"
 before nonat "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -d fe80::/10 -j RETURN" "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp -m owner --uid-owner 10101-10101 -j REJECT"
@@ -869,7 +901,7 @@ has_not_fragment tproxy6guardfail "ip6tables -w 2 -t filter -A OUTPUT -j BETTBOX
 # link-local/ULA RETURNs; the generic TCP reject stays after them.
 run_mode tproxy6nodns
 has tproxy6nodns "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
-has tproxy6nodns "ip6tables -w 2 -t filter -C BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+has tproxy6nodns "ip6tables -w 2 -t filter -S BETTBOX_TPROXY6"
 before tproxy6nodns "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -d fe80::/10 -j RETURN"
 before tproxy6nodns "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -d fc00::/7 -j RETURN"
 before tproxy6nodns "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -d fe80::/10 -j RETURN" "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp -m owner --uid-owner 10101-10101 -j REJECT"
@@ -879,10 +911,28 @@ before tproxy6nodns "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -d fe80::/10 -j
 # kernel. The -C probe must catch it and refuse the backend; otherwise the
 # LAN RETURN would let captured apps resolve over TCP in plaintext.
 run_mode tproxy6dnssilent
-err_has tproxy6dnssilent "IPv6 DNS reject guard incomplete; refusing to let TCP :53 bypass the LAN RETURN"
+err_has tproxy6dnssilent "REJECT rule verification failed (family=6 chain=BETTBOX_TPROXY6 range=10101-10101 missing=0x8"
 err_has tproxy6dnssilent "IPv6 TCP guard incomplete; refusing to let IPv6 TCP bypass the tunnel"
-has tproxy6dnssilent "ip6tables -w 2 -t filter -C BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+has tproxy6dnssilent "ip6tables -w 2 -t filter -S BETTBOX_TPROXY6"
 has_not_fragment tproxy6dnssilent "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp --dport 53"
+
+# Only the second captured range's generic TCP reject is missing from the
+# guard. The old first-range -C probe passed while that range kept using
+# IPv6 TCP directly; the chain listing must reject the setup.
+run_mode tproxy6rejectrange
+err_has tproxy6rejectrange "REJECT rule verification failed (family=6 chain=BETTBOX_TPROXY6 range=10103-10103 missing=0x1"
+err_has tproxy6rejectrange "IPv6 TCP guard incomplete; refusing to let IPv6 TCP bypass the tunnel"
+has tproxy6rejectrange "ip6tables -w 2 -t filter -S BETTBOX_TPROXY6"
+has_not_fragment tproxy6rejectrange "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp -m owner --uid-owner 10103-10103 -j REJECT"
+
+# Only the second range's TCP :53 reject is missing while the IPv6 DNS DNAT
+# is unavailable: the old first-range -C probe passed and that range's DNS
+# would have hit the LAN RETURN.
+run_mode tproxy6dnsrange
+err_has tproxy6dnsrange "REJECT rule verification failed (family=6 chain=BETTBOX_TPROXY6 range=10103-10103 missing=0x8"
+err_has tproxy6dnsrange "IPv6 TCP guard incomplete; refusing to let IPv6 TCP bypass the tunnel"
+has tproxy6dnsrange "ip6tables -w 2 -t filter -S BETTBOX_TPROXY6"
+has_not_fragment tproxy6dnsrange "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10103-10103 -j REJECT"
 
 # ---------------------------------- DNAT accepted but not installed (TETHER)
 # The tether mangle chain returns :53 before TPROXY because the nat DNAT is
