@@ -188,6 +188,21 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.83（2026-12-14），tag `root.83`：
+
+- TUN (ROOT) 与 TUN2SOCKS 在安装捕获默认路由之外，再用
+  `ip [-6] route show default table 100` 复核 IPv4 默认路由：`route
+  replace` 返回 0 但路由被静默丢弃时，捕获 UID 的 IPv4 流量会落回
+  netd 的物理默认路由，两个后端都拒绝启动并由捕获策略回退。
+- 新增 `block4fail` / `tunblock4` 场景主机回归（TUN helper 与
+  `tun2socks.sh` 两侧）；root.82 helper 与脚本在新断言上分别失败。
+- full `Bettbox-1.20.4-root.83-arm64-v8a.apk`，49081602 B，sha256
+  `8138bbbcaf56db5bc4caf885b25406a0a16ea3884b5ae54deb7c10007da2c1eb`
+- slim `Bettbox-1.20.4-root.83-arm64-v8a-slim.apk`，49133313 B，sha256
+  `45076fa65599a840da190f3d845cd2c11d4541ae069d671c80cf4ffddd300cf4`
+- versionCode `2026120984`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 20:56:06 / 20:56:00 UTC 分别发送 full 与 slim。
+
 root.82（2026-12-14），tag `root.82`：
 
 - TUN (ROOT) 与 TUN2SOCKS 在安装 IPv6 捕获默认路由后用

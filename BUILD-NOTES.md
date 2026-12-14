@@ -2269,6 +2269,62 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.83 — IPv4 捕获表的默认路由也要真正进内核（2026-12-14）
+
+root.82 已复核 IPv6 捕获默认路由，但 IPv4 默认路由仍只依赖
+`ip route replace` 的退出码：TUN helper 只在非零时 `fail()`，TUN2SOCKS
+也只 `|| fail`。如果 replace 被以 0 接受却静默丢弃，table 100 里没有
+IPv4 默认路由；捕获 UID 的 IPv4 流量查表落空后继续走 netd 的物理默认
+路由，绕过隧道泄漏，而两个后端仍会写 ready。
+
+实现：
+
+- `helper/root-tun.c`：`install_routes()` 在 IPv4 捕获规则安装后、存在
+  捕获 UID（`g_access_range_count > 0`）时调用
+  `ip_route_default_present(4, TABLE, "dev <tun>")`，捕获
+  `ip route show default table 100` 的输出。缺失时日志
+  `IPv4 capture table has no usable default route; refusing to start`，
+  `capture_ok` 置 false，`cmd_run()` 在写 `root-tun.ready` 前失败并由
+  捕获策略回退下一后端。
+- `patches/0071-root-t2s-ipv4-default-verify.patch`（`tun2socks.sh`）：
+  `do_up` 在 `install_access_rules 4` 之后读取 `access-prefs`，捕获数量
+  大于 0 时用 `ip route show default table 100 | grep "dev $BB_TUN"`
+  复核，失败则
+  `cannot verify IPv4 default route; refusing to start TUN2SOCKS`；
+  `access_count` 的读取提前到 IPv4 复核处，与 IPv6 复核共用。
+- `helper/tests/access-rules-test.c`：新增 `tunblock4` 模式
+  （`T2S_NO_V4_DEFAULT=1`：IPv4 replace 返回 0，但 `route show` 为空），
+  断言 `install_routes()` 返回 false。
+- `scripts/test-root-access.sh`：`ip` stub 应答 IPv4 路由探测，新增
+  `tunblock4` 场景断言拒绝启动的日志。
+- `scripts/test-root-ipv6-failclose.sh`：新增 `T2S_NO_V4_DEFAULT` 与
+  `block4fail` 场景，断言 `do_up` 失败、不写 ready、`root.status` 记录
+  缺失；C 测试与 `test-tun2socks-dns.sh` 的 stub 一并补 IPv4 探测应答。
+- README 的 TUN/TUN2SOCKS 段落与失效保护说明补充 IPv4 默认路由复核；
+  VERSIONS 增加 0071 索引。
+
+验证（2026-12-14）：
+
+- 红测：root.82 的 helper（`c015c66`）上 `tunblock4` 失败
+  （`install_routes accepted a silently missing IPv4 default route`）；
+  root.82 的 `tun2socks.sh`（`7fa2e74`）上 `block4fail` 失败
+  （`do_up accepted a missing IPv4 default route`）。root.83 上两者通过。
+- `test-root-dns6`、`test-root-ipv6-failclose`、`test-rule-batching`、
+  `test-root-capture-policy`、`test-root-uid`、`test-tether-clients`、
+  `test-stale-listener`、`test-tether-sysctl`、`test-tun2socks-dns`、
+  `test-tun2socks-batch`、`test-root-access` 全部通过；修改的测试脚本
+  shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过（sha256 `532535b4b4aac825ab05f7791e2c2705686cff10f28842c3acd23f5e8f12f145`）。
+- CI run `49388324507`（head `fc9e74b`）全绿：check job `20:44:09 → 20:44:12 UTC`；
+  build job `20:44:14 → 20:53:22（9m8s）`。
+- 产物复检：full `49081602` B，sha256 `8138bbbcaf56db5bc4caf885b25406a0a16ea3884b5ae54deb7c10007da2c1eb`；
+  slim `49133313` B，sha256 `45076fa65599a840da190f3d845cd2c11d4541ae069d671c80cf4ffddd300cf4`；versionName
+  `1.20.4-root.83`，versionCode `2026120984`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `8f9a9ce6280b8f18b64c387866ceda0c80e4c5c81ad2e16fc59d4c7e368a824d`。
+- bot5 于 `20:56:06 / 20:56:00 UTC` 分别发送 full 与 slim。
+
 ## root.82 — IPv6 捕获表的默认路由也要真正进内核（2026-12-14）
 
 root.64 与 root.81 已经把 IPv6 捕获路由和策略规则做成 fail-close，但捕获
