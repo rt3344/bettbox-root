@@ -68,10 +68,11 @@
 | 0065 | `0065-root-t2s-ipv6-failclose.patch` | root: black-hole IPv6 in TUN2SOCKS when capture routing fails |
 | 0066 | `0066-root-tether-filter-highlight.patch` | root: match the tether filter selector highlight to its rounded border |
 | 0067 | `0067-root-t2s-dns-verify.patch` | root: fail TUN2SOCKS when the DNS :53 DNAT is not installed |
+| 0068 | `0068-root-t2s-dns-hook-verify.patch` | root: verify the TUN2SOCKS DNS chain is hooked into OUTPUT |
 
 root.59 起补丁栈只保留 ROOT 捕获相关改动。root.72 按运营者反馈恢复了
 0044（订阅热重载顶部进度条）；其余 0046、0048–0062 仍从补丁栈删除，
-编号保留不复用，被删内容见下表「已移除的通用补丁」。新补丁从 0067 起
+编号保留不复用，被删内容见下表「已移除的通用补丁」。新补丁从 0068 起
 继续递增。
 
 ## 已移除的通用补丁（root.59）
@@ -183,6 +184,21 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.80（2026-12-14），tag `root.80`：
+
+- TUN (ROOT) 与 TUN2SOCKS 在 fake-DNS `:53` DNAT 之外再校验 nat OUTPUT 的
+  链挂接：跳转被 iptables 以 0 接受却静默丢弃时，链里规则齐全但查询永远
+  不进入劫持链；两个后端现在都拒绝写 ready/启动，由捕获策略回退下一后端。
+- 新增 `tunnohook`、`silent hooks`/`up silent hooks` 主机回归与
+  `test-root-dns6` stub 的挂接探测应答；root.79 helper 与脚本在新断言上
+  分别失败。
+- full `Bettbox-1.20.4-root.80-arm64-v8a.apk`，49080850 B，sha256
+  `f57cef95c0ce83cdd2d2fe62445fb66dd1ec69fe95325855853bf5b9f41b7694`
+- slim `Bettbox-1.20.4-root.80-arm64-v8a-slim.apk`，49133313 B，sha256
+  `552251e53c2fa9c120e1d59cc88bb82a2db20985ffd4d94be4bbf98f11affbd9`
+- versionCode `2026120981`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 20:09:41 / 20:09:47 UTC 分别发送 full 与 slim。
 
 root.79（2026-12-14），tag `root.79`：
 

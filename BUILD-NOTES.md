@@ -2269,6 +2269,62 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.80 — fake-DNS 链没挂进 OUTPUT 时拒绝启动（2026-12-14）
+
+root.79 校验了 `BETTBOX_TUN` / `BETTBOX_T2S_DNS` 里的 `:53` DNAT 规则本身，
+但没有校验 nat OUTPUT 上把流量送进这条链的跳转。某些 iptables 构建会以 0
+接受 `-A OUTPUT -j` 却在写内核时静默丢弃：链里 DNAT 规则齐全、`-C` 也查
+得到，但没有任何查询会走到链上。此时两个后端仍报告 fake-IP 已启用，被捕获
+应用发往路由器的 DNS 会经 `throw`/LAN 绕过路径明文直连。
+
+实现：
+
+- `helper/root-tun.c`：`install_dns_chain()` 在挂好 OUTPUT 跳转后、写入
+  DNAT 批之前，用 `-t nat -C OUTPUT -j BETTBOX_TUN` 复核当前地址族；缺失时
+  记录 `DNS chain hook verification failed (family=N)` 并返回 false。
+  `install_routes()` 已有的返回值传播让 `cmd_run()` 在写 `root-tun.ready`
+  前 `fail()`，App 按既有 `RootCapturePolicy.attemptOrder` 回退下一后端。
+  访问列表为空时仍在挂接后直接返回成功（没有需要劫持的 UID）。
+- `patches/0068-root-t2s-dns-hook-verify.patch`（`tun2socks.sh`）：新增
+  `verify_dns_hook()`，在提交 per-UID 规则批（restore 与逐条 `-A` 两条
+  路径）之前对活动地址族执行 `-C OUTPUT -j BETTBOX_T2S_DNS[6]`；未挂上时
+  打印 `DNS chain is not hooked into OUTPUT` 并返回 1，`do_up()` 不写 ready
+  文件、在 `root.status` 记录启动错误。访问列表为空时仍返回 2 并继续。
+- `helper/tests/access-rules-test.c` + `scripts/test-root-access.sh`：新增
+  `tunnohook`（`T2S_SILENT_HOOK` 下 `-A OUTPUT -j` 被接受但未写入，
+  `install_routes()` 必须返回 false；断言两族 `-C OUTPUT -j BETTBOX_TUN`
+  确实发出、DHCP 批之前的 DNAT 规则没有写入）。
+- `scripts/test-tun2socks-dns.sh`：stub 增加 `T2S_SILENT_HOOK`，新增
+  `silent hooks`（`install_dns_rules` 必须失败、两族 `-C OUTPUT` 必须探测、
+  不得提交 RESTORE 批、日志出现链未挂接错误）与 `up silent hooks`
+  （`do_up` 必须失败、不写 ready、`root.status` 记录错误）两个场景。
+- `scripts/test-root-dns6.sh`：stub 改为从已接受的 `-A OUTPUT` 行回答
+  `-C OUTPUT -j`，TUN 正常路径在新增复核后仍能走到 DNAT 规则。
+- README 的 TUN/TUN2SOCKS 段落与 DNS 失效保护说明补充 OUTPUT 挂接校验；
+  VERSIONS 增加 0068 索引。
+
+验证（2026-12-14）：
+
+- 红测：root.79 的 helper（无 hook 复核）上 `tunnohook` 失败，输出
+  `install_routes accepted a silently missing DNS DNAT or chain hook`；
+  root.79 的 `tun2socks.sh` 上 `silent hooks` 失败（stub 记录了两条
+  `-C OUTPUT` 探测，规则链未挂接仍被接受）。root.80 上两者通过。
+- `test-root-dns6`、`test-root-ipv6-failclose`、`test-rule-batching`、
+  `test-root-capture-policy`、`test-root-uid`、`test-tether-clients`、
+  `test-stale-listener`、`test-tether-sysctl`、`test-tun2socks-dns`、
+  `test-tun2socks-batch`、`test-root-access` 全部通过；修改/新增的测试
+  脚本 shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过（sha256 `2baf8c87…dcc14`）。
+- CI run `49379406044`（head `9ffb5f9`）全绿：check job 20:00:23 →
+  20:00:29 UTC；build job 20:00:31 → 20:11:22（10m51s）。
+- 产物复检：full `49080850` B，sha256 `f57cef95c0ce83cdd2d2fe62445fb66dd1ec69fe95325855853bf5b9f41b7694`；
+  slim `49133313` B，sha256 `552251e53c2fa9c120e1d59cc88bb82a2db20985ffd4d94be4bbf98f11affbd9`；versionName
+  `1.20.4-root.80`，versionCode `2026120981`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `fc9ece7e23091547529e0b8e2d18d674c5ad62424c10d0de36dbdc97793fdf23`。
+- bot5 于 `20:09:41 / 20:09:47 UTC 分别发送 full 与 slim` 分别发送 full 与 slim。
+
 ## root.79 — TUN/TUN2SOCKS 的 :53 DNAT 装不进内核时拒绝启动（2026-12-14）
 
 TUN (ROOT) 与 TUN2SOCKS 都依赖 nat OUTPUT 的 fake-DNS `:53` DNAT。TUN 的
