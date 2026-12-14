@@ -151,6 +151,13 @@ jobs:
           git config --global user.email "bettbox-root@users.noreply.github.com"
           scripts/build.sh
 
+      - name: Free disk space for the slim build
+        run: |
+          df -h /
+          du -sh work/*/build work/*/.dart_tool 2>/dev/null || true
+          rm -rf work/Bettbox-*/build work/Bettbox-*/.dart_tool
+          df -h /
+
       - name: Build slim APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
