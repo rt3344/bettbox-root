@@ -235,8 +235,8 @@ export ANDROID_NDK=/path/to/android-sdk/ndk/28.2.13676358
 # 构建指定上游版本
 TAG=v1.20.4 scripts/build.sh
 
-# 同一上游版本上发新 root 修订时递增 ROOT_REV（root.2, root.3, ...）
-TAG=v1.20.4 ROOT_REV=2 scripts/build.sh
+# 同一上游版本上发新 root 修订时沿用全局 root.N 编号
+TAG=v1.20.4 ROOT_REV=59 scripts/build.sh
 
 # 或跟随最新 release
 scripts/build.sh
@@ -291,10 +291,16 @@ TCP/UDP、IPv4/IPv6（含通配地址绑定与 IPv4-mapped）的
 
 ## 跟随上游更新
 
-CI 每天检查 `appshubcc/Bettbox` 的最新 release，并沿用全局 `root.N`
-编号：取最近 release 里最大的 `-rN` 加一，新上游 tag 也继续这条线。
-已构建过的上游 tag（`root-<tag>` 或 `root-<tag>-rN`）会被跳过；也可以
-手动触发 `workflow_dispatch` 并指定 `tag` 与 `root_rev` 重发某一版。
+交付构建在本机执行；私有仓库的 Actions 工作流已停用，避免消耗私有仓库
+CI 分钟数（文件保留为手动备用，自动调度已移除）。收到新上游 release 时：
+
+1. 用 `TAG=<新 tag> ROOT_REV=<下一个 root.N> scripts/build.sh` 构建全量包；
+2. 用 `scripts/slim-apk.sh dist/Bettbox-*-root.*-arm64-v8a.apk` 生成 slim；
+3. 跑 `scripts/verify-apk.sh`、`scripts/check-apk-align.sh` 与主机回归；
+4. 手动 `gh release create` 上传两个 APK 与 `.sha256`，再提交文档并打
+   `root.N` tag。
+
+版本号不再由 CI 自动递增，交付前手工确认 `root.N` 没被占用。
 
 上游改动碰到补丁上下文时 `git am --3way` 可能失败。此时在
 `work/<tag>/Bettbox-<tag>` 里解决冲突、提交，然后：
@@ -312,7 +318,7 @@ git format-patch --binary --no-signature -o ../BettboxRoot/patches \
 
 并把 `upstream-base` 更新为新的基线提交。
 
-## CI secrets
+## CI secrets（备用工作流，已停用）
 
 | Secret | 用途 |
 | --- | --- |
