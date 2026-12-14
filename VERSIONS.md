@@ -190,6 +190,24 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.89（2026-12-14），tag `root.89`：
+
+- TPROXY 主路径的 per-UID UDP MARK 不再只探测 IPv4 的第一个捕获区间，
+  IPv6 的 MARK 也不再完全不验：逐条回退会为每个区间单独调用 iptables；
+  后一个区间的 MARK 被以 0 接受却静默丢弃时，首个区间的探测仍然通过，
+  该应用的 UDP 不进透明监听器；IPv6 缺失时直接绕过代理。现在用一次
+  `iptables -t mangle -S BETTBOX_TPROXY` 读取链，对 IPv4 与 IPv6 都要求
+  每个区间都有主 UDP MARK（拒绝任何带 `--dport` 的行，避免把 DNS 兜底
+  规则误当主规则）；缺失时点名 family/chain/range 并拒绝启动。
+- 新增 `tproxyudprange` / `tproxyudp6range` 场景主机回归；root.88 helper
+  在新断言上失败；iptables stub 支持按区间静默丢弃无 dport 的 MARK。
+- full `Bettbox-1.20.4-root.89-arm64-v8a.apk`，49083322 B，sha256
+  `8567066e1934c31ea053509c65dfc8cdf2f99227ee60f41a3f9a529203b59f02`
+- slim `Bettbox-1.20.4-root.89-arm64-v8a-slim.apk`，49137409 B，sha256
+  `1240e4afbd814660d33684eae8ed4f12b94103dd99c875a2eb89bdc2b4df821a`
+- versionCode `2026120990`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 22:44:04 / 22:44:10 UTC 分别发送 full 与 slim。
+
 root.88（2026-12-14），tag `root.88`：
 
 - TPROXY 在 DNS DNAT 不可用时安装的兜底 MARK 不再只探测第一个捕获区间：

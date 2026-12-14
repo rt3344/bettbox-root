@@ -2269,6 +2269,47 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.89 — TPROXY 主 UDP MARK 的每个捕获区间都要在内核里（2026-12-14）
+
+root.88 复核了 DNS 兜底 MARK，但 TPROXY 主路径的 per-UID UDP MARK 仍只用
+`-C` 探测 IPv4 的第一个捕获区间，IPv6 的 MARK 完全没有探测。逐条回退会为
+每个区间单独调用 iptables；后一个区间的 MARK 被以 0 接受却静默丢弃时，
+首个区间的探测仍然通过，该应用的 UDP 不进透明监听器；IPv6 缺失时同样不会
+被发现，直接绕过代理。
+
+实现：
+
+- 把 root.88 的 `dns_mark_ranges_present()` 泛化为
+  `mark_ranges_present(family, chain, dns_only)`：一次
+  `iptables -w 2 -t mangle -S BETTBOX_TPROXY` 读取链；`dns_only` 要求
+  `--dport 53`，主 UDP MARK 拒绝任何带 `--dport` 的行，避免把 DNS 兜底
+  规则误当成主规则。
+- `install_tproxy_rules()` 现在对 IPv4 与 IPv6 都逐区间复核主 UDP MARK；
+  缺失时点名 family/chain/range，日志 `UDP MARK verification failed`
+  后返回 false，监督者回退 TUN2SOCKS。
+- 测试：`tproxyudprange`（丢掉两族第二区间的主 MARK）、
+  `tproxyudp6range`（只丢 IPv6 第二区间）；iptables / iptables-restore
+  stub 支持按区间静默丢弃无 dport 的 MARK。
+
+验证（2026-12-14）：
+
+- 红测：root.88 helper（`c02ccb8`）上 `tproxyudprange` 与
+  `tproxyudp6range` 均失败
+  （`install_tproxy_rules accepted a silently missing UDP MARK`）；
+  root.89 上通过，日志分别点名 `family=4` 与 `family=6` 的
+  `range=10103-10103`。root.88 的 `tproxydnsrange` 继续通过。
+- 全量 11 项主机回归全部通过；修改的测试脚本 shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过（sha256 `c86ea8b50576d97ada669e8f6dccbd333153799815106087d5a7ba7a285848eb`）。
+- CI run `49409876752`（head `db5bf45`）全绿：check job `22:33:29 → 22:33:35 UTC`；
+  build job `22:33:37 → 22:41:13（7m36s）`。
+- 产物复检：full `49083322` B，sha256 `8567066e1934c31ea053509c65dfc8cdf2f99227ee60f41a3f9a529203b59f02`；
+  slim `49137409` B，sha256 `1240e4afbd814660d33684eae8ed4f12b94103dd99c875a2eb89bdc2b4df821a`；versionName
+  `1.20.4-root.89`，versionCode `2026120990`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `303c4e3998a76968870dd23091ad4b18f8cc4d405d315cd8f18f1006f01f4bcd`。
+- bot5 于 `22:44:04 / 22:44:10 UTC` 分别发送 full 与 slim。
+
 ## root.88 — TPROXY 兜底 DNS 的每个捕获区间都要 MARK（2026-12-14）
 
 root.87 复核了 nat 链的 TCP REDIRECT，但 TPROXY 在 DNS DNAT 不可用时安装的
