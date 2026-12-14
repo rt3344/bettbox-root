@@ -180,6 +180,21 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.69（2026-12-14），tag `root.69`：
+
+- 纯 REDIRECT 的 UDP/443 QUIC 拒绝链建立或内核校验失败时，不再带病启动：
+  存在捕获区间即拒绝启动并回退 TUN2SOCKS，避免浏览器 QUIC 绕过隧道。
+- TPROXY/hybrid 的 IPv6 TCP guard 无法安装或校验时同样拒绝启动，避免
+  捕获应用的 IPv6 TCP 直连；无捕获 UID 时仍只记录日志。
+- `test-root-access` 新增 `redirquicfail`/`tproxy6guardfail` 场景，root.68
+  helper 两条都失败。
+- full `Bettbox-1.20.4-root.69-arm64-v8a.apk`，49076570 B，sha256
+  `ce9db13f03c7e46199adab4fe1714bd0301759a1b207c706b3cbd8be5aa68924`
+- slim `Bettbox-1.20.4-root.69-arm64-v8a-slim.apk`，49129217 B，sha256
+  `d159b0ae4972fbdb9ee2c4dcd053bbb32675ab14e0f3a958bf500045dae20766`
+- versionCode `2026120970`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 15:27:51 / 15:28:01 UTC 分别发送 full 与 slim。
+
 root.68（2026-12-14），tag `root.68`：
 
 - DNS DNAT 不再只信 iptables 退出码：REDIRECT、TPROXY/hybrid 与热点链在

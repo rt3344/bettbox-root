@@ -2269,6 +2269,58 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.69 — QUIC 与 IPv6 TCP 防护装不上时拒绝启动（2026-12-14）
+
+root.68 把 DNS DNAT 改成以内核 `-C` 校验为准，但同一类「命令返回成功而规则
+不存在」还有两处只记日志：流量会绕过代理，表现为页面能打开、连接页却看不到。
+
+- 纯 REDIRECT 没有 UDP 代理，filter 链的 UDP/443 `REJECT` 是 QUIC 唯一的
+  约束。`BETTBOX_QUIC` 链建立或校验失败时，`install_redir_rules()` 只打印
+  `UDP 443 may leak` 并继续，浏览器 QUIC 直接走物理网络。
+- TPROXY/hybrid 用 IPv6 TCP guard 重置捕获应用的 IPv6 TCP，迫使双栈客户端
+  回落 IPv4。guard 建立或校验失败时，`install_tproxy_rules()` 只打印
+  `v6-only TCP may time out` 并继续，IPv6 TCP 未 mark 直接连出。
+
+实现：
+
+- `helper/root-tun.c`：
+  - 纯 REDIRECT 在存在捕获区间且 `quic_ok == false` 时置 `ok = false`，
+    日志 `UDP reject guard incomplete; refusing to start REDIRECT`；由
+    supervisor 回退 TUN2SOCKS（有 UDP 代理）。
+  - TPROXY/hybrid 在 `install_tproxy6_tcp_guard()` 失败且存在捕获区间时置
+    `ok = false`，日志 `IPv6 TCP guard incomplete; refusing to let IPv6 TCP
+    bypass the tunnel`；没有捕获 UID 时仍只记录
+    `IPv6 TCP guard unavailable (no captured UIDs)`，空配置不阻塞启动。
+- `helper/tests/access-rules-test.c` + `scripts/test-root-access.sh`：新增
+  `redirquicfail` / `tproxy6guardfail` 模式及 `T2S_NO_QUIC` /
+  `T2S_NO_V6_GUARD` 桩；桩对 `-C` 探测统一按已接受的 `-A` 行回答，
+  才能区分「规则已装」与「退出 0 但规则不存在」。`redirquicfail` 断言
+  拒绝启动且 DNS DNAT 仍在；`tproxy6guardfail` 断言拒绝启动且 IPv4 MARK
+  仍在、IPv6 guard 未挂。
+- README 的 REDIRECT/TPROXY 段落补充 guard 安装或校验失败时的 fail-close。
+
+验证（2026-12-14）：
+
+- 15 项 host 回归全部通过；root.68 helper 在 `redirquicfail` 与
+  `tproxy6guardfail` 两条新断言上都失败（`missing stderr: ...`），确认
+  判据不是同义反复。
+- CI run `49319980945`（head `0bf1221`）全绿：check job 15:18:49 →
+  15:18:51 UTC；build job 15:18:54 → 15:26:49（7m55s）。
+- 发布产物用 `scripts/verify-apk.sh` 复检：versionName `1.20.4-root.69`，
+  versionCode `2026120970`，native-code 仅 `arm64-v8a`，v2 签名，
+  zipalign `-P 16 4` 通过，14 个库满足 16 KB ELF 对齐；APK 内
+  `libbettbox-root-tunfd.so` 的 sha256 为
+  `07f09b4c80edae7103b19e24f18afbf1ada2b34e8ae4fb0a0ea45c8e95d4d714`，
+  与 root.68 的 `3962d54d…53c4` 不同，确认打包的是新 helper。
+- full: `Bettbox-1.20.4-root.69-arm64-v8a.apk`，49076570 字节，sha256
+  `ce9db13f03c7e46199adab4fe1714bd0301759a1b207c706b3cbd8be5aa68924`。
+- slim（安装用）: `Bettbox-1.20.4-root.69-arm64-v8a-slim.apk`，
+  49129217 字节，sha256
+  `d159b0ae4972fbdb9ee2c4dcd053bbb32675ab14e0f3a958bf500045dae20766`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过。
+- bot5 于 2026-12-14 15:27:51 / 15:28:01 UTC 分别发送 full 与 slim
+  （两个独立文件，不能合并成相册）。
+
 ## root.68 — DNS DNAT 以内核校验为准，静默丢规则时保持 fail-close（2026-12-14）
 
 `install_dns_chain()` 与 REDIRECT/热点 nat 链的 `:53` DNAT 都只看 iptables
