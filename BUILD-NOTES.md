@@ -2281,14 +2281,17 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   `1.20.4-root.57`，versionCode `2026120958`，native-code 仅
   `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign
   `-P 16 4` 通过，14 个库均满足 16 KB ELF 对齐。
-- full: `Bettbox-1.20.4-root.57-arm64-v8a.apk`，FULL_SIZE 字节，
-  sha256 `FULL_SHA`。
-- slim（安装用）: `Bettbox-1.20.4-root.57-arm64-v8a-slim.apk`，SLIM_SIZE
-  字节，sha256 `SLIM_SHA`；v2+v3 签名，`zipalign -c -P 16 4` 通过，
-  体积低于 50 MiB 上限。
+- 首次构建在 `packageRelease` 阶段因 `android/local.properties` 签名键
+  粘连（`storePassword=androidstorePassword=android`）报密码错误；修复
+  `scripts/build.sh` 后重建通过（见上方构建说明）。
+- full: `Bettbox-1.20.4-root.57-arm64-v8a.apk`，50779102 字节，
+  sha256 `882b3480add3087b1a3d4e213ae9e85bcbc21f2d2a0e2943d1ef1abcc0c9626c`。
+- slim（安装用）: `Bettbox-1.20.4-root.57-arm64-v8a-slim.apk`，50833153
+  字节，sha256 `8b6973df504b0a16768b918dc9e7e6941cd46af944478411912ce87514327fd5`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
 - 本环境没有 Android 真机/模拟器，范围 chip 只验证到 analyze、纯函数
   单测与 APK 打包层面，未做真机点按联调。
-- bot5 于 2026-12-13 待补 UTC 分别发送 full 与 slim（两个独立文件，
+- bot5 于 2026-12-14 00:03 UTC 分别发送 full 与 slim（两个独立文件，
   不能合并成相册）。
 
 ## root.56 — 域名测试只看失败节点（2026-12-13）

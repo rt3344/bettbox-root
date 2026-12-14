@@ -1,0 +1,217 @@
+From 15df8685411b6c7b4397c4b21c8333f5472325dd Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 23:49:25 +0000
+Subject: [PATCH] root: choose the domain test scope
+
+Testing every node is wasteful when the user only cares about one region
+group, and large subscriptions hit the target site dozens of times. Add a
+scope chip to the domain test page that reuses the batch outbound picker,
+so the run can cover all nodes, one group or one node. A stale group or
+node from a previous profile falls back to all nodes.
+---
+ lib/common/domain_test.dart        | 23 ++++++++++++
+ lib/pages/toolbox/domain_test.dart | 57 +++++++++++++++++++++++++++---
+ test/common/domain_test_test.dart  | 48 +++++++++++++++++++++++++
+ 3 files changed, 124 insertions(+), 4 deletions(-)
+
+diff --git a/lib/common/domain_test.dart b/lib/common/domain_test.dart
+index e8d37de1..7abf4658 100644
+--- a/lib/common/domain_test.dart
++++ b/lib/common/domain_test.dart
+@@ -1,3 +1,4 @@
++import 'package:bett_box/common/batch_nodes.dart';
+ import 'package:bett_box/models/models.dart';
+ 
+ /// Normalizes user input into an HTTP(S) URL for a delay test.
+@@ -18,6 +19,28 @@ String? normalizeDomainTestUrl(String input) {
+   return uri.toString();
+ }
+ 
++/// Falls back to every node when the selected group or node is gone.
++///
++/// The toolbox keeps the last scope while the subscription can change under
++/// it (profile switch or update), so a stale group/node name must not make the
++/// next run silently test nothing.
++OutboundBatchTarget normalizeDomainTestTarget(
++  Iterable<Group> groups,
++  OutboundBatchTarget target,
++) {
++  final exists = switch (target.scope) {
++    OutboundBatchScope.all => true,
++    OutboundBatchScope.group => groups.any(
++      (group) => group.name == target.name,
++    ),
++    OutboundBatchScope.node => groups.any(
++      (group) => group.all.any((proxy) => proxy.name == target.name),
++    ),
++  };
++  if (exists) return target;
++  return (scope: OutboundBatchScope.all, name: '');
++}
++
+ /// Prefers the last used URL, falling back to the configured test URL.
+ String domainTestInitialUrl(String? last, String fallback) {
+   final value = last?.trim() ?? '';
+diff --git a/lib/pages/toolbox/domain_test.dart b/lib/pages/toolbox/domain_test.dart
+index 3f92944f..c203e912 100644
+--- a/lib/pages/toolbox/domain_test.dart
++++ b/lib/pages/toolbox/domain_test.dart
+@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import 'package:material_ui/material_ui.dart';
+ 
++import '../speed_test.dart' show showBatchOutboundPicker;
+ import 'common.dart';
+ 
+ class DomainTestPage extends ConsumerStatefulWidget with WallpaperToolsTarget {
+@@ -28,6 +29,7 @@ class _DomainTestPageState extends ConsumerState<DomainTestPage>
+   Set<String> _names = const {};
+   Set<String> _completedNames = const {};
+   bool _onlyFailed = false;
++  OutboundBatchTarget _target = (scope: OutboundBatchScope.all, name: '');
+   List<Delay> _results = const [];
+   Map<String, String> _types = const {};
+ 
+@@ -102,10 +104,11 @@ class _DomainTestPageState extends ConsumerState<DomainTestPage>
+       return;
+     }
+     final groups = globalState.appController.getCurrentGroups();
+-    final names = collectBatchNodes(groups, (
+-      scope: OutboundBatchScope.all,
+-      name: '',
+-    ));
++    final target = normalizeDomainTestTarget(groups, _target);
++    if (target != _target) {
++      setState(() => _target = target);
++    }
++    final names = collectBatchNodes(groups, target);
+     if (names.isEmpty) {
+       globalState.showNotifier(appLocalizations.domainTestNoNodes);
+       return;
+@@ -114,6 +117,33 @@ class _DomainTestPageState extends ConsumerState<DomainTestPage>
+     await _run(url: url, names: names, groups: groups);
+   }
+ 
++  Future<void> _pickTarget() async {
++    if (_testing) return;
++    final target = await showBatchOutboundPicker(
++      groups: globalState.appController.getCurrentGroups(),
++    );
++    if (!mounted || target == null || target == _target) return;
++    setState(() {
++      _target = target;
++      _results = const [];
++      _testedUrl = null;
++      _completedNames = const {};
++      _onlyFailed = false;
++      _error = null;
++    });
++  }
++
++  IconData get _targetIcon => switch (_target.scope) {
++    OutboundBatchScope.all => Icons.done_all_rounded,
++    OutboundBatchScope.group => Icons.folder_rounded,
++    OutboundBatchScope.node => Icons.dns_rounded,
++  };
++
++  String get _targetLabel => switch (_target.scope) {
++    OutboundBatchScope.all => appLocalizations.mediaBatchAll,
++    OutboundBatchScope.group || OutboundBatchScope.node => _target.name,
++  };
++
+   Future<void> _retryFailed() async {
+     final url = _testedUrl;
+     if (_testing || url == null) return;
+@@ -294,6 +324,25 @@ class _DomainTestPageState extends ConsumerState<DomainTestPage>
+             ),
+           ),
+           const SizedBox(height: 8),
++          Align(
++            alignment: Alignment.centerLeft,
++            child: Tooltip(
++              message: appLocalizations.mediaBatchScope,
++              child: ActionChip(
++                avatar: AppIcon(_targetIcon, size: 18),
++                label: Row(
++                  mainAxisSize: MainAxisSize.min,
++                  children: [
++                    Text(_targetLabel),
++                    const AppIcon(Icons.arrow_drop_down_rounded, size: 18),
++                  ],
++                ),
++                onPressed: _testing ? null : _pickTarget,
++                visualDensity: VisualDensity.compact,
++              ),
++            ),
++          ),
++          const SizedBox(height: 8),
+           if (!_testing) ...[
+             ToolHistoryBar(
+               items: history,
+diff --git a/test/common/domain_test_test.dart b/test/common/domain_test_test.dart
+index a8470f64..f0c36958 100644
+--- a/test/common/domain_test_test.dart
++++ b/test/common/domain_test_test.dart
+@@ -1,4 +1,6 @@
++import 'package:bett_box/common/batch_nodes.dart';
+ import 'package:bett_box/common/domain_test.dart';
++import 'package:bett_box/enum/enum.dart';
+ import 'package:bett_box/models/models.dart';
+ import 'package:flutter_test/flutter_test.dart';
+ 
+@@ -83,6 +85,52 @@ void main() {
+     expect(filterDomainTestDelays(const [], onlyFailed: true), isEmpty);
+   });
+ 
++  test('订阅变化后失效的测试范围回退到全部节点', () {
++    final groups = [
++      Group(
++        type: GroupType.Selector,
++        name: 'Select',
++        now: 'A',
++        all: [Proxy(name: 'A', type: 'Shadowsocks')],
++      ),
++    ];
++    expect(
++      normalizeDomainTestTarget(groups, (
++        scope: OutboundBatchScope.all,
++        name: '',
++      )),
++      (scope: OutboundBatchScope.all, name: ''),
++    );
++    expect(
++      normalizeDomainTestTarget(groups, (
++        scope: OutboundBatchScope.group,
++        name: 'Select',
++      )),
++      (scope: OutboundBatchScope.group, name: 'Select'),
++    );
++    expect(
++      normalizeDomainTestTarget(groups, (
++        scope: OutboundBatchScope.group,
++        name: 'Gone',
++      )),
++      (scope: OutboundBatchScope.all, name: ''),
++    );
++    expect(
++      normalizeDomainTestTarget(groups, (
++        scope: OutboundBatchScope.node,
++        name: 'A',
++      )),
++      (scope: OutboundBatchScope.node, name: 'A'),
++    );
++    expect(
++      normalizeDomainTestTarget(groups, (
++        scope: OutboundBatchScope.node,
++        name: 'Gone',
++      )),
++      (scope: OutboundBatchScope.all, name: ''),
++    );
++  });
++
+   test('最近使用的域名优先于默认测试地址', () {
+     expect(
+       domainTestInitialUrl(' https://example.com ', 'https://default'),
+-- 
+2.56.1
+
