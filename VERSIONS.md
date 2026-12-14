@@ -178,6 +178,17 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.61（2026-12-14），tag `root.61`：
+
+- 新增 0064：TPROXY 在访问控制热生效、后端切换或看门狗恢复后重建捕获时
+  仍启动 root UID resolver，TPROXY IPv4 TCP 继续通过 `/proc/net` 归属；
+  TPROXY UDP 的令牌 UID 保持优先。
+- full `Bettbox-1.20.4-root.61-arm64-v8a.apk`，49073174 B，sha256
+  `e4de88033fa2c68c866bff2470afcdfe7a35c0cf68ccd32d028588874dc16b82`
+- slim `Bettbox-1.20.4-root.61-arm64-v8a-slim.apk`，49125121 B，sha256
+  `952004d3cd47f52d2e46d8d50ff1a2002e5f81272d26692faebef904e5b62126`
+- versionCode `2026120962`，cert SHA-256 `857b5056…1278b9`
+
 root.60（2026-12-14），tag `root.60`：
 
 - 新增 0063：热点/USB/蓝牙捕获 helper 退出时由 ROOT 看门狗单独重启，

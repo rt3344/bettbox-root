@@ -2305,6 +2305,20 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   `test-stale-listener`、`test-root-uid`、`test-tun2socks-dns`、
   `test-tun2socks-batch`、`test-root-access`、`test-root-capture-policy`、
   `test-tether-clients`、`test-ndk-match`。
+- 公开仓库 CI run `49257097569`（head `3c41d51`）全绿：build 8m28s，
+  六步 UID/token 回归、Build、slim、七步主机回归与发布全部成功。
+- 发布产物用 `scripts/verify-apk.sh` 与 `scripts/check-apk-align.sh` 复检：
+  versionName `1.20.4-root.61`，versionCode `2026120962`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign `-P 16 4`
+  通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.61-arm64-v8a.apk`，49073174 字节，
+  sha256 `e4de88033fa2c68c866bff2470afcdfe7a35c0cf68ccd32d028588874dc16b82`。
+- slim（安装用）: `Bettbox-1.20.4-root.61-arm64-v8a-slim.apk`，49125121
+  字节，sha256
+  `952004d3cd47f52d2e46d8d50ff1a2002e5f81272d26692faebef904e5b62126`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- bot5 于 2026-12-14 09:52 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
 
 ## root.60 — 热点客户端失联可自恢复（2026-12-14）
 
