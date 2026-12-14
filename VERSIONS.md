@@ -183,6 +183,22 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.73（2026-12-14），tag `root.73`：
+
+- 六个 ROOT 后端统一放行局域网/链路本地目标：RFC1918、CGNAT、回环、
+  链路本地、组播与保留 IPv4，以及 `::1/128`、`fe80::/10`、`fc00::/7`、
+  `ff00::/8`。被选中代理的 App 访问同一 Wi-Fi 下的 NAS、打印机、路由器、
+  投屏或 Tailscale 节点仍走本地网络，不再被送进核心。
+- TUN 用 throw 路由；REDIRECT、QUIC 拒绝链、TPROXY 与 tether 在各自的
+  代理规则之前 `RETURN`；BPF2SOCKS 写入原生 `bypassPrivateCidrsV4/V6`。
+- `test-root-access` 新增每条 LAN RETURN 的存在与顺序断言，并校验
+  BPF2SOCKS JSON；`test-rule-batching` 的固定直调上限从 40 调到 48。
+- full `Bettbox-1.20.4-root.73-arm64-v8a.apk`，49077846 B，sha256
+  `19727968fefe12380778a88d28a8cff565e1abe31c710d9e59eb6f55e2479b09`
+- slim `Bettbox-1.20.4-root.73-arm64-v8a-slim.apk`，49129217 B，sha256
+  `a9254a3109d299b9ec4a682ba7f263f74ed34c94f26b87a2d1f20fca93144950`
+- versionCode `2026120974`，cert SHA-256 `857b5056…1278b9`
+
 root.72（2026-12-14），tag `root.72`：
 
 - 恢复 root.42 的订阅热重载顶部进度条（0044）：切换订阅热重载时应用栏

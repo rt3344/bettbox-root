@@ -2269,6 +2269,54 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.73 — 局域网目标不再进入任何捕获后端（2026-12-14）
+
+TUN(ROOT) 与 tether 原本就放行私有/链路本地目标，但 REDIRECT、它的
+QUIC 拒绝链、TPROXY 与 BPF2SOCKS 没有：被选中代理的 App 访问同一 Wi-Fi
+下的 NAS、打印机、路由器、投屏或 Tailscale 节点时，流量会被送进核心；
+UDP/443 还会被 QUIC 拒绝链直接 `REJECT`。
+
+实现：
+
+- `helper/root-tun.c`：把各后端分散的私有网段表合成一张
+  `g_lan_v4_dst`（`10/8`、`100.64/10`、`127/8`、`169.254/16`、
+  `172.16/12`、`192.168/16`、`224/4`、`240/4`）与 `g_lan_v6_dst`
+  （`::1/128`、`fe80::/10`、`fc00::/7`、`ff00::/8`）；新增
+  `add_lan_returns()` 在指定表/链上按族追加 `-d <cidr> -j RETURN`，
+  tether 额外匹配客户端接口。
+- TUN 的 throw 路由改用同一张表（补上 `127/8` 与 `::1/128`；回环实际由
+  local 表处理，这里是显式兜底）；REDIRECT 的 nat 链、QUIC 的 filter 链、
+  TPROXY 的 mangle 链、tether 的 mangle 链都在各自的
+  REDIRECT/MARK/REJECT 之前插入这些 RETURN。
+- BPF2SOCKS 的配置新增 `bypassPrivateCidrsV4/V6`，直接复用同一张表；
+  vendored bpf2socks（`2515e9a`）运行时已支持这两个字段，无需改二进制。
+- `helper/tests/rule-batch-test.c`：固定直调 RETURN 增加 16 条
+  （REDIRECT 与 QUIC 各 8 条），直调上限从 40 调到 48；每 UID 规则仍必须
+  走 restore 文件，批量边界不变。
+- `scripts/test-root-access.sh`：逐条断言 REDIR/TPROXY/tether 的 IPv4
+  LAN RETURN 与 TPROXY/tether 的 IPv6 RETURN；新增 `before()` 断言
+  LAN RETURN 早于 REDIRECT/MARK，`redirnodns` 下 QUIC 的 LAN RETURN 早于
+  UDP/443 `REJECT`；并校验 BPF2SOCKS JSON 中的两个 CIDR 列表。
+- README 新增「局域网直连（root.73）」小节。没有新增应用补丁，补丁栈与
+  root.72 相同；改动只落在 helper、测试与文档。
+
+验证（2026-12-14）：
+
+- 主机回归 `scripts/test-root-access.sh` 与
+  `scripts/test-rule-batching.sh` 全绿；Android NDK 交叉编译 helper 通过。
+- 用 vendored bpf2socks 同 commit 的 `core/config.c` 解析生成的 JSON：
+  `ok v4=8 v6=4 mode=1`。
+- CI run `49344499022`（head `21b67e2`）全绿：check job 17:11:36 →
+  17:11:42 UTC；build job 17:11:44 → 17:20:12（8m28s）。
+- 产物复检：full 49,077,846 B，sha256
+  `19727968fefe12380778a88d28a8cff565e1abe31c710d9e59eb6f55e2479b09`；
+  slim 49,129,217 B，sha256
+  `a9254a3109d299b9ec4a682ba7f263f74ed34c94f26b87a2d1f20fca93144950`；
+  versionName `1.20.4-root.73`，versionCode `2026120974`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、helper `cec56549…b6ff0` 均通过。
+- bot5 于 2026-12-14 17:22:04 / 17:22:10 UTC 分别发送 slim 与 full。
+
 ## root.72 — 恢复订阅热重载顶部进度条（2026-12-14）
 
 root.42 曾用 0044 在订阅热重载时显示应用栏顶部的横向
