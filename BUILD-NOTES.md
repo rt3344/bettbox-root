@@ -2269,6 +2269,50 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.78 — 纯 REDIRECT 的 IPv6 TCP/53 也要先于 LAN RETURN（2026-12-14）
+
+root.77 把纯 REDIRECT 的 IPv6 UDP/53 `REJECT` 提前到 LAN RETURN 之前，但
+`BETTBOX_REDIR6` 的通用 TCP `REJECT` 仍排在 `fe80::/10` 与 `fc00::/7` 的
+RETURN 之后。核心 DNS 监听不可用（没有 IPv6 DNS DNAT）时，解析器在 UDP/53
+被拒后改用 TCP 向路由器等 IPv6 局域网 DNS 重试，TCP/53 会先命中 LAN RETURN，
+以明文直连，而不是被拒绝并回落 IPv4。
+
+实现：
+
+- `helper/root-tun.c`：`install_redir_ipv6_guard()` 在 LAN RETURN 前按 UID
+  追加 `tcp --dport 53 REJECT`，并把该规则加入对首个捕获 UID 的 `-C`
+  校验；UDP 被拒后的 TCP 重试不会明文直连。通用 TCP 与 UDP/443 拒绝仍在
+  RETURN 之后，局域网其他 TCP 服务与 LAN QUIC 继续直连；新增规则仍与现有
+  guard 规则在同一个 `iptables-restore` 批次里。
+- `helper/tests/access-rules-test.c` 新增 `redir6dns6silent`（仅 REDIR6 的
+  TCP/53 REJECT 被静默丢弃）场景；`scripts/test-root-access.sh` 新增
+  `T2S_SILENT_REDIR6_DNS_TCP` stub、REDIR6 顺序与 `-C` 断言；
+  `helper/tests/rule-batch-test.c` 固定 REDIR6 TCP/53 规则数随访问范围
+  线性增长、restore 批次数不变。
+
+验证（2026-12-14）：
+
+- 新断言在 root.77 helper 上失败（`FAIL [redir6ok]: missing ip6tables ...
+  BETTBOX_REDIR6 -p tcp --dport 53 ... -j REJECT`），root.78 helper 上
+  通过；`test-root-access`、`test-rule-batching`、
+  `test-root-capture-policy`、`test-root-ipv6-failclose`、
+  `test-tether-clients`、`test-root-uid`、`test-tun2socks-dns`、
+  `test-tun2socks-batch`、`test-root-dns6`、`test-stale-listener`、
+  `test-tether-sysctl` 全部通过；shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过。
+- CI run `49368616465`（head `ad83c0e`）全绿：check job 19:07:34 →
+  19:07:42 UTC；build job 19:07:45 → 19:15:49（8m04s）。
+- 产物复检：full 49,080,238 B，sha256
+  `745e20b79ebeec7e491adb6ff9b1928c64e8de83db9bf0a95d943172bc83ff9a`；
+  slim 49,133,313 B，sha256
+  `7eb91be704824f9d22cc2f0918a4610563255dc47d76c7708fe6c8a3762ba92f`；
+  versionName `1.20.4-root.78`，versionCode `2026120979`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `fd4de57bc1df014d34a209718afd839bd33a5349ebef812634a923104fbae1c2`，与
+  root.77 的 `973284d5…` 不同，确认打包的是新 helper。
+- bot5 于 2026-12-14 19:16:14 / 19:16:18 UTC 分别发送 slim 与 full。
+
 ## root.77 — IPv6 DNS 失效保护优先于 LAN RETURN（2026-12-14）
 
 root.75 把 IPv4 的 DNS 失效保护提前到 LAN RETURN 之前，但两个 IPv6 filter

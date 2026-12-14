@@ -183,6 +183,20 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.78（2026-12-14），tag `root.78`：
+
+- 补齐纯 REDIRECT 的 IPv6 TCP/53 失效保护：`BETTBOX_REDIR6` 在 LAN
+  RETURN 前按 UID REJECT TCP/53，并用 `-C` 校验规则确实进入内核，避免
+  UDP/53 被拒后解析器的 TCP 重试经 `fe80::/10`/`fc00::/7` 明文直连；
+  局域网其他 TCP 服务与 UDP/443 仍直连。
+- 新增 `redir6dns6silent` 主机回归与 REDIR6 顺序/规则计数断言，
+  root.77 helper 在新断言上失败。
+- full `Bettbox-1.20.4-root.78-arm64-v8a.apk`，49080238 B，sha256
+  `745e20b79ebeec7e491adb6ff9b1928c64e8de83db9bf0a95d943172bc83ff9a`
+- slim `Bettbox-1.20.4-root.78-arm64-v8a-slim.apk`，49133313 B，sha256
+  `7eb91be704824f9d22cc2f0918a4610563255dc47d76c7708fe6c8a3762ba92f`
+- versionCode `2026120979`，cert SHA-256 `857b5056…1278b9`
+
 root.77（2026-12-14），tag `root.77`：
 
 - 修复 IPv6 filter guard 的 DNS 顺序：`BETTBOX_REDIR6` 先按 UID REJECT
