@@ -2269,6 +2269,53 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.75 — DNS 失效保护优先于局域网 RETURN（2026-12-14）
+
+root.73 把 LAN RETURN 放在各后端的 DNS 回退规则之前。核心 DNS 监听不可用
+时（或者内核没有 ip6tables nat 表），发往路由器（局域网地址）的 `:53`
+会先命中 RETURN：
+
+- 纯 REDIRECT 的 QUIC 链里，按 UID 的 UDP/53 `REJECT` 被 LAN RETURN
+  遮住，查询以明文直接发往路由器，而不是让解析器回落 TCP；
+- TPROXY/hybrid 的 mangle 链里，本应留在 TPROXY 的 UDP/53 没被 MARK，
+  直接走物理网络；
+- tether 的 mangle 链同样把客户端 DNS 放回局域网，没有交给透明监听。
+
+实现：
+
+- `helper/root-tun.c`：`install_redir_rules()` 在 DNS DNAT 不可用时，先把
+  按 UID 的 UDP/53 `REJECT` 批量装入 QUIC 链，再装 LAN RETURN，最后装
+  UDP/443 `REJECT`；局域网 QUIC 仍直连。
+- 新增 `install_dns_fallback_marks()`：DNS DNAT 不可用时，把选中 UID 的
+  UDP/53 `MARK` 装到 LAN RETURN 之前（IPv4 与 IPv6 各一套）；DNAT 可用
+  时原有的 `:53 RETURN` 也提前到 LAN RETURN 之前。
+- tether：`add_tether_bypasses()` 只负责 LAN RETURN；每个客户端接口先装
+  DNS 规则——DNAT 可用时 `:53 RETURN`，不可用时直接 `TPROXY` 到 7896，
+  都位于 LAN RETURN 之前；IPv6 始终走 TPROXY 回退。
+- `helper/tests/access-rules-test.c` 新增 `tetherdnsdown` 场景；
+  `scripts/test-root-access.sh` 在 allow/nonat/nodns/redirnodns/
+  tetherdnsdown 中新增 `before()` 断言，锁定 DNS 规则先于 LAN RETURN。
+
+验证（2026-12-14）：
+
+- 新断言在 root.74 helper 上失败（LAN RETURN 在前），root.75 helper 上
+  通过；`test-root-access`、`test-rule-batching`、`test-root-capture-policy`、
+  `test-root-ipv6-failclose`、`test-tether-clients`、`test-root-uid`、
+  `test-tun2socks-dns`、`test-tun2socks-batch`、`test-root-dns6`、
+  `test-stale-listener`、`test-tether-sysctl` 全部通过。
+- Android NDK 30 交叉编译 helper 通过。
+- CI run `49352034502`（head `2b918d0`）全绿：check job 17:47:16 →
+  17:47:19 UTC；build job 17:47:21 → 17:56:59（9m38s）。
+- 产物复检：full 49,078,570 B，sha256
+  `fa4ad08637e7c834f138b05557c8b3e4edf5b898bdb4e0f693dfb0fa5c203fc1`；
+  slim 49,129,217 B，sha256
+  `c9e899b4bf3120c60e5a7c82b608b439e8a34c4724e40269fc743057966bda38`；
+  versionName `1.20.4-root.75`，versionCode `2026120976`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐通过。helper sha256 `0a0d5314…dc05`，与 root.74 的 `057bd719…a0ef`
+  不同，确认打包的是新 helper。
+- bot5 于 2026-12-14 17:57:23 / 17:57:27 UTC 分别发送 slim 与 full。
+
 ## root.74 — DNS 劫持优先于局域网 RETURN（2026-12-14）
 
 root.73 在 REDIRECT 的 nat 链里把 8 条 LAN RETURN 装在了 DNS DNAT 之前。

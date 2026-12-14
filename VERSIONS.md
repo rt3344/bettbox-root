@@ -183,6 +183,20 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.75（2026-12-14），tag `root.75`：
+
+- 修复 root.73 的 DNS 顺序回归：核心 DNS 监听不可用（或缺少 ip6tables
+  nat 表）时，LAN RETURN 会遮住 DNS 失效保护，发往路由器的 `:53` 以
+  明文直连。REDIRECT 现在先按 UID REJECT UDP/53 再放行 LAN；TPROXY 与
+  tether 先 MARK/TPROXY DNS 再放行 LAN；局域网 UDP/443 仍直连。
+- 新增 `tetherdnsdown` 主机回归；allow/nonat/nodns/redirnodns 增加
+  DNS 规则先于 LAN RETURN 的顺序断言，root.74 helper 在新断言上失败。
+- full `Bettbox-1.20.4-root.75-arm64-v8a.apk`，49078570 B，sha256
+  `fa4ad08637e7c834f138b05557c8b3e4edf5b898bdb4e0f693dfb0fa5c203fc1`
+- slim `Bettbox-1.20.4-root.75-arm64-v8a-slim.apk`，49129217 B，sha256
+  `c9e899b4bf3120c60e5a7c82b608b439e8a34c4724e40269fc743057966bda38`
+- versionCode `2026120976`，cert SHA-256 `857b5056…1278b9`
+
 root.74（2026-12-14），tag `root.74`：
 
 - 修复 root.73 的顺序回归：REDIRECT/hybrid 的 nat 链先装 LAN RETURN，
