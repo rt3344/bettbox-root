@@ -60,6 +60,7 @@
 | 0041 | `0041-root-dns-port-fallback.patch` | root: bind DNS listeners synchronously and fall back when 15353 is busy |
 | 0042 | `0042-root-tproxy-tcp-redirect.patch` | root: capture TPROXY IPv4 TCP through REDIRECT |
 | 0043 | `0043-root-tether-filter-border.patch` | root: outline the tether filter mode selector |
+| 0044 | `0044-root-hot-reload-progress.patch` | root: show the top progress bar during profile hot reload (restored in root.72) |
 | 0045 | `0045-root-ipv6-only-backend-fallback.patch` | root: fall back to TUN2SOCKS on IPv6-only networks |
 | 0047 | `0047-root-capture-watchdog.patch` | root: recover from a dead capture helper |
 | 0063 | `0063-root-tether-watchdog.patch` | root: restart a dead tether helper |
@@ -67,9 +68,10 @@
 | 0065 | `0065-root-t2s-ipv6-failclose.patch` | root: black-hole IPv6 in TUN2SOCKS when capture routing fails |
 | 0066 | `0066-root-tether-filter-highlight.patch` | root: match the tether filter selector highlight to its rounded border |
 
-root.59 起补丁栈只保留 ROOT 捕获相关改动。0044、0046、0048–0062 已从
-补丁栈删除，编号保留不复用；被删内容见下表「已移除的通用补丁」。新补丁
-从 0067 起继续递增。
+root.59 起补丁栈只保留 ROOT 捕获相关改动。root.72 按运营者反馈恢复了
+0044（订阅热重载顶部进度条）；其余 0046、0048–0062 仍从补丁栈删除，
+编号保留不复用，被删内容见下表「已移除的通用补丁」。新补丁从 0067 起
+继续递增。
 
 ## 已移除的通用补丁（root.59）
 
@@ -79,7 +81,6 @@ root.59 起补丁栈只保留 ROOT 捕获相关改动。0044、0046、0048–006
 
 | # | 原内容 | 上游 issue | 处理 |
 |---|--------|-----------|------|
-| 0044 | 订阅热重载顶部进度条 | 无（自行迭代） | 删除，UI 细节交回上游 |
 | 0046 | 访问控制弹层清空已选应用 | #732 | 删除，通用 UI 便利 |
 | 0048 | 智能关停被模式切换意外唤醒 | #737 / #738 | 删除，通用 bug 修复 |
 | 0049 | 智能关停暂停后 Dart 时钟未清零 | #737 | 删除，通用 bug 修复 |
@@ -96,6 +97,8 @@ root.59 起补丁栈只保留 ROOT 捕获相关改动。0044、0046、0048–006
 | 0060 | 域名测试只看失败结果 | #717 后续 | 删除，通用功能 |
 | 0061 | 域名测试可选范围 | #717 后续 | 删除，通用功能 |
 | 0062 | 记住域名测试范围 | #717 后续 | 删除，通用功能 |
+
+0044 已在 root.72 恢复为 49 个补丁栈中的正式成员，不再属于已移除列表。
 
 `vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
 由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，

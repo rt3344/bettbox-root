@@ -233,7 +233,7 @@ jobs:
             echo "- 开启后可选: TUN(ROOT)（默认）/ TUN2SOCKS / REDIRECT / TPROXY /"
             echo "  REDIRECT+TPROXY / BPF2SOCKS；运行中可热切换"
             echo "- 支持按应用分流，修改访问控制不需要重启代理"
-            echo "- 只包含 ROOT 捕获相关补丁，不携带通用功能或上游 bug 修复"
+            echo "- 只包含 ROOT 捕获相关补丁与订阅热重载顶部进度条，不携带其他通用功能或上游 bug 修复"
             echo "- 需要 root（su）"
             echo "- 仅 arm64-v8a"
             echo
