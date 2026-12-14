@@ -224,6 +224,13 @@ if [ -n "$T2S_SILENT_DNS_MARK" ]; then
     *" -A BETTBOX_TPROXY "*" --dport 53 "*" -j MARK "*) exit 0 ;;
   esac
 fi
+# Drop only one captured range's fallback MARK: the first-range probe still
+# succeeds while that range's :53 hits the LAN RETURN and leaves in plaintext.
+if [ -n "${T2S_SILENT_DNS_MARK_RANGE:-}" ]; then
+  case " $* " in
+    *" -A BETTBOX_TPROXY "*" --dport 53 "*" --uid-owner $T2S_SILENT_DNS_MARK_RANGE -j MARK "*) exit 0 ;;
+  esac
+fi
 if [ -n "$T2S_SILENT_TETHER_DNS" ]; then
   case " $* " in
     *" -A BETTBOX_TETHER "*" --dport 53 -j TPROXY "*) exit 0 ;;
@@ -347,6 +354,11 @@ while IFS= read -r line; do
       if [ -n "$T2S_SILENT_DNS_MARK" ]; then
         case "$line" in
           *" BETTBOX_TPROXY "*" --dport 53 "*" -j MARK "*) continue ;;
+        esac
+      fi
+      if [ -n "${T2S_SILENT_DNS_MARK_RANGE:-}" ]; then
+        case "$line" in
+          *" BETTBOX_TPROXY "*" --dport 53 "*" --uid-owner $T2S_SILENT_DNS_MARK_RANGE -j MARK "*) continue ;;
         esac
       fi
       if [ -n "$T2S_SILENT_TETHER_DNS" ]; then
@@ -566,13 +578,23 @@ before nodns "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -m ow
 
 # ---------------------------------- fallback DNS marks silently dropped
 # The DNS fallback MARK rules are accepted with exit 0 but never reach the
-# kernel. The -C probe must catch it and refuse TPROXY instead of trusting
-# exit codes and letting the LAN RETURN carry :53 out.
+# kernel. The chain listing must catch it and refuse TPROXY instead of
+# trusting exit codes and letting the LAN RETURN carry :53 out.
 run_mode tproxysilentdns
-err_has tproxysilentdns "fallback DNS MARK verification failed (family=4)"
+err_has tproxysilentdns "fallback DNS MARK verification failed (family=4 chain=BETTBOX_TPROXY range=10101-10101"
 err_has tproxysilentdns "cannot mark IPv4 fallback DNS ahead of the LAN bypass"
-has tproxysilentdns "iptables -w 2 -t mangle -C BETTBOX_TPROXY -p udp --dport 53 -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
-has tproxysilentdns "ip6tables -w 2 -t mangle -C BETTBOX_TPROXY -p udp --dport 53 -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
+has tproxysilentdns "iptables -w 2 -t mangle -S BETTBOX_TPROXY"
+has tproxysilentdns "ip6tables -w 2 -t mangle -S BETTBOX_TPROXY"
+
+# ------------------ one range's fallback DNS MARK silently dropped (TPROXY)
+# Only the second captured range's MARK is missing from the mangle chain. The
+# old first-range -C probe passed and that app's :53 hit the LAN RETURN and
+# left in plaintext; the chain listing must reject the backend.
+run_mode tproxydnsrange
+err_has tproxydnsrange "fallback DNS MARK verification failed (family=4 chain=BETTBOX_TPROXY range=10103-10103"
+err_has tproxydnsrange "cannot mark IPv4 fallback DNS ahead of the LAN bypass"
+has tproxydnsrange "iptables -w 2 -t mangle -S BETTBOX_TPROXY"
+has_not_fragment tproxydnsrange "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -m owner --uid-owner 10103-10103 -j MARK --set-mark 0x4b42"
 
 # ------------------------------- core DNS listener unavailable (TETHER)
 # Tether has no REDIRECT nat chain to fall back on. Without the DNS DNAT,

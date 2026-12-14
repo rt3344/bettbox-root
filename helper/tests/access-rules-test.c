@@ -60,6 +60,7 @@ int main(int argc, char **argv) {
     bool no_dns = strcmp(mode, "nodns") == 0 ||
                   strcmp(mode, "redirnodns") == 0 ||
                   strcmp(mode, "tproxysilentdns") == 0 ||
+                  strcmp(mode, "tproxydnsrange") == 0 ||
                   strcmp(mode, "tethersilentdns") == 0;
     const char *dns = no_dns ? "" : "127.0.0.1:15353";
     const char *dns6 = no_dns ? "" : "[::1]:15353";
@@ -135,6 +136,15 @@ int main(int argc, char **argv) {
      */
     if (strcmp(mode, "tproxysilentdns") == 0) {
         setenv("T2S_SILENT_DNS_MARK", "1", 1);
+    }
+    /*
+     * tproxydnsrange drops only the second captured range's fallback MARK.
+     * The old first-range -C probe still found 10101-10101 and approved the
+     * backend while 10103-10103's :53 hit the LAN RETURN and left in
+     * plaintext; the chain listing must reject the setup.
+     */
+    if (strcmp(mode, "tproxydnsrange") == 0) {
+        setenv("T2S_SILENT_DNS_MARK_RANGE", "10103-10103", 1);
     }
     if (strcmp(mode, "tethersilentdns") == 0 ||
         strcmp(mode, "tetherdns6silent") == 0) {
@@ -270,7 +280,8 @@ int main(int argc, char **argv) {
          */
         install_redir_rules("7892", "10123", dns, false);
         install_tproxy_rules("10123", "7895", dns, dns6, false);
-    } else if (strcmp(mode, "tproxysilentdns") == 0) {
+    } else if (strcmp(mode, "tproxysilentdns") == 0 ||
+               strcmp(mode, "tproxydnsrange") == 0) {
         /* Fallback MARK rules are silently dropped; TPROXY must refuse. */
         bool rc = install_tproxy_rules("10123", "7895", dns, dns6, true);
         if (rc) {
