@@ -60,25 +60,37 @@
 | 0041 | `0041-root-dns-port-fallback.patch` | root: bind DNS listeners synchronously and fall back when 15353 is busy |
 | 0042 | `0042-root-tproxy-tcp-redirect.patch` | root: capture TPROXY IPv4 TCP through REDIRECT |
 | 0043 | `0043-root-tether-filter-border.patch` | root: outline the tether filter mode selector |
-| 0044 | `0044-root-hot-reload-progress.patch` | root: show the top progress bar during profile hot reload |
 | 0045 | `0045-root-ipv6-only-backend-fallback.patch` | root: fall back to TUN2SOCKS on IPv6-only networks |
-| 0046 | `0046-root-access-clear-selection.patch` | root: clear the selected app list from access settings |
 | 0047 | `0047-root-capture-watchdog.patch` | root: recover from a dead capture helper |
-| 0048 | `0048-root-smart-stop-no-wake.patch` | root: keep smart auto-stop suspended on mode changes |
-| 0049 | `0049-root-smart-stop-clock.patch` | root: clear the Dart clock when smart auto-stop suspends |
-| 0050 | `0050-root-profile-node-count.patch` | root: show parsed node count on profile cards |
-| 0051 | `0051-root-delay-expected-status.patch` | root: honor expected status when testing proxy delays |
-| 0052 | `0052-root-tv-outbound-mode-switch.patch` | root: unlock TV outbound mode switching |
-| 0053 | `0053-root-rich-notification.patch` | root: rich status-bar notification with traffic split and actions |
-| 0054 | `0054-root-domain-test.patch` | root: test every node against a custom domain |
-| 0055 | `0055-root-delay-cancel.patch` | root: cancel native batch delay tests |
-| 0056 | `0056-root-domain-live-cancel.patch` | root: stream domain test results and cancel only its batch |
-| 0057 | `0057-root-domain-history.patch` | root: remember recent domain test targets |
-| 0058 | `0058-root-domain-retry-failed.patch` | root: retry only failed domain test nodes |
-| 0059 | `0059-root-access-clear.patch` | root: add one-tap clear for per-app proxy selections |
-| 0060 | `0060-root-domain-failed-filter.patch` | root: filter domain test results to failures |
-| 0061 | `0061-root-domain-test-scope.patch` | root: choose the domain test scope |
-| 0062 | `0062-root-domain-scope-persist.patch` | root: remember the domain test scope |
+
+root.59 起补丁栈只保留 ROOT 捕获相关改动。0044、0046、0048–0062 已从
+补丁栈删除，编号保留不复用；被删内容见下表「已移除的通用补丁」。
+
+## 已移除的通用补丁（root.59）
+
+这些补丁在 VpnService 模式（未开 ROOT）下也生效，属于上游通用功能或
+上游 bug 修复，不属于本仓库的 ROOT 职责。删除后不再维护；上游修复后
+会随基线更新自然进入。
+
+| # | 原内容 | 上游 issue | 处理 |
+|---|--------|-----------|------|
+| 0044 | 订阅热重载顶部进度条 | 无（自行迭代） | 删除，UI 细节交回上游 |
+| 0046 | 访问控制弹层清空已选应用 | #732 | 删除，通用 UI 便利 |
+| 0048 | 智能关停被模式切换意外唤醒 | #737 / #738 | 删除，通用 bug 修复 |
+| 0049 | 智能关停暂停后 Dart 时钟未清零 | #737 | 删除，通用 bug 修复 |
+| 0050 | 配置卡片显示节点数 | #746 | 删除，通用 UI |
+| 0051 | 延迟测试支持期望状态码 | #724 | 删除，通用功能 |
+| 0052 | TV 端出站模式可切换 | #745 | 删除，通用 bug 修复 |
+| 0053 | 通知栏流量分栏与操作 | #743 | 删除，通用 UI |
+| 0054 | 工具箱「域名测试」 | #717 | 删除，通用功能 |
+| 0055 | 取消原生批量延迟测试 | #724 后续 | 删除，通用功能 |
+| 0056 | 域名测试实时结果与精确取消 | #717 后续 | 删除，通用功能 |
+| 0057 | 记住最近域名测试目标 | #717 后续 | 删除，通用功能 |
+| 0058 | 只重测域名测试失败节点 | #717 后续 | 删除，通用功能 |
+| 0059 | 分应用代理一键清除 | #732 后续 | 删除，通用 UI |
+| 0060 | 域名测试只看失败结果 | #717 后续 | 删除，通用功能 |
+| 0061 | 域名测试可选范围 | #717 后续 | 删除，通用功能 |
+| 0062 | 记住域名测试范围 | #717 后续 | 删除，通用功能 |
 
 `vendor/patches/` 存放第三方 helper 的构建补丁，不进入应用补丁栈，
 由各自的构建脚本显式应用：`hev-tproxy-android-exec.patch`（root.40，

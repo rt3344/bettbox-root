@@ -156,7 +156,9 @@ App 自身 UID 和 root 始终绕过捕获，避免核心自己的 dial 回环�
   访问控制列表长度线性增长。
 
 其余补丁只影响 ROOT 捕获、按应用归属、DNS/QUIC 处理和诊断日志，不改变
-未开启 ROOT 时的行为。
+未开启 ROOT 时的行为。root.59 起补丁栈只保留上述 ROOT 捕获相关改动，
+不再携带通用功能或上游 bug 修复；这类改动的上游 issue 与删除清单见
+`VERSIONS.md` 的「已移除的通用补丁」。
 
 ## 热重载边界
 
@@ -289,10 +291,10 @@ TCP/UDP、IPv4/IPv6（含通配地址绑定与 IPv4-mapped）的
 
 ## 跟随上游更新
 
-CI 每天检查 `appshubcc/Bettbox` 的最新 release。若 `root-<tag>` release
-不存在，就构建并发布；已存在则跳过。也可以手动触发
-`workflow_dispatch` 并指定 tag。同一上游 tag 需要重发修订时，把
-`root_rev` 设为 2、3…，release tag 会变成 `root-<tag>-r<N>`。
+CI 每天检查 `appshubcc/Bettbox` 的最新 release，并沿用全局 `root.N`
+编号：取最近 release 里最大的 `-rN` 加一，新上游 tag 也继续这条线。
+已构建过的上游 tag（`root-<tag>` 或 `root-<tag>-rN`）会被跳过；也可以
+手动触发 `workflow_dispatch` 并指定 `tag` 与 `root_rev` 重发某一版。
 
 上游改动碰到补丁上下文时 `git am --3way` 可能失败。此时在
 `work/<tag>/Bettbox-<tag>` 里解决冲突、提交，然后：
