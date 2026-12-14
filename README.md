@@ -291,16 +291,12 @@ TCP/UDP、IPv4/IPv6（含通配地址绑定与 IPv4-mapped）的
 
 ## 跟随上游更新
 
-交付构建在本机执行；私有仓库的 Actions 工作流已停用，避免消耗私有仓库
-CI 分钟数（文件保留为手动备用，自动调度已移除）。收到新上游 release 时：
+交付构建由公开仓库 `Good-Day857/bettbox-root` 的 GitHub Actions 执行。
+公开仓库的托管 runner 不计私有仓库分钟数，因此保留每日 02:00 UTC 检查：
 
-1. 用 `TAG=<新 tag> ROOT_REV=<下一个 root.N> scripts/build.sh` 构建全量包；
-2. 用 `scripts/slim-apk.sh dist/Bettbox-*-root.*-arm64-v8a.apk` 生成 slim；
-3. 跑 `scripts/verify-apk.sh`、`scripts/check-apk-align.sh` 与主机回归；
-4. 手动 `gh release create` 上传两个 APK 与 `.sha256`，再提交文档并打
-   `root.N` tag。
-
-版本号不再由 CI 自动递增，交付前手工确认 `root.N` 没被占用。
+- 取最新上游 release，沿用全局 `root.N` 编号（最近 `-rN` 加一）；
+- 已构建过的上游 tag（`root-<tag>` 或 `root-<tag>-rN`）跳过；
+- 也可以手动 `workflow_dispatch` 指定 `tag` 与 `root_rev` 重发。
 
 上游改动碰到补丁上下文时 `git am --3way` 可能失败。此时在
 `work/<tag>/Bettbox-<tag>` 里解决冲突、提交，然后：
@@ -318,7 +314,7 @@ git format-patch --binary --no-signature -o ../BettboxRoot/patches \
 
 并把 `upstream-base` 更新为新的基线提交。
 
-## CI secrets（备用工作流，已停用）
+## CI secrets
 
 | Secret | 用途 |
 | --- | --- |

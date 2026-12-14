@@ -1,8 +1,10 @@
 name: Build ROOT APK
 
 on:
-  # Delivery builds run locally; this workflow is a disabled manual fallback
-  # and must not be re-enabled for private-repo Actions minutes.
+  schedule:
+    # Daily check for a new upstream Bettbox release. Public-repo runners are
+    # free, so this does not consume private-repo Actions minutes.
+    - cron: '0 2 * * *'
   workflow_dispatch:
     inputs:
       tag:

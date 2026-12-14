@@ -12,13 +12,15 @@ gets a commit and an annotated `root.N` tag; see `VERSIONS.md` for the version
 rules and patch index, and `history/` for the 28 pre-import source commits.
 `work/` and `dist/` are rebuildable and stay untracked.
 
-- Build location (2026-12-14): delivery APKs are built locally with
-  `scripts/build.sh`; the private repo Actions workflow is disabled and kept
-  only as a manual fallback so it does not consume private-repo minutes. The
-  local flow applies `patches/0001-…` to a clean upstream checkout, builds and
-  verifies the full APK, frees the project build dir, builds the slim APK and
-  runs the host regressions. Releases are uploaded manually with `gh release`.
-  Version numbers continue the global `root.N` line by hand.
+- Build location (2026-12-14): delivery APKs are built by GitHub Actions in
+  the public repo `Good-Day857/bettbox-root` (`.github/workflows/build.yml`).
+  Public-repo runners are free, so the schedule does not consume private-repo
+  minutes. Dispatch with `tag=v1.20.4` and `root_rev=<n>`; the run applies
+  `patches/0001-…` to a clean upstream checkout, builds and verifies the full
+  APK, frees the project build dir, builds the slim APK, runs the host
+  regressions, and publishes the `root-<tag>-r<n>` release with both APKs and
+  their `.sha256` sidecars. The daily 02:00 UTC schedule continues the global
+  `root.N` numbering and skips an upstream tag that already has a release.
   Required repo secrets: `ANDROID_KEYSTORE_BASE64`,
   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
   (same debug key as below). Telegram delivery stays manual: download the
