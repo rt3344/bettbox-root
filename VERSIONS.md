@@ -189,6 +189,23 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.84（2026-12-14），tag `root.84`：
+
+- TUN (ROOT)、TPROXY/REDIRECT 与 TUN2SOCKS 在安装捕获策略规则后，用
+  `ip rule show` / `ip -6 rule show` 统计 `uidrange ... lookup 100`
+  行数：`ip rule add` 返回 0 但规则未进内核时，捕获表永远不会被选中，
+  捕获 UID 继续走 netd 的物理默认路由，两个后端都拒绝启动并由捕获策略
+  回退。
+- 新增 `rulesilent` / `rulesilent4` / `blockrules4` / `blockrules6` 场景
+  主机回归（TUN helper 与 `tun2socks.sh` 两侧）；root.83 helper 与脚本
+  在新断言上分别失败。
+- full `Bettbox-1.20.4-root.84-arm64-v8a.apk`，49082126 B，sha256
+  `913888077dfcd926baebbccff347d665686d4f2efcc73038bb6cf2166a08e9e1`
+- slim `Bettbox-1.20.4-root.84-arm64-v8a-slim.apk`，49133313 B，sha256
+  `bd35fccb92be1b8261bfd56eab3a1f1410142f3983f9011b056d8e484c42f26c`
+- versionCode `2026120985`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 21:17:37 / 21:17:43 UTC 分别发送 full 与 slim。
+
 root.83（2026-12-14），tag `root.83`：
 
 - TUN (ROOT) 与 TUN2SOCKS 在安装捕获默认路由之外，再用

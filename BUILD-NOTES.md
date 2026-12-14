@@ -2269,6 +2269,67 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.84 — 捕获策略规则也要真正进内核（2026-12-14）
+
+root.81 在 `ip -[6] rule add` 返回非零时 fail-close，但仍只信退出码。
+如果 rule add 被以 0 接受却静默丢弃，`ip rule ... uidrange ... lookup 100`
+根本不在内核；捕获表永远不会被选中，选中的应用继续走 netd 的物理默认
+路由，而两个后端仍会写 ready。root.82/root.83 复核了捕获表的默认路由，
+策略规则本身还没有复核。
+
+实现：
+
+- `helper/root-tun.c`：`install_capture_rules()` 安装后调用
+  `count_kernel_capture_rules(family)`，运行 `ip [-6] rule show`，统计
+  同时包含 `uidrange` 与 `lookup 100`（按 token 边界匹配，排除 table
+  1000）的行数；少于 `g_access_range_count` 时日志
+  `capture rules missing from kernel (family=..., installed=..., want=...)`
+  并返回 false，TUN 的 IPv6 路径置 `capture_ok=false`，IPv4 路径由
+  `fail()` 清理后退出，REDIRECT/TPROXY 等调用方同样拒绝启动。
+- `patches/0072-root-t2s-rule-verify.patch`（`tun2socks.sh`）：新增
+  `count_kernel_rules()`，`do_up` 在 IPv4 与 IPv6 策略规则安装后运行
+  `ip rule show` / `ip -6 rule show`，统计
+  `uidrange .* lookup $TABLE$`；少于 `access-prefs` 记录的数量时分别
+  `fail "cannot verify IPv4 policy rules; refusing to start TUN2SOCKS"` /
+  `fail "cannot verify IPv6 policy rules; refusing to start TUN2SOCKS"`。
+- `helper/tests/ipv6-failclose-test.c`：新增 `rulesilent` 模式
+  （`TEST_RULES_STATE6=none`：IPv6 rule add 返回 0，但 `ip -6 rule show`
+  为空），断言 `install_routes()` 返回 false 且日志记录规则缺失。
+- `helper/tests/access-rules-test.c`：新增 `rulesilent4` 模式
+  （`T2S_NO_RULES=1`），直接断言 `install_capture_rules(4)` 返回 false。
+- `helper/tests/rule-batch-test.c`：`ip` stub 应答 `rule show`（24 条），
+  安装捕获规则仍只允许一次批量调用加一次内核复核（2 次 `IP` 调用）。
+- `scripts/test-root-access.sh`、`scripts/test-root-ipv6-failclose.sh`：
+  `ip` stub 从已接受的 rule add 行生成 `rule show` 输出，新增
+  `blockrules4` / `blockrules6` 场景，断言 `do_up` 失败、不写 ready、
+  `root.status` 记录错误。
+- README 的 TUN/TUN2SOCKS 与失效保护说明补充规则复核；VERSIONS 增加
+  0072 索引。
+
+验证（2026-12-14）：
+
+- 红测：root.83 的 helper（`fc9e74b`）上 `rulesilent4` 失败
+  （`install_capture_rules accepted a silently missing IPv4 policy rule`），
+  `rulesilent` 失败（`install_routes accepted silently missing IPv6
+  capture rules`）；root.83 的 `tun2socks.sh`（`026a660`）上
+  `blockrules4` 失败（`do_up accepted missing IPv4 policy rules`）。
+  root.84 上全部通过。
+- `test-root-dns6`、`test-root-ipv6-failclose`、`test-rule-batching`、
+  `test-root-capture-policy`、`test-root-uid`、`test-tether-clients`、
+  `test-stale-listener`、`test-tether-sysctl`、`test-tun2socks-dns`、
+  `test-tun2socks-batch`、`test-root-access` 全部通过；修改的测试脚本
+  shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过（sha256 `e51023333618621855250ae3ff50c8347b3a32d420fe4cd5512da1e07ea24eed`）。
+- CI run `49391154667`（head `fb1596b`）全绿：check job `20:58:17 → 20:58:19 UTC`；
+  build job `20:58:22 → 21:07:06（8m44s）`。
+- 产物复检：full `49082126` B，sha256 `913888077dfcd926baebbccff347d665686d4f2efcc73038bb6cf2166a08e9e1`；
+  slim `49133313` B，sha256 `bd35fccb92be1b8261bfd56eab3a1f1410142f3983f9011b056d8e484c42f26c`；versionName
+  `1.20.4-root.84`，versionCode `2026120985`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `f94622fa4967cd3f92d52ecc23444331175b51c4d20073fc5cc9d91e670b8de9`。
+- bot5 于 `21:17:37 / 21:17:43 UTC` 分别发送 full 与 slim。
+
 ## root.83 — IPv4 捕获表的默认路由也要真正进内核（2026-12-14）
 
 root.82 已复核 IPv6 捕获默认路由，但 IPv4 默认路由仍只依赖
