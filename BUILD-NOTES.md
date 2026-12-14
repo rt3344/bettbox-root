@@ -2269,6 +2269,62 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.85 — 每个捕获区间的 DNS DNAT 都要在内核里（2026-12-14）
+
+root.79/root.80 复核了 TUN2SOCKS 与 TUN/TPROXY/REDIRECT 的 DNS DNAT
+是否在 nat 链里，但只探测第一个捕获区间。批量安装是事务性的，而
+`iptables-restore` 不可用时的逐条回退会为每个区间单独调用 iptables；
+后一个区间被以 0 接受却静默丢弃时，首个区间的 `-C` 仍然通过，后面的
+应用继续把 `:53` 发给物理网络，明文泄漏。root.84 复核了策略规则，
+DNS DNAT 仍只信首个区间。
+
+实现：
+
+- `helper/root-tun.c`：新增 `dns_dnat_ranges_present()`，用一次
+  `iptables -w 2 -t nat -S <chain>` 读取内核中的 nat 规则，逐行解析
+  `--uid-owner`，要求每个捕获区间的 UDP 与 TCP DNAT 都存在；
+  `install_dns_chain()`（TUN/TPROXY 的 `BETTBOX_TUN`）与
+  `install_redir_rules()`（纯 REDIRECT 的 `BETTBOX_REDIR`）都改为该
+  复核。任一区间缺失时日志点名区间与 udp/tcp 位，返回 false /
+  `dns_installed=false`，由调用方拒绝启动或安装 UDP/53 拒绝回退。
+- `patches/0073-root-t2s-dns-all-ranges.patch`（`tun2socks.sh`）：
+  `install_dns_ranges()` 安装后用 `iptables -S <chain>` /
+  `ip6tables -S` 读取链，统计匹配
+  `-j DNAT --to-destination <target>` 的行数，必须等于 2 × 区间数
+  （UDP+TCP）；否则 return 1，调用方记录
+  `cannot verify DNS :53 redirect` 并让 `dns_ok=1` 走回退。
+- 测试：`test-tun2socks-dns.sh` 新增 `partial silent dnats`（只丢第二个
+  区间）；`test-root-access.sh` 新增 `tunnatpartial` /
+  `redirnatpartial`；`helper/tests/{access,ipv6-failclose,rule-batch}-test.c`、
+  `test-root-dns6.sh`、`test-tun2socks-batch.sh` 的 iptables stub 增加
+  `-S` 应答（回放实际接受的规则）；批量测试从 2 次 `-C` 探测改为 1 次
+  `-S` 列表，24 个区间仍只增加一次内核调用。
+- VERSIONS 增加 0073 索引。
+
+验证（2026-12-14）：
+
+- 红测：root.84 的 `tun2socks.sh`（`fb1596b`）上
+  `partial silent dnats` 失败（`install_dns_rules accepted a range
+  missing from the kernel`）；root.84 helper（`fb1596b`）上
+  `tunnatpartial` 失败（`install_routes accepted a partially missing
+  DNS DNAT`），`redirnatpartial` 没有输出区间校验错误。root.85 上全部
+  通过。
+- `test-root-dns6`、`test-root-ipv6-failclose`、`test-rule-batching`、
+  `test-root-capture-policy`、`test-root-uid`、`test-tether-clients`、
+  `test-stale-listener`、`test-tether-sysctl`、`test-tun2socks-dns`、
+  `test-tun2socks-batch`、`test-root-access` 全部通过；修改的测试脚本
+  shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过（sha256 `5d7934da0fb6df7600e49ecfad95051e56503b00824df0e7b0071f1da161ad31`）。
+- CI run `49395864030`（head `07922d4`）全绿：check job `21:21:30 → 21:21:33 UTC`；
+  build job `21:21:35 → 21:31:01（9m26s）`。
+- 产物复检：full `49082274` B，sha256 `9222fb8751b34de1c9356d7d679f980d3ebe9f16de27d17301630599430856c6`；
+  slim `49133313` B，sha256 `e1c0b989c411cb823fe899f8a6a46c81dd157a82f8dd563aba0fba997e62c8fa`；versionName
+  `1.20.4-root.85`，versionCode `2026120986`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `ee5301f70813775d9fd1514755238d088a78e947e7a99f0706b1ed91ba472ad2`。
+- bot5 于 `21:32:12 / 21:32:21 UTC` 分别发送 full 与 slim。
+
 ## root.84 — 捕获策略规则也要真正进内核（2026-12-14）
 
 root.81 在 `ip -[6] rule add` 返回非零时 fail-close，但仍只信退出码。

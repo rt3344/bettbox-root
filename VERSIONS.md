@@ -190,6 +190,25 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.85（2026-12-14），tag `root.85`：
+
+- TUN (ROOT)、TPROXY/REDIRECT 与 TUN2SOCKS 安装 DNS DNAT 后不再只探测
+  第一个捕获区间：批量安装是事务性的，而 `iptables-restore` 不可用时的
+  逐条回退会为每个区间单独调用 iptables；后一个区间被以 0 接受却静默
+  丢弃时，首个区间的探测仍然通过，后面的捕获应用继续把 `:53` 发给物理
+  网络，明文泄漏。现在用一次 `iptables -t nat -S <chain>` 读取整条链，
+  要求每个区间的 UDP 与 TCP DNAT 都存在，缺失时点名区间并拒绝启动 /
+  安装 UDP/53 QUIC 拒绝回退。
+- 新增 `partial silent dnats`、`tunnatpartial`、`redirnatpartial` 场景主机
+  回归（TUN helper 与 `tun2socks.sh` 两侧）；root.84 helper 与脚本在新
+  断言上分别失败；24 区间的批量路径仍只增加一次内核调用。
+- full `Bettbox-1.20.4-root.85-arm64-v8a.apk`，49082274 B，sha256
+  `9222fb8751b34de1c9356d7d679f980d3ebe9f16de27d17301630599430856c6`
+- slim `Bettbox-1.20.4-root.85-arm64-v8a-slim.apk`，49133313 B，sha256
+  `e1c0b989c411cb823fe899f8a6a46c81dd157a82f8dd563aba0fba997e62c8fa`
+- versionCode `2026120986`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 21:32:12 / 21:32:21 UTC 分别发送 full 与 slim。
+
 root.84（2026-12-14），tag `root.84`：
 
 - TUN (ROOT)、TPROXY/REDIRECT 与 TUN2SOCKS 在安装捕获策略规则后，用
