@@ -65,10 +65,11 @@
 | 0063 | `0063-root-tether-watchdog.patch` | root: restart a dead tether helper |
 | 0064 | `0064-root-tproxy-uid-resolver.patch` | root: keep TPROXY per-app attribution after a live rebuild |
 | 0065 | `0065-root-t2s-ipv6-failclose.patch` | root: black-hole IPv6 in TUN2SOCKS when capture routing fails |
+| 0066 | `0066-root-tether-filter-highlight.patch` | root: match the tether filter selector highlight to its rounded border |
 
 root.59 起补丁栈只保留 ROOT 捕获相关改动。0044、0046、0048–0062 已从
 补丁栈删除，编号保留不复用；被删内容见下表「已移除的通用补丁」。新补丁
-从 0066 起继续递增。
+从 0067 起继续递增。
 
 ## 已移除的通用补丁（root.59）
 
@@ -178,6 +179,24 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.67（2026-12-14），tag `root.67`：
+
+- 纯 REDIRECT 在核心 DNS 监听未就绪或 `:53` DNAT 安装失败时，不再让
+  捕获应用的 IPv4 UDP DNS 直连：在 `BETTBOX_QUIC` filter 链按区间
+  `REJECT`，解析器回落到经 REDIRECT 代理的 TCP DNS；拒绝规则无法通过
+  内核校验时启动失败并回退 TUN2SOCKS。
+- `test-root-access` 新增 `redirnodns` 场景（空 DNS 串 + `quic_guard`），
+  断言 UDP/53 `REJECT` 存在且 nat `:53` DNAT 不存在；root.66 helper 对同一
+  测试失败。
+- `0066-root-tether-filter-highlight.patch`：过滤模式选择框的 `ListItem`
+  使用与 16px 边框一致的 `RoundedRectangleBorder`，点击高亮不再显示方形。
+- full `Bettbox-1.20.4-root.67-arm64-v8a.apk`，49075422 B，sha256
+  `5888b7cd9372a75730242de1d169b32e2fa5d2b3248a9117e757d65030218820`
+- slim `Bettbox-1.20.4-root.67-arm64-v8a-slim.apk`，49129217 B，sha256
+  `ee90735788a48f08150fd1fdc230f720925dc237e6a5a8634914348e4493e040`
+- versionCode `2026120968`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 14:40:38 / 14:40:41 UTC 分别发送 full 与 slim。
 
 root.66（2026-12-14），tag `root.66`：
 

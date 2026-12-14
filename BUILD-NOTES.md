@@ -2269,6 +2269,64 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.67 — REDIRECT 缺 DNS DNAT 时拒绝 UDP/53；过滤模式高亮圆角（2026-12-14）
+
+`cmd_redir()` 以 `quic_guard=true` 调用 `install_redir_rules()`，但纯
+REDIRECT 没有 UDP 代理。核心 DNS 监听未就绪（`waitForDnsListen()` 超时、
+传入空串）或按 UID 的 `:53` DNAT 安装失败时，`dns_installed` 为 false，
+函数却仍可能返回成功：选中应用的 IPv4 UDP DNS 直接走物理网络，与
+root.65/root.66 修掉的 TPROXY 泄漏同类。IPv6 侧早已由
+`install_redir_ipv6_guard()` 的 UDP/53 `REJECT` 挡住，IPv4 没有对应规则。
+
+实现：
+
+- `helper/root-tun.c`：纯 REDIRECT、捕获区间非空但 `:53` DNAT 未装好时，
+  在现有 `BETTBOX_QUIC` filter 链按区间追加
+  `-p udp --dport 53 -m owner --uid-owner <range> -j REJECT`。解析器回落到
+  经 REDIRECT 监听代理的 TCP DNS；`127/8`、root 和 App 自身的 RETURN
+  仍在前面。拒绝规则或其所属链无法通过内核 `-C` 校验时令启动失败，
+  `VpnPlugin` 的 supervisor 会回退 TUN2SOCKS，避免带着明文 DNS 泄漏继续
+  运行。
+- `helper/tests/access-rules-test.c` + `scripts/test-root-access.sh`：新增
+  `redirnodns` 模式（空 DNS 串、`quic_guard=true`），断言两个捕获区间的
+  UDP/53 `REJECT` 与 UDP/443 `REJECT` 都在、nat `:53` DNAT 不在。root.66
+  的 helper 对同一断言失败，证明回归覆盖旧行为。
+- `patches/0066-root-tether-filter-highlight.patch`：过滤模式选择框的
+  `ListItem` 补上与外部边框一致的 16px `RoundedRectangleBorder`。
+  `ListTile` 用它设置 `InkWell.customBorder` 和 `Ink` 的 shape，点击高亮
+  不再在圆角按钮内显示为方块。
+- README 的 REDIRECT 段落与已知限制补充 DNS 降级行为；VERSIONS 补
+  0066 索引并把下一个新补丁编号更新为 0067。
+
+验证（2026-12-14）：
+
+- `test-root-access.sh`、`test-root-dns6.sh`、`test-root-ipv6-failclose.sh`、
+  `test-rule-batching.sh`、`test-root-uid.sh`、`test-tun2socks-dns.sh`、
+  `test-tun2socks-batch.sh`、`test-root-capture-policy.sh`、
+  `test-tether-clients.sh`、`test-hev-tproxy.sh`、`test-hev-tunnel.sh`、
+  `test-hev-tproxy-shape.sh`、`test-stale-listener.sh`、
+  `test-tether-sysctl.sh`、`test-ndk-match.sh` 全部通过。把 helper 临时
+  换回 root.66 后 `redirnodns` 断言失败
+  （`missing: iptables ... BETTBOX_QUIC -p udp --dport 53 ... -j REJECT`）。
+- 49 个补丁已在干净 `5ddc7f0` 树上用 `git am --3way` 顺序验证通过。
+- CI run `49309834045`（head `749979d`）全绿：build job 14:31:21 →
+  14:39:16 UTC（7m55s），其中 Build 步骤 14:34:05 → 14:38:07（4m02s）；
+  发布步骤 14:38:48 完成。
+- 发布产物用 `scripts/verify-apk.sh` 复检：versionName
+  `1.20.4-root.67`，versionCode `2026120968`，native-code 仅
+  `arm64-v8a`，v2 签名，zipalign `-P 16 4` 通过，14 个库满足
+  16 KB ELF 对齐；APK 内 `libbettbox-root-tunfd.so` 的 sha256 为
+  `5022a6b716676630fb46d6a4f0f4ed692c78c970da760a1b352b403b072a70a1`，
+  与 root.66 的 `0f989136…17c4` 不同，确认打包的是新 helper。
+- full: `Bettbox-1.20.4-root.67-arm64-v8a.apk`，49075422 字节，
+  sha256 `5888b7cd9372a75730242de1d169b32e2fa5d2b3248a9117e757d65030218820`。
+- slim（安装用）: `Bettbox-1.20.4-root.67-arm64-v8a-slim.apk`，
+  49129217 字节，sha256
+  `ee90735788a48f08150fd1fdc230f720925dc237e6a5a8634914348e4493e040`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过。
+- bot5 于 2026-12-14 14:40:38 / 14:40:41 UTC 分别发送 full 与 slim
+  （两个独立文件，不能合并成相册）。
+
 ## root.66 — REDIRECT DNS DNAT 缺失时把 IPv4 DNS 留在 TPROXY 内（2026-12-14）
 
 `install_redir_rules()` 在核心 DNS 监听不可用时只记录
