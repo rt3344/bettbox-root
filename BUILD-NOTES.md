@@ -2269,6 +2269,64 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.82 — IPv6 捕获表的默认路由也要真正进内核（2026-12-14）
+
+root.64 与 root.81 已经把 IPv6 捕获路由和策略规则做成 fail-close，但捕获
+表里的默认路由本身仍只依赖 `ip route replace` 的退出码：TUN helper 对兜底
+的 `unreachable default` 完全不看返回值，TUN2SOCKS 对隧道默认和兜底默认都
+不复核。如果隧道默认被拒绝、兜底又被以 0 接受却静默丢弃，table 100 里没有
+任何默认路由；`ip rule ... uidrange ... lookup 100` 查不到路由时会继续下
+一条规则，选中的应用 UID 最终落到 netd 的物理 IPv6 默认路由，流量绕过隧道
+泄漏，而两个后端仍会写 ready。
+
+实现：
+
+- `helper/root-tun.c`：`install_routes()` 在 IPv6 规则安装后调用
+  `ip_route_default_present(6, TABLE, ...)`，捕获
+  `ip -6 route show default table 100` 的输出：隧道路径要求包含
+  `dev <tun>`，黑洞路径要求 `unreachable`。缺失时日志
+  `IPv6 capture table has no usable default route; refusing to start`，
+  返回值置 false，`cmd_run()` 在写 `root-tun.ready` 前失败并由捕获策略
+  回退下一后端。`runv()` 拆出 `runv_to()` 以捕获 stdout。
+- `patches/0070-root-t2s-ipv6-default-verify.patch`（`tun2socks.sh`）：
+  `do_up` 在 `install_access_rules 6` 之后，按 `access-prefs` 的捕获数量
+  决定是否需要校验；隧道路径 `grep "dev $BB_TUN"`，黑洞路径
+  `grep '^unreachable default'`，失败分别
+  `cannot verify IPv6 default route; refusing to start TUN2SOCKS` /
+  `cannot verify IPv6 black-hole route; refusing to start TUN2SOCKS`，
+  `fail()` 清理规则并写 `root.status`。
+- `helper/tests/ipv6-failclose-test.c`：新增 `blockfail` 模式
+  （`TEST_ROUTE_STATE=none`：隧道默认被拒绝，兜底 replace 返回 0，但
+  `route show` 无输出），断言 `install_routes()` 返回 false 且日志记录
+  拒绝启动。
+- `scripts/test-root-ipv6-failclose.sh`：新增 `T2S_NO_V6_DEFAULT` 与
+  `blockfail` 场景，断言 `do_up` 失败、不写 ready、`root.status` 记录
+  兜底路由缺失；`test-root-access.sh` 的 `ip` stub 应答路由探测。
+- README 的 TUN/TUN2SOCKS 段落与 DNS 失效保护说明补充默认路由复核；
+  VERSIONS 增加 0070 索引。
+
+验证（2026-12-14）：
+
+- 红测：root.81 的 helper 上 `blockfail` 模式失败
+  （`install_routes accepted a silently missing IPv6 default route`）；
+  root.81 的 `tun2socks.sh` 上 `blockfail` 场景失败
+  （`do_up accepted a missing IPv6 default route`）。root.82 上两者通过。
+- `test-root-dns6`、`test-root-ipv6-failclose`、`test-rule-batching`、
+  `test-root-capture-policy`、`test-root-uid`、`test-tether-clients`、
+  `test-stale-listener`、`test-tether-sysctl`、`test-tun2socks-dns`、
+  `test-tun2socks-batch`、`test-root-access` 全部通过；修改的测试脚本
+  shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过（sha256 `4aa732d09931c1b97943ba37a0ab9695d9004190427d005ef7ced627648bb01f`）。
+- CI run `49385276243`（head `5ddf2e8`）全绿：check job `20:28:58 → 20:29:04 UTC`；
+  build job `20:29:06 → 20:37:04（7m58s）`。
+- 产物复检：full `49081442` B，sha256 `6a6dfa7e29c46a6404737d9131efe327a968b48f851856a153e6054db3007361`；
+  slim `49133313` B，sha256 `e64633c17616c66ecd6ec8e07546c462671a27daa01b43d6631aaf758d27250a`；versionName
+  `1.20.4-root.82`，versionCode `2026120983`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `4c268daf2a3f5b92246fe38d38067c1244063b6764ea2e5bb9a29cb0218bb0e2`。
+- bot5 于 `20:37:50 / 20:37:56 UTC` 分别发送 full 与 slim。
+
 ## root.81 — IPv6 捕获规则装不进内核时拒绝启动（2026-12-14）
 
 root.64 把 TUN 与 TUN2SOCKS 的 IPv6 默认路由和捕获规则拆开：路由失败时
