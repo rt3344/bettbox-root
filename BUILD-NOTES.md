@@ -24,7 +24,11 @@ rules and patch index, and `history/` for the 28 pre-import source commits.
   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
   (same debug key as below). Telegram delivery stays manual: download the
   release, re-run `verify-apk.sh` on both files, send full and slim separately,
-  then record sizes/hashes here and tag `root.N`.
+  then record sizes/hashes here and tag `root.N`. Runner limits learned on
+  root.58: do not use `android-actions/setup-android` (it still tries to
+  install the retired `tools` package), free `work/*/build` before the slim
+  step (the 14 GB runner otherwise reports a truncated `libapp.so`), and pass
+  `GH_REPO` to `gh release` calls in `check` because that job has no checkout.
 
 - `patches/0001-root-root-mode-patch-stack.patch` is a single cumulative
   patch (TUN(ROOT) + TUN2SOCKS + REDIRECT + the uidrange capture fix).
