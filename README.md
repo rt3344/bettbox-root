@@ -86,6 +86,9 @@ NAS、打印机、路由器、投屏或 Tailscale 节点仍走本地网络，不
 fake-IP 与域名规则不受影响（root.74 修正顺序）。核心 DNS 监听不可用时
 `:53` 也不会被 LAN RETURN 放行：REDIRECT 仍按 UID REJECT 让解析器回落
 TCP，TPROXY 与 tether 则先于 LAN RETURN 把查询交给透明监听（root.75）。
+这些 DNS 回退规则（TPROXY 的 MARK 与 tether 的 TPROXY）还会通过内核 `-C`
+校验：iptables 返回成功但规则没有真正装进内核时后端拒绝启动，不会被 LAN
+RETURN 静默放行（root.76）。
 
 ### 热点 / USB 共享捕获（root.36）
 

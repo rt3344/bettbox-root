@@ -3200,6 +3200,26 @@ static bool install_dns_fallback_marks(int family, const char *chain) {
     if (batched && run_iptables_batch(&batch, family, "mangle") != 0) {
         ok = false;
     }
+    /*
+     * Exit codes are not proof: some iptables builds accept a MARK rule and
+     * report success while it never reaches the kernel. Without the fallback
+     * mark, :53 to the router would hit the LAN RETURN installed next and
+     * leave in plaintext. Probe the kernel for the first captured range.
+     */
+    if (ok) {
+        char first_range[64];
+        if (first_access_range(first_range, sizeof(first_range))) {
+            const char *check[] = {
+                "-t", "mangle", "-C", chain, "-p", "udp", "--dport", "53",
+                "-m", "owner", "--uid-owner", first_range, "-j", "MARK",
+                "--set-mark", TPROXY_MARK, NULL};
+            if (run_iptables(family, check) != 0) {
+                log_msg("fallback DNS MARK verification failed (family=%d); "
+                        "refusing to let :53 bypass the LAN RETURN", family);
+                ok = false;
+            }
+        }
+    }
     return ok;
 }
 
@@ -3789,6 +3809,43 @@ static bool install_tether_rules(const char *port, const char *dns,
     }
     if (!verify_ok) {
         log_msg("tether rule verification failed");
+        ok = false;
+    }
+    /*
+     * Exit codes are not proof for the DNS fallback either. When the IPv4
+     * DNAT is unavailable, :53 is proxied by TPROXY ahead of the LAN RETURN;
+     * IPv6 always uses that fallback because it has no tether DNAT. A
+     * silently dropped rule would let clients resolve through the router in
+     * plaintext, so confirm both families in the kernel before starting.
+     */
+    if (!dns_hijack) {
+        const char *check_dns4_udp[] = {
+            "-t", "mangle", "-C", TETHER_CHAIN, "-i", g_tether_patterns[0],
+            "-p", "udp", "--dport", "53", "-j", "TPROXY", "--on-port", port,
+            "--tproxy-mark", mark, NULL};
+        const char *check_dns4_tcp[] = {
+            "-t", "mangle", "-C", TETHER_CHAIN, "-i", g_tether_patterns[0],
+            "-p", "tcp", "--dport", "53", "-j", "TPROXY", "--on-port", port,
+            "--tproxy-mark", mark, NULL};
+        if (run_iptables(4, check_dns4_udp) != 0 ||
+            run_iptables(4, check_dns4_tcp) != 0) {
+            log_msg("tether IPv4 DNS fallback verification failed; refusing "
+                    "to bypass DNS");
+            ok = false;
+        }
+    }
+    const char *check_dns6_udp[] = {
+        "-t", "mangle", "-C", TETHER_CHAIN, "-i", g_tether_patterns[0], "-p",
+        "udp", "--dport", "53", "-j", "TPROXY", "--on-port", port,
+        "--tproxy-mark", mark, NULL};
+    const char *check_dns6_tcp[] = {
+        "-t", "mangle", "-C", TETHER_CHAIN, "-i", g_tether_patterns[0], "-p",
+        "tcp", "--dport", "53", "-j", "TPROXY", "--on-port", port,
+        "--tproxy-mark", mark, NULL};
+    if (run_iptables(6, check_dns6_udp) != 0 ||
+        run_iptables(6, check_dns6_tcp) != 0) {
+        log_msg("tether IPv6 DNS fallback verification failed; refusing to "
+                "bypass DNS");
         ok = false;
     }
     if (ok) {

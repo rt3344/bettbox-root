@@ -139,6 +139,18 @@ if [ -n "$T2S_SILENT_REDIR6_REJECT" ] && [ "$name" = "ip6tables" ]; then
     *" -A BETTBOX_REDIR6 "*" -j REJECT "*) exit 0 ;;
   esac
 fi
+# Accept the DNS fallback MARK / tether fallback TPROXY rules with exit 0
+# but never record them: the kernel -C probes must catch the silent drop.
+if [ -n "$T2S_SILENT_DNS_MARK" ]; then
+  case " $* " in
+    *" -A BETTBOX_TPROXY "*" --dport 53 "*" -j MARK "*) exit 0 ;;
+  esac
+fi
+if [ -n "$T2S_SILENT_TETHER_DNS" ]; then
+  case " $* " in
+    *" -A BETTBOX_TETHER "*" --dport 53 -j TPROXY "*) exit 0 ;;
+  esac
+fi
 printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
 # Answer every -C probe from the -A lines that were actually accepted: that is
 # how the tests distinguish "rule added" from "exit 0 but dropped/unavailable".
@@ -199,6 +211,16 @@ while IFS= read -r line; do
       if [ -n "$T2S_SILENT_REDIR6_REJECT" ]; then
         case " $line " in
           *"BETTBOX_REDIR6"*" -j REJECT "*) continue ;;
+        esac
+      fi
+      if [ -n "$T2S_SILENT_DNS_MARK" ]; then
+        case "$line" in
+          *" BETTBOX_TPROXY "*" --dport 53 "*" -j MARK "*) continue ;;
+        esac
+      fi
+      if [ -n "$T2S_SILENT_TETHER_DNS" ]; then
+        case "$line" in
+          *" BETTBOX_TETHER "*" --dport 53 -j TPROXY "*) continue ;;
         esac
       fi
       printf '%s -w 2 -t %s %s\n' "$name" "$table" "$line" >> "$T2S_LOG"
@@ -394,6 +416,16 @@ before nodns "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -m ow
 # Conversely, the tether backend always receives a usable listener in the
 # default scenarios, so its fallback is covered by tetherdnsdown below.
 
+# ---------------------------------- fallback DNS marks silently dropped
+# The DNS fallback MARK rules are accepted with exit 0 but never reach the
+# kernel. The -C probe must catch it and refuse TPROXY instead of trusting
+# exit codes and letting the LAN RETURN carry :53 out.
+run_mode tproxysilentdns
+err_has tproxysilentdns "fallback DNS MARK verification failed (family=4)"
+err_has tproxysilentdns "cannot mark IPv4 fallback DNS ahead of the LAN bypass"
+has tproxysilentdns "iptables -w 2 -t mangle -C BETTBOX_TPROXY -p udp --dport 53 -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
+has tproxysilentdns "ip6tables -w 2 -t mangle -C BETTBOX_TPROXY -p udp --dport 53 -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
+
 # ------------------------------- core DNS listener unavailable (TETHER)
 # Tether has no REDIRECT nat chain to fall back on. Without the DNS DNAT,
 # client :53 must be handed to TPROXY ahead of the LAN RETURN (the router is
@@ -405,6 +437,22 @@ before tetherdnsdown "iptables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -p udp --
 has tetherdnsdown "ip6tables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -p udp --dport 53 -j TPROXY --on-port 7896 --tproxy-mark 0x5442/0xffff"
 before tetherdnsdown "ip6tables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -p udp --dport 53 -j TPROXY --on-port 7896 --tproxy-mark 0x5442/0xffff" "ip6tables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -d ::1/128 -j RETURN"
 has_not_fragment tetherdnsdown "BETTBOX_TETHER -i ap+ -p udp --dport 53 -j RETURN"
+
+# ------------------------------- tether fallback DNS rules silently dropped
+# Tether's DNS fallback TPROXY rules are accepted with exit 0 but never reach
+# the kernel. The kernel -C probes must refuse the setup for both families;
+# otherwise the LAN RETURN would let tether clients resolve in plaintext.
+run_mode tethersilentdns
+err_has tethersilentdns "tether IPv4 DNS fallback verification failed; refusing to bypass DNS"
+err_has tethersilentdns "tether IPv6 DNS fallback verification failed; refusing to bypass DNS"
+has tethersilentdns "iptables -w 2 -t mangle -C BETTBOX_TETHER -i ap+ -p udp --dport 53 -j TPROXY --on-port 7896 --tproxy-mark 0x5442/0xffff"
+has tethersilentdns "ip6tables -w 2 -t mangle -C BETTBOX_TETHER -i ap+ -p udp --dport 53 -j TPROXY --on-port 7896 --tproxy-mark 0x5442/0xffff"
+# With the IPv4 DNAT active, only the always-on IPv6 fallback can go missing.
+run_mode tetherdns6silent
+err_has tetherdns6silent "tether IPv6 DNS fallback verification failed; refusing to bypass DNS"
+err_not_has tetherdns6silent "tether IPv4 DNS fallback verification failed"
+has tetherdns6silent "iptables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -p udp --dport 53 -j RETURN"
+has tetherdns6silent "ip6tables -w 2 -t mangle -C BETTBOX_TETHER -i ap+ -p udp --dport 53 -j TPROXY --on-port 7896 --tproxy-mark 0x5442/0xffff"
 
 # ------------------------------------- pure REDIRECT without a core DNS listener
 # cmd_redir() runs install_redir_rules(..., quic_guard=true) and has no UDP
