@@ -2292,6 +2292,28 @@ root.50–root.58 在 ROOT 捕获之外还带了一批未开 ROOT 也能用的�
 
 - 补丁栈 45/45 在干净 `v1.20.4` 树（`5ddc7f0`）上 `git am --3way` 通过，
   无冲突、无空提交。
+- `flutter analyze --no-pub` 无问题，删补丁后没有悬空引用。
+- 十三个主机回归全部通过：`test-root-access`、`test-root-dns6`、
+  `test-root-capture-policy`（54 项）、`test-rule-batching`、
+  `test-stale-listener`、`test-root-uid`、`test-tether-clients`、
+  `test-tun2socks-batch`、`test-tun2socks-dns`、`test-hev-tunnel`、
+  `test-hev-tproxy`、`test-hev-tproxy-shape`、`test-ndk-match`
+  （21 项，NDK 28.2.13676358）。
+- 公开仓库 CI run `49245359485`（head `dcbbdf6`）全绿：build 13m31s，
+  主机回归、Build、slim、发布全部成功。首次 run 因 Maven Central
+  `429 Too Many Requests` 失败，属依赖源瞬时限流，非代码问题，rerun 通过。
+- 发布产物用 `scripts/verify-apk.sh` 与 `scripts/check-apk-align.sh` 复检：
+  versionName `1.20.4-root.59`，versionCode `2026120960`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign `-P 16 4`
+  通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.59-arm64-v8a.apk`，49072574 字节，
+  sha256 `bee3d99d4bbf4414c1c7132aa48e1159552197cb4b850b570d7deca712068aca`。
+- slim（安装用）: `Bettbox-1.20.4-root.59-arm64-v8a-slim.apk`，49125121
+  字节，sha256
+  `a51cfe60eeaea84de1935ab41441a5a4f6df6f02e225fcec97757ae428a64ec6`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- bot5 于 2026-12-14 08:53 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
 
 ## root.58 — 记住域名测试范围（2026-12-14）
 
