@@ -27,7 +27,10 @@ Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游
 - **REDIRECT (ROOT)**（`rootModeType=redir`）：核心在本进程绑定 redir
   监听（默认 `127.0.0.1:7894`），root helper 用 nat OUTPUT 把本机 TCP
   REDIRECT 进去，DNS 用 DNAT 交给核心 DNS 监听，UDP 443（QUIC）拒绝以
-  迫使客户端回落 TCP。不需要 TUN 设备或 fd 传递，兼容性最好；但只能代理
+  迫使客户端回落 TCP。核心 DNS 监听不可用、`:53` DNAT 未能安装时，捕获
+  应用的 UDP DNS 会被 REJECT，让解析器改用经 REDIRECT 代理的 TCP DNS；
+  该拒绝规则无法确认安装时 REDIRECT 启动失败并回退 TUN2SOCKS，避免查询
+  直连泄漏。不需要 TUN 设备或 fd 传递，兼容性最好；但只能代理
   TCP（DNS 除外），UDP 流量不走代理。当前网络只有 IPv6 而没有 IPv4
   （例如没有 CLAT 的 IPv6-only Wi-Fi/蜂窝）时，启动、热切换或网络变化后
   会自动改用 TUN2SOCKS，避免 REDIRECT 把 IPv6 全部拒绝后无网可用。
@@ -346,8 +349,10 @@ git format-patch --binary --no-signature -o ../BettboxRoot/patches \
 - TUN (ROOT) 依赖 su 域向 App 通过 `SCM_RIGHTS` 传 fd；若设备
   SELinux/内核拒绝，启动阶段会自动改用 TUN2SOCKS，也可手动切换；
 - REDIRECT 只代理 TCP（DNS 除外）：UDP 443 被 REJECT 后客户端回落 TCP，
-  BT、游戏等纯 UDP 应用不可用；同时依赖内核 nat OUTPUT/REDIRECT 与 owner
-  匹配，缺少 nat 表或 owner 模块时会回退 TUN2SOCKS；
+  BT、游戏等纯 UDP 应用不可用；核心 DNS 监听不可用时 UDP/53 同样被
+  REJECT，只有经 REDIRECT 代理的 TCP DNS 可用，依赖解析器回落 TCP；同时
+  依赖内核 nat OUTPUT/REDIRECT 与 owner 匹配，缺少 nat 表或 owner 模块时
+  会回退 TUN2SOCKS；
 - REDIRECT+TPROXY 的 IPv4 TCP 仍受 REDIRECT 限制，UDP/IPv6 依赖 TPROXY
   mark 与表 1088；与 netd 或其他代理模块的 mark 冲突时可能启动失败，失败
   会回退到 TUN2SOCKS；

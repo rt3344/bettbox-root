@@ -32,13 +32,16 @@ int main(int argc, char **argv) {
     }
 
     /*
-     * nodns simulates the core DNS listener still being unavailable when the
-     * capture starts (waitForDnsListen() times out and passes empty strings).
-     * Both DNS DNAT chains stay absent, so the TPROXY mangle chains must not
-     * return :53 to the physical network.
+     * nodns/redirnodns simulate the core DNS listener still being unavailable
+     * when the capture starts (waitForDnsListen() times out and passes empty
+     * strings). Both DNS DNAT chains stay absent, so neither the TPROXY
+     * mangle chains nor the pure REDIRECT filter chain may let :53 reach the
+     * physical network.
      */
-    const char *dns = strcmp(mode, "nodns") == 0 ? "" : "127.0.0.1:15353";
-    const char *dns6 = strcmp(mode, "nodns") == 0 ? "" : "[::1]:15353";
+    bool no_dns = strcmp(mode, "nodns") == 0 ||
+                  strcmp(mode, "redirnodns") == 0;
+    const char *dns = no_dns ? "" : "127.0.0.1:15353";
+    const char *dns6 = no_dns ? "" : "[::1]:15353";
 
     char work[] = "/tmp/bettbox-access-XXXXXX";
     if (mkdtemp(work) == NULL) {
@@ -72,17 +75,27 @@ int main(int argc, char **argv) {
 
     load_access_config("10123");
 
-    if (strcmp(mode, "empty") != 0) {
-        install_capture_rules(4);
-        install_capture_rules(6);
+    if (strcmp(mode, "redirnodns") == 0) {
+        /*
+         * cmd_redir() calls install_redir_rules() with quic_guard=true and
+         * has no TUN/TPROXY fallback. With the core DNS listener
+         * unavailable, captured apps' UDP/53 must be rejected in the filter
+         * chain instead of leaving the device in plaintext.
+         */
+        install_redir_rules("7892", "10123", dns, true);
+    } else {
+        if (strcmp(mode, "empty") != 0) {
+            install_capture_rules(4);
+            install_capture_rules(6);
+        }
+        install_redir_rules("7892", "10123", dns, false);
+        install_tproxy_rules("10123", "7895", dns, dns6, false);
+        install_tether_rules("7896", "127.0.0.1:15353", "deny",
+                             "02:11:22:33:44:55");
+        install_tether_rules("7896", "127.0.0.1:15353", "allow",
+                             "02:11:22:33:44:66,02:11:22:33:44:77");
+        cleanup_rules(CLEAN_TETHER);
     }
-    install_redir_rules("7892", "10123", dns, false);
-    install_tproxy_rules("10123", "7895", dns, dns6, false);
-    install_tether_rules("7896", "127.0.0.1:15353", "deny",
-                         "02:11:22:33:44:55");
-    install_tether_rules("7896", "127.0.0.1:15353", "allow",
-                         "02:11:22:33:44:66,02:11:22:33:44:77");
-    cleanup_rules(CLEAN_TETHER);
 
     char bpf[PATH_MAX];
     snprintf(bpf, sizeof(bpf), "%s/bpf.json", work);

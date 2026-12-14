@@ -264,4 +264,19 @@ has_not_fragment nodns "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dpor
 has_not_fragment nodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53"
 has_not_fragment nodns "ip6tables -w 2 -t nat -N BETTBOX_TUN"
 
+# ------------------------------------- pure REDIRECT without a core DNS listener
+# cmd_redir() runs install_redir_rules(..., quic_guard=true) and has no UDP
+# proxy to fall back to. waitForDnsListen() timed out, so the nat :53 DNAT is
+# absent: captured apps' UDP/53 would leave the device in plaintext. It must
+# be rejected so resolvers retry over TCP, which the REDIRECT chain proxies.
+run_mode redirnodns
+has redirnodns "iptables -w 2 -t filter -N BETTBOX_QUIC"
+has redirnodns "iptables -w 2 -t filter -A OUTPUT -j BETTBOX_QUIC"
+has redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+has redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 53 -m owner --uid-owner 10103-10103 -j REJECT"
+has redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 443 -m owner --uid-owner 10101-10101 -j REJECT"
+has redirnodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+has_not_fragment redirnodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53"
+has_not_fragment redirnodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53"
+
 echo "test-root-access: all checks passed"

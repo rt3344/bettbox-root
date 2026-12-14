@@ -2438,6 +2438,15 @@ static bool install_redir_rules(const char *port, const char *uid,
             run_iptables(4, quic_loop) != 0) {
             quic_ok = false;
         }
+        /*
+         * Pure REDIRECT has no UDP proxy. If the core DNS listener was not
+         * usable, the nat :53 DNAT above is absent and captured apps' UDP
+         * DNS would leave the device in plaintext. Reject it so resolvers
+         * retry over TCP, which the REDIRECT chain still proxies. If this
+         * guard cannot be verified, fail the start instead: the supervisor
+         * then falls back to TUN2SOCKS, which proxies DNS through the tunnel.
+         */
+        bool dns_reject = !dns_installed && g_access_range_count > 0;
         struct batch_file quic_batch;
         bool quic_batched = batch_open(&quic_batch, "iptables-quic");
         if (quic_batched) {
@@ -2454,6 +2463,18 @@ static bool install_redir_rules(const char *port, const char *uid,
             if (quic_batched) {
                 batch_add(&quic_batch, quic_reject);
             } else if (run_iptables(4, quic_reject) != 0) {
+                quic_ok = false;
+            }
+            if (!dns_reject) {
+                continue;
+            }
+            const char *dns_reject_rule[] = {"-A", QUIC_CHAIN,
+                                             "-p", "udp", "--dport", "53",
+                                             "-m", "owner", "--uid-owner",
+                                             range, "-j", "REJECT", NULL};
+            if (quic_batched) {
+                batch_add(&quic_batch, dns_reject_rule);
+            } else if (run_iptables(4, dns_reject_rule) != 0) {
                 quic_ok = false;
             }
         }
@@ -2486,6 +2507,23 @@ static bool install_redir_rules(const char *port, const char *uid,
             log_msg("quic rules installed: udp/443 -> REJECT");
         } else {
             log_msg("QUIC reject rule verification failed; UDP 443 may leak");
+        }
+        if (dns_reject) {
+            bool dns_reject_ok = quic_ok && has_range;
+            if (dns_reject_ok) {
+                const char *check_dns_reject[] = {
+                    "-t", "filter", "-C", QUIC_CHAIN, "-p", "udp", "--dport",
+                    "53", "-m", "owner", "--uid-owner", first_range, "-j",
+                    "REJECT", NULL};
+                dns_reject_ok = run_iptables(4, check_dns_reject) == 0;
+            }
+            if (dns_reject_ok) {
+                log_msg("DNS DNAT unavailable; udp/53 -> REJECT (TCP DNS via "
+                        "the REDIRECT listener)");
+            } else {
+                log_msg("DNS reject guard incomplete; refusing to leak UDP/53");
+                ok = false;
+            }
         }
 
         /* IPv4-only rules leave IPv6 untouched; browsers then bypass the proxy
