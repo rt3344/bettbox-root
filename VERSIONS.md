@@ -183,6 +183,19 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.74（2026-12-14），tag `root.74`：
+
+- 修复 root.73 的顺序回归：REDIRECT/hybrid 的 nat 链先装 LAN RETURN，
+  导致发往路由器等局域网 DNS 的 `:53` 绕过核心 fake-IP/域名规则；现在
+  DNS DNAT 先行，LAN RETURN 紧随其后，TCP REDIRECT 仍在最后。
+- `add_lan_returns()` 支持批内排队；新增主机回归断言 DNS DNAT 早于
+  LAN RETURN，root.73 helper 在该断言上失败。
+- full `Bettbox-1.20.4-root.74-arm64-v8a.apk`，49077958 B，sha256
+  `30e2dac04c4ba7c76be7b62097a0ce30fea7878db76c8b214086a4d232e33c91`
+- slim `Bettbox-1.20.4-root.74-arm64-v8a-slim.apk`，49129217 B，sha256
+  `465e2b36a429978a23b032128eb0e2cfd58efdb05b6985cf8a1a50f4fa22c8b7`
+- versionCode `2026120975`，cert SHA-256 `857b5056…1278b9`
+
 root.73（2026-12-14），tag `root.73`：
 
 - 六个 ROOT 后端统一放行局域网/链路本地目标：RFC1918、CGNAT、回环、

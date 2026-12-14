@@ -2269,6 +2269,45 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.74 — DNS 劫持优先于局域网 RETURN（2026-12-14）
+
+root.73 在 REDIRECT 的 nat 链里把 8 条 LAN RETURN 装在了 DNS DNAT 之前。
+Android 的解析器通常指向路由器（局域网地址），该 `:53` 查询会先命中
+RETURN，直接走局域网，绕过核心的 fake-IP 与域名规则；纯 REDIRECT 与
+hybrid 都受影响。TPROXY 的 LAN 放行在 mangle 链、DNS 在 nat 链，hook
+顺序本来就是 DNAT 先；BPF2SOCKS 的 DNS 强代理也在 bypass CIDR 之前。
+
+实现：
+
+- `helper/root-tun.c`：`add_lan_returns()` 增加可选 `batch` 参数；有 batch
+  时把 RETURN 追加为规则行而不是立即执行，保持调用方给定的顺序。
+  `install_redir_rules()` 把 LAN RETURN 延迟到 DNS DNAT 之后、TCP
+  REDIRECT 之前加入同一个 nat batch；无 batch 的逐条回退路径顺序相同。
+  REDIRECT/QUIC/TPROXY/tether 的其它调用仍传 NULL，行为不变。
+- `scripts/test-root-access.sh`：在 allow 模式下新增 `before()` 断言，
+  要求 UDP 与 TCP 的 DNS DNAT 都出现在 `BETTBOX_REDIR` 的 LAN RETURN
+  之前；原来的 LAN RETURN 早于 REDIRECT/MARK 断言保留。
+
+验证（2026-12-14）：
+
+- 新断言在 root.73 helper 上失败（RETURN 在前），root.74 helper 上通过；
+  `test-root-access`、`test-rule-batching`、`test-root-capture-policy`、
+  `test-root-ipv6-failclose`、`test-tether-clients`、`test-root-uid`、
+  `test-tun2socks-dns`、`test-tun2socks-batch`、`test-root-dns6`、
+  `test-stale-listener`、`test-tether-sysctl` 全部通过。
+- Android NDK 30 交叉编译 helper 通过。
+- CI run `49348270592`（head `e628e4e`）全绿：check job 17:29:19 →
+  17:29:22 UTC；build job 17:29:25 → 17:38:52（9m26s）。
+- 产物复检：full 49,077,958 B，sha256
+  `30e2dac04c4ba7c76be7b62097a0ce30fea7878db76c8b214086a4d232e33c91`；
+  slim 49,129,217 B，sha256
+  `465e2b36a429978a23b032128eb0e2cfd58efdb05b6985cf8a1a50f4fa22c8b7`；
+  versionName `1.20.4-root.74`，versionCode `2026120975`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐通过。helper sha256 `057bd719…a0ef`，与 root.73 的 `cec56549…b6ff0`
+  不同，确认打包的是新 helper。
+- bot5 于 2026-12-14 17:39:25 / 17:39:28 UTC 分别发送 slim 与 full。
+
 ## root.73 — 局域网目标不再进入任何捕获后端（2026-12-14）
 
 TUN(ROOT) 与 tether 原本就放行私有/链路本地目标，但 REDIRECT、它的
