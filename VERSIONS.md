@@ -178,6 +178,18 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.62（2026-12-14），tag `root.62`：
+
+- 热点/USB/蓝牙 helper 每 5 秒重读每网卡的 `route_localnet`；同名网卡
+  关闭再打开后自动重新打开，VPN 运行期间切换热点不再让客户端 DNS 黑洞。
+- CI 增加 `test-tether-sysctl` 主机回归：用真 helper 的 `/proc/net/dev`
+  解析与 sysctl 写入覆盖网卡重建、不可解析值、网卡消失竞态与清理。
+- full `Bettbox-1.20.4-root.62-arm64-v8a.apk`，49074814 B，sha256
+  `6051328c63911073901f776d7f3b59cf6b5ab6730858390754dbc84cf431185b`
+- slim `Bettbox-1.20.4-root.62-arm64-v8a-slim.apk`，49125121 B，sha256
+  `c35917fc856a7500dc4d9cdd637d09f9b470623d515f8dfaecc46918a01de0ae`
+- versionCode `2026120963`，cert SHA-256 `857b5056…1278b9`
+
 root.61（2026-12-14），tag `root.61`：
 
 - 新增 0064：TPROXY 在访问控制热生效、后端切换或看门狗恢复后重建捕获时

@@ -2269,6 +2269,53 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.62 — 热点接口重建后重新劫持 DNS（2026-12-14）
+
+`0035` 的热点/USB/蓝牙捕获把客户端的 IPv4 DNS 在 nat PREROUTING DNAT 到
+核心的 `127.0.0.1` 监听，并靠每网卡的 `route_localnet` 让内核接受这个回环
+目的地址。helper 每 5 秒扫描一次 `ap+`/`rndis+` 等接口，但只在第一次看到
+某个名字时打开 sysctl，之后按名字跳过。
+
+`route_localnet` 属于 netdev：热点/USB/蓝牙关闭时网卡被删除，配置随之
+消失；再打开时 Android 复用同名网卡（`ap0`、`rndis0`…），内核项回到默认
+0，而 helper 仍记得这个名字。结果 VPN 运行期间关开一次热点，所有客户端
+的 DNS 查询都被 DNAT 到 127.0.0.1 后当作 martian 丢弃，直到重启 VPN。
+
+实现：
+
+- `helper/root-tun.c`：每次扫描读取
+  `/proc/sys/net/ipv4/conf/<iface>/route_localnet` 的当前值，只有不是 1
+  时才写入并记录日志；移除按名字记忆的 `g_tether_sysctl_*` 列表。清理
+  路径继续扫描当前热口并写回 0。
+- 新增 `scripts/test-tether-sysctl.sh` 与
+  `helper/tests/tether-sysctl-test.c`：include 真 helper 源码，把
+  `/proc/net/dev` 与 sysctl 根目录指向临时树，覆盖首次打开、重复扫描、
+  同名网卡重建、不可解析值、网卡消失竞态与清理六个场景；CI 首段主机回归
+  增加该步。
+- README 热点小节说明网卡重建后会自动重新打开，无需重启 VPN。
+
+验证（2026-12-14）：
+
+- 十四个主机回归全部通过：`test-hev-tproxy`、`test-hev-tunnel`、
+  `test-hev-tproxy-shape`、`test-root-dns6`、`test-rule-batching`、
+  `test-stale-listener`、`test-tether-sysctl`、`test-root-uid`、
+  `test-tun2socks-dns`、`test-tun2socks-batch`、`test-root-access`、
+  `test-root-capture-policy`、`test-tether-clients`、`test-ndk-match`。
+- 公开仓库 CI run `49268831332`（head `32338b4`）全绿：build 用时 6m57s，
+  新增 Tether sysctl 回归与原有主机回归、Build、slim、发布全部成功。
+- 发布产物用 `scripts/verify-apk.sh` 与 `scripts/check-apk-align.sh` 复检：
+  versionName `1.20.4-root.62`，versionCode `2026120963`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign `-P 16 4`
+  通过，14 个库均满足 16 KB ELF 对齐。
+- full: `Bettbox-1.20.4-root.62-arm64-v8a.apk`，49074814 字节，
+  sha256 `6051328c63911073901f776d7f3b59cf6b5ab6730858390754dbc84cf431185b`。
+- slim（安装用）: `Bettbox-1.20.4-root.62-arm64-v8a-slim.apk`，49125121
+  字节，sha256
+  `c35917fc856a7500dc4d9cdd637d09f9b470623d515f8dfaecc46918a01de0ae`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- bot5 于 2026-12-14 10:56 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
+
 ## root.61 — TPROXY 重建后保留按应用归属（2026-12-14）
 
 `0042` 让 TPROXY 的 IPv4 TCP 走核心 REDIRECT 监听器，因此核心仍能看到原始
