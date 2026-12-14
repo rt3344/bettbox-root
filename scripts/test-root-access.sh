@@ -47,6 +47,18 @@ err_not_has() {
   fi
 }
 
+# Assert the first occurrence of $2 appears before the first occurrence of $3.
+# This distinguishes cleanup done by the failing guard itself from the final
+# backend teardown, which would otherwise satisfy a plain "has" assertion.
+before() {
+  local first second
+  first=$(grep -m1 -nF -- "$2" "$TMP/log" | cut -d: -f1)
+  second=$(grep -m1 -nF -- "$3" "$TMP/log" | cut -d: -f1)
+  if [ -z "$first" ] || [ -z "$second" ] || [ "$first" -ge "$second" ]; then
+    fail "$1" "expected '$2' before '$3'"
+  fi
+}
+
 json_has() {
   grep -Fq -- "$2" "$BPF_JSON" || fail "$1" "missing in bpf config: $2"
 }
@@ -120,6 +132,13 @@ if [ -n "$T2S_NO_REDIR6_GUARD" ] && [ "$name" = "ip6tables" ]; then
     *" BETTBOX_REDIR6 "*) exit 1 ;;
   esac
 fi
+# Accept a REDIRECT6 REJECT rule with exit 0 but do not record it: the
+# kernel -C probe then reports it absent, after the hook and exemptions are up.
+if [ -n "$T2S_SILENT_REDIR6_REJECT" ] && [ "$name" = "ip6tables" ]; then
+  case " $* " in
+    *" -A BETTBOX_REDIR6 "*" -j REJECT "*) exit 0 ;;
+  esac
+fi
 printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
 # Answer every -C probe from the -A lines that were actually accepted: that is
 # how the tests distinguish "rule added" from "exit 0 but dropped/unavailable".
@@ -175,6 +194,11 @@ while IFS= read -r line; do
       if [ -n "$T2S_NO_REDIR6_GUARD" ]; then
         case "$line" in
           *" BETTBOX_REDIR6 "*) continue ;;
+        esac
+      fi
+      if [ -n "$T2S_SILENT_REDIR6_REJECT" ]; then
+        case " $line " in
+          *"BETTBOX_REDIR6"*" -j REJECT "*) continue ;;
         esac
       fi
       printf '%s -w 2 -t %s %s\n' "$name" "$table" "$line" >> "$T2S_LOG"
@@ -383,6 +407,28 @@ run_mode redir6guardfail4
 err_has redir6guardfail4 "IPv6 guard unavailable; no global IPv6 address"
 err_not_has redir6guardfail4 "refusing to start REDIRECT"
 has redir6guardfail4 "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+
+# ----------------------------- IPv6 guard half installed on an IPv4-only host
+# The hook and exemptions are accepted but the REJECT rules are silently
+# dropped. The guard fails its -C checks; without IPv6 the IPv4 redirect may
+# start, but the half-installed chain must be unhooked and removed so the next
+# network does not inherit a guard that rejects only some families.
+run_mode redir6partial
+err_has redir6partial "IPv6 guard unavailable; no global IPv6 address"
+err_not_has redir6partial "refusing to start REDIRECT"
+has redir6partial "ip6tables -w 2 -t filter -D OUTPUT -j BETTBOX_REDIR6"
+has redir6partial "ip6tables -w 2 -t filter -X BETTBOX_REDIR6"
+before redir6partial "ip6tables -w 2 -t filter -D OUTPUT -j BETTBOX_REDIR6" "iptables -w 2 -t nat -C BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+has redir6partial "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+
+# ----------------------------- IPv6 guard half installed while IPv6 is present
+# Same partial install, but a global IPv6 address is present: the backend must
+# refuse to start and must also remove the half-installed chain.
+run_mode redir6partial6
+err_has redir6partial6 "IPv6 guard incomplete; refusing to start REDIRECT while IPv6 is present"
+has redir6partial6 "ip6tables -w 2 -t filter -D OUTPUT -j BETTBOX_REDIR6"
+has redir6partial6 "ip6tables -w 2 -t filter -X BETTBOX_REDIR6"
+before redir6partial6 "ip6tables -w 2 -t filter -D OUTPUT -j BETTBOX_REDIR6" "iptables -w 2 -t nat -C BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
 
 # ------------------------------------ DNAT accepted but not installed (TPROXY)
 # Hybrid's REDIRECT-chain DNAT and the IPv6 relay chain are silently absent.

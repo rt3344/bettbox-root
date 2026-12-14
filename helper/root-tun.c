@@ -2268,6 +2268,10 @@ static bool install_redir_ipv6_guard(const char *uid) {
         log_msg("ipv6 guard installed: tcp, udp/443, udp/53 -> REJECT");
     } else {
         log_msg("IPv6 guard verification failed; IPv6 may bypass the proxy");
+        /* Do not leave a half-installed guard hooked: on an IPv4-only host we
+         * keep REDIRECT, and the next network may carry IPv6. A partial chain
+         * would reject only some families and look like a working guard. */
+        cleanup_output_chain(6, "filter", REDIR6_CHAIN);
     }
     return ok;
 }

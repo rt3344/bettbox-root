@@ -33,7 +33,9 @@ Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游
   并回退 TUN2SOCKS，避免查询直连泄漏。UDP/443 的 QUIC 拒绝链无法建立或
   内核校验不到时同样拒绝启动并回退 TUN2SOCKS，避免 QUIC 绕过隧道。
   存在全局 IPv6 地址时，IPv6 guard 安装或校验失败也会拒绝启动并回退
-  TUN2SOCKS，避免捕获应用的 IPv6 直连。
+  TUN2SOCKS，避免捕获应用的 IPv6 直连；只有链路本地地址时仍按
+  best-effort 启动，但会把只装了一半的 guard 链拆掉，避免网络后来获得
+  IPv6 时半套规则误伤一部分流量、又漏放另一部分。
   不需要 TUN 设备或 fd 传递，兼容性
   最好；但只能代理 TCP（DNS 除外），UDP 流量不走代理。当前网络只有 IPv6
   而没有 IPv4（例如没有 CLAT 的 IPv6-only Wi-Fi/蜂窝）时，启动、热切换

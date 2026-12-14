@@ -116,10 +116,22 @@ int main(int argc, char **argv) {
      * host: no IPv6 address exists, so the guard is best-effort and the IPv4
      * redirect may start.
      */
-    bool redir6_present = strcmp(mode, "redir6guardfail") == 0;
-    bool redir6_absent = strcmp(mode, "redir6guardfail4") == 0;
-    if (redir6_present || redir6_absent) {
+    bool redir6_present = strcmp(mode, "redir6guardfail") == 0 ||
+                          strcmp(mode, "redir6partial6") == 0;
+    bool redir6_absent = strcmp(mode, "redir6guardfail4") == 0 ||
+                         strcmp(mode, "redir6partial") == 0;
+    bool redir6_partial = strcmp(mode, "redir6partial") == 0 ||
+                          strcmp(mode, "redir6partial6") == 0;
+    if (redir6_partial) {
+        /* Accept the REJECT -A lines with exit 0 but never install them, so
+         * the guard fails its kernel -C verification after the hook is up. */
+        setenv("T2S_SILENT_REDIR6_REJECT", "1", 1);
+    }
+    if (strcmp(mode, "redir6guardfail") == 0 ||
+        strcmp(mode, "redir6guardfail4") == 0) {
         setenv("T2S_NO_REDIR6_GUARD", "1", 1);
+    }
+    if (redir6_present || redir6_absent) {
         const char *addr = redir6_present
             ? "20010db8000000000000000000000001 02 40 00 00 wlan0\n"
             : "fe800000000000000000000000000001 02 40 20 80 wlan0\n";
@@ -137,9 +149,10 @@ int main(int argc, char **argv) {
          * has no TUN/TPROXY fallback. With the core DNS listener
          * unavailable (redirnodns), the nat DNAT silently dropped
          * (redirsilentnat), the UDP/443 reject chain unavailable
-         * (redirquicfail) or the IPv6 guard unavailable while IPv6 is
-         * present (redir6guardfail), install_redir_rules() must refuse to
-         * start. On an IPv4-only host (redir6guardfail4) the IPv6 guard is
+         * (redirquicfail), the IPv6 guard unavailable while IPv6 is present
+         * (redir6guardfail), or its REJECT rules silently dropped
+         * (redir6partial6), install_redir_rules() must refuse to start. On an
+         * IPv4-only host (redir6guardfail4, redir6partial) the IPv6 guard is
          * best-effort and the IPv4 redirect must still start.
          */
         bool rc = install_redir_rules("7892", "10123", dns, true);
