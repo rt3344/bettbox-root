@@ -2588,36 +2588,11 @@ static bool install_redir_rules(const char *port, const char *uid,
     }
 
     /*
-     * Keep captured TCP/53 inside the capture path even when the DNS DNAT
-     * above is absent: Android's resolver also reaches the router over TCP,
-     * and the LAN RETURNs below would otherwise return it to the physical
-     * network in plaintext. The DNAT rules precede this redirect, so a
-     * working hijack still wins; otherwise the query goes to the local
-     * REDIRECT listener like any other TCP flow. Queue it in the same nat
-     * batch so the chain stays single-pass and ordered.
-     */
-    for (size_t i = 0; i < g_access_range_count; i++) {
-        char range[64];
-        snprintf(range, sizeof(range), "%llu-%llu",
-                 g_access_ranges[i].start, g_access_ranges[i].end);
-        const char *tcp_dns[] = {"-A", REDIR_CHAIN, "-p", "tcp",
-                                 "--dport", "53", "-m", "owner",
-                                 "--uid-owner", range, "-j", "REDIRECT",
-                                 "--to-ports", port, NULL};
-        if (nat_batched) {
-            batch_add(&nat_batch, tcp_dns);
-        } else if (run_iptables(4, tcp_dns) != 0) {
-            log_msg("cannot install TCP DNS fallback for %s", range);
-            ok = false;
-        }
-    }
-
-    /*
      * The DNS DNATs above must stay ahead of these RETURNs. Android's
      * resolver normally points at the router, which is a LAN destination:
      * if the RETURN ran first, :53 would go straight to the LAN and the
-     * core's fake-IP/DNS rules would never see it. The generic TCP REDIRECT
-     * is queued after the RETURNs, so LAN data still bypasses the proxy.
+     * core's fake-IP/DNS rules would never see it. TCP REDIRECT is queued
+     * after the RETURNs, so LAN data still bypasses the proxy.
      */
     add_lan_returns(4, "nat", REDIR_CHAIN, NULL,
                     nat_batched ? &nat_batch : NULL);
@@ -2674,28 +2649,6 @@ static bool install_redir_rules(const char *port, const char *uid,
         }
     }
     g_redir_dns_installed = dns_installed;
-
-    /*
-     * The fallback redirect is in the same nat batch, so a missing DNS DNAT
-     * is survivable only if the kernel really has the per-UID TCP/53 rule
-     * ahead of the LAN RETURNs. Probe it when the DNAT is unavailable.
-     */
-    if (!dns_installed && g_access_range_count > 0) {
-        char dns_range[64];
-        first_access_range(dns_range, sizeof(dns_range));
-        const char *check_tcp_dns[] = {
-            "-t", "nat", "-C", REDIR_CHAIN, "-p", "tcp", "--dport", "53",
-            "-m", "owner", "--uid-owner", dns_range, "-j", "REDIRECT",
-            "--to-ports", port, NULL};
-        if (run_iptables(4, check_tcp_dns) != 0) {
-            log_msg("TCP DNS fallback verification failed; refusing to let "
-                    ":53 bypass the LAN RETURN");
-            ok = false;
-        } else {
-            log_msg("DNS DNAT unavailable; tcp/53 -> REDIRECT ahead of the "
-                    "LAN bypass");
-        }
-    }
 
     /* UDP 443 (QUIC) and the IPv6 fallback guard belong to pure REDIRECT.
      * The hybrid/TPROXY backends proxy UDP 443 through TPROXY, so a QUIC

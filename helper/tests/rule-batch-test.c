@@ -226,15 +226,6 @@ int main(void) {
         free(log);
         return 1;
     }
-    /* The DNS DNAT and its TCP/53 fallback REDIRECT are one rule each per
-     * range, both in the same nat restore file. */
-    if (count_substr(log, "-A BETTBOX_REDIR -p tcp --dport 53") != RANGES * 2 ||
-        count_substr(log, "-A BETTBOX_REDIR -p tcp --dport 53 -m owner "
-                          "--uid-owner 1000-1000 -j REDIRECT --to-ports 7894") != 1) {
-        fprintf(stderr, "rule-batch-test: TCP DNS fallback count wrong\n");
-        free(log);
-        return 1;
-    }
     if (count_substr(log, "-A BETTBOX_QUIC -p udp --dport 443") != RANGES) {
         fprintf(stderr, "rule-batch-test: QUIC rule count wrong\n");
         free(log);

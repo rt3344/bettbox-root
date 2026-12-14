@@ -51,7 +51,6 @@ int main(int argc, char **argv) {
      */
     bool no_dns = strcmp(mode, "nodns") == 0 ||
                   strcmp(mode, "redirnodns") == 0 ||
-                  strcmp(mode, "redirtcpsilent") == 0 ||
                   strcmp(mode, "tproxysilentdns") == 0 ||
                   strcmp(mode, "tethersilentdns") == 0;
     const char *dns = no_dns ? "" : "127.0.0.1:15353";
@@ -123,15 +122,6 @@ int main(int argc, char **argv) {
         setenv("T2S_SILENT_TPROXY6_DNS", "1", 1);
     }
     /*
-     * redirtcpsilent simulates the nat TCP/53 fallback REDIRECT being
-     * accepted with exit 0 but never installed while the DNS DNAT is
-     * unavailable. The kernel -C probe must notice and refuse to start
-     * instead of letting the LAN RETURN carry TCP/53 out in plaintext.
-     */
-    if (strcmp(mode, "redirtcpsilent") == 0) {
-        setenv("T2S_SILENT_DNS_TCP_REDIRECT", "1", 1);
-    }
-    /*
      * redirquicfail: the filter chain that rejects UDP/443 cannot be created.
      * tproxy6guardfail: the IPv6 TCP reject chain cannot be created. Both
      * would otherwise let traffic leave the device outside the proxy.
@@ -184,7 +174,6 @@ int main(int argc, char **argv) {
 
     if (strcmp(mode, "redirnodns") == 0 ||
         strcmp(mode, "redirsilentnat") == 0 ||
-        strcmp(mode, "redirtcpsilent") == 0 ||
         strcmp(mode, "redirquicfail") == 0 ||
         redir6_present || redir6_absent) {
         /*
@@ -199,11 +188,6 @@ int main(int argc, char **argv) {
          * best-effort and the IPv4 redirect must still start.
          */
         bool rc = install_redir_rules("7892", "10123", dns, true);
-        if (strcmp(mode, "redirtcpsilent") == 0 && rc) {
-            fprintf(stderr, "install_redir_rules accepted a silently "
-                    "missing TCP DNS fallback\n");
-            return 1;
-        }
         if (redir6_fail_present && rc) {
             fprintf(stderr, "install_redir_rules accepted an incomplete "
                     "IPv6 guard while IPv6 is present\n");
