@@ -1912,6 +1912,73 @@ static bool ip_route_default_present(int family, const char *table,
     return true;
 }
 
+/* True when the line ends with `lookup <TABLE>` (not `lookup 1000`). */
+static bool line_has_lookup_table(const char *line) {
+    char want[32];
+    snprintf(want, sizeof(want), "lookup %s", TABLE);
+    size_t len = strlen(want);
+    const char *p = line;
+    while ((p = strstr(p, want)) != NULL) {
+        char next = p[len];
+        if (next == '\0' || next == '\n' || next == '\r' ||
+            next == ' ' || next == '\t') {
+            return true;
+        }
+        p += len;
+    }
+    return false;
+}
+
+/*
+ * Some `ip` builds accept `rule add` with exit 0 but never install the rule
+ * (the netlink write is dropped). Without the per-range policy rules the
+ * capture table is never selected, so the selected UIDs keep using netd's
+ * physical default. Count the kernel's own view instead of trusting exit
+ * codes, and refuse the backend when fewer rules exist than were requested.
+ */
+static int count_kernel_capture_rules(int family) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/rule-check.%d", g_work,
+             (int) getpid());
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        log_msg("cannot create rule probe file: %s", strerror(errno));
+        return -1;
+    }
+    const char *argv[6];
+    int n = 0;
+    argv[n++] = IP_PATH;
+    if (family == 6) {
+        argv[n++] = "-6";
+    }
+    argv[n++] = "rule";
+    argv[n++] = "show";
+    argv[n] = NULL;
+    int code = runv_to(fd, IP_PATH, argv);
+    if (code != 0 || lseek(fd, 0, SEEK_SET) < 0) {
+        close(fd);
+        unlink(path);
+        return -1;
+    }
+    FILE *file = fdopen(fd, "r");
+    if (file == NULL) {
+        close(fd);
+        unlink(path);
+        return -1;
+    }
+    int count = 0;
+    char line[512];
+    while (fgets(line, sizeof(line), file) != NULL) {
+        if (strstr(line, "uidrange") != NULL &&
+            line_has_lookup_table(line)) {
+            count++;
+        }
+    }
+    fclose(file);
+    unlink(path);
+    return count;
+}
+
 static bool install_capture_rules(int family) {
     if (g_access_range_count == 0) {
         log_msg("access control: no UIDs to capture (family=%d)", family);
@@ -1940,6 +2007,15 @@ static bool install_capture_rules(int family) {
         log_msg("cannot install %s capture rules (family=%d)",
                 TABLE, family);
         ok = false;
+    }
+    if (ok) {
+        int installed = count_kernel_capture_rules(family);
+        if (installed < 0 || (size_t) installed < g_access_range_count) {
+            log_msg("capture rules missing from kernel (family=%d "
+                    "installed=%d want=%zu)",
+                    family, installed, g_access_range_count);
+            ok = false;
+        }
     }
     return ok;
 }

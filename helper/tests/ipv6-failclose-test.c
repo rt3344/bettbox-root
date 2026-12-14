@@ -102,8 +102,11 @@ int main(int argc, char **argv) {
     const bool fail6 = argc > 1 && strcmp(argv[1], "fail") == 0;
     const bool fail_rules = argc > 1 && strcmp(argv[1], "rules") == 0;
     const bool blockfail = argc > 1 && strcmp(argv[1], "blockfail") == 0;
+    const bool rulesilent = argc > 1 && strcmp(argv[1], "rulesilent") == 0;
     const char *name =
-        blockfail ? "blockfail" : fail6 ? "fail" : fail_rules ? "rules" : "route";
+        rulesilent ? "rulesilent"
+                   : blockfail ? "blockfail"
+                               : fail6 ? "fail" : fail_rules ? "rules" : "route";
 
     char root[] = "/tmp/bettbox-ipv6-failclose-XXXXXX";
     if (mkdtemp(root) == NULL) {
@@ -140,6 +143,23 @@ int main(int argc, char **argv) {
                  "    if [ \"${TEST_NO_V4_DEFAULT:-0}\" != 1 ]; then\n"
                  "      echo \"default dev bbtun0 table 100\"\n"
                  "    fi\n"
+                 "    exit 0 ;;\n"
+                 "  *\" -6 rule show \"*)\n"
+                 "    n=$(grep -c '^BATCH6 rule add .*uidrange .*lookup 100$' \"$TEST_LOG\" 2>/dev/null || true)\n"
+                 "    [ \"${TEST_RULES_STATE6:-ok}\" = none ] && n=0\n"
+                 "    i=0\n"
+                 "    while [ \"$i\" -lt \"$n\" ]; do\n"
+                 "      echo \"890$i: from all iif lo uidrange 1-$i lookup 100\"\n"
+                 "      i=$((i + 1))\n"
+                 "    done\n"
+                 "    exit 0 ;;\n"
+                 "  *\" rule show \"*)\n"
+                 "    n=$(grep -c '^BATCH4 rule add .*uidrange .*lookup 100$' \"$TEST_LOG\" 2>/dev/null || true)\n"
+                 "    i=0\n"
+                 "    while [ \"$i\" -lt \"$n\" ]; do\n"
+                 "      echo \"890$i: from all iif lo uidrange 1-$i lookup 100\"\n"
+                 "      i=$((i + 1))\n"
+                 "    done\n"
                  "    exit 0 ;;\n"
                  "esac\n"
                  "if [ \"${TEST_FAIL6:-0}\" = 1 ]; then\n"
@@ -179,6 +199,7 @@ int main(int argc, char **argv) {
     setenv("TEST_LOG", g_calls, 1);
     setenv("TEST_FAIL6", (fail6 || blockfail) ? "1" : "0", 1);
     setenv("TEST_FAIL6_RULES", fail_rules ? "1" : "0", 1);
+    setenv("TEST_RULES_STATE6", rulesilent ? "none" : "ok", 1);
     setenv("TEST_ROUTE_STATE",
            blockfail ? "none"
                      : (fail6 || fail_rules) ? "unreachable" : "dev",
@@ -238,6 +259,24 @@ int main(int argc, char **argv) {
             return 1;
         }
         expect_log(name, "IPv6 capture rules not installed");
+        puts("ipv6-failclose-test: ok");
+        return 0;
+    }
+    if (rulesilent) {
+        /*
+         * `ip rule add` returned 0 for both families, but the kernel holds
+         * no IPv6 uidrange rules. The capture table is never selected and
+         * captured UIDs keep using netd's physical IPv6 default, so
+         * install_routes() must report failure instead of writing ready.
+         */
+        if (routed) {
+            fprintf(stderr, "FAIL [rulesilent]: install_routes accepted "
+                            "silently missing IPv6 capture rules\n");
+            dump(g_calls);
+            return 1;
+        }
+        expect_contains(name, "IP -6 rule show");
+        expect_log(name, "capture rules missing from kernel");
         puts("ipv6-failclose-test: ok");
         return 0;
     }

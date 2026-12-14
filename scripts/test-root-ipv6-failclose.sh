@@ -32,6 +32,7 @@ fi
 "$TMP/ipv6-failclose-test" route
 "$TMP/ipv6-failclose-test" rules
 "$TMP/ipv6-failclose-test" blockfail
+"$TMP/ipv6-failclose-test" rulesilent
 
 SCRIPT=${TUN2SOCKS_SH:-}
 if [ -z "$SCRIPT" ]; then
@@ -72,6 +73,26 @@ case " $* " in
     if [ "${T2S_NO_V4_DEFAULT:-0}" != 1 ]; then
       echo "default dev bbtun0 table 100"
     fi
+    exit 0
+    ;;
+  *" -6 rule show "*)
+    n=$(grep -cE '^(BATCH6|IP -6) rule add .*uidrange .*lookup 100$' "$T2S_LOG" 2>/dev/null || true)
+    [ "${T2S_NO_RULES6:-0}" = 1 ] && n=0
+    i=0
+    while [ "$i" -lt "$n" ]; do
+      echo "890$i: from all iif lo uidrange 1-$i lookup 100"
+      i=$((i + 1))
+    done
+    exit 0
+    ;;
+  *" rule show "*)
+    n=$(grep -cE '^(BATCH4|IP) rule add .*uidrange .*lookup 100$' "$T2S_LOG" 2>/dev/null || true)
+    [ "${T2S_NO_RULES4:-0}" = 1 ] && n=0
+    i=0
+    while [ "$i" -lt "$n" ]; do
+      echo "890$i: from all iif lo uidrange 1-$i lookup 100"
+      i=$((i + 1))
+    done
     exit 0
     ;;
 esac
@@ -115,7 +136,8 @@ cat > "$TMP/work/access-ranges" <<'EOF'
 EOF
 
 run_up() {
-  local fail=$1 no_default=${2:-0} no_v4_default=${3:-0}
+  local fail=$1 no_default=${2:-0} no_v4_default=${3:-0} \
+    no_rules4=${4:-0} no_rules6=${5:-0}
   : > "$TMP/log"
   : > "$TMP/work/root.log"
   rm -f "$TMP/work/root-t2s.ready"
@@ -129,7 +151,8 @@ run_up() {
     echo "do_up bbtun0"
   } > "$TMP/case.sh"
   T2S_LOG="$TMP/log" T2S_FAIL_V6="$fail" T2S_NO_V6_DEFAULT="$no_default" \
-    T2S_NO_V4_DEFAULT="$no_v4_default" PATH="$TMP/bin:$PATH" sh "$TMP/case.sh"
+    T2S_NO_V4_DEFAULT="$no_v4_default" T2S_NO_RULES4="$no_rules4" \
+    T2S_NO_RULES6="$no_rules6" PATH="$TMP/bin:$PATH" sh "$TMP/case.sh"
 }
 
 has() {
@@ -245,6 +268,44 @@ has block4fail '^IP route replace default dev bbtun0 table 100$'
 has block4fail '^IP route show default table 100$'
 grep -q 'cannot verify IPv4 default route' "$TMP/work/root.status" || {
   echo "FAIL [block4fail]: missing root.status error" >&2
+  cat "$TMP/work/root.status" 2>/dev/null >&2
+  exit 1
+}
+
+# IPv4 policy rules accepted with exit 0 but absent from the kernel: table
+# TABLE is never selected, so captured UIDs keep using netd's physical
+# default. do_up must fail before writing ready.
+if run_up 0 0 0 1 0; then
+  echo "FAIL [blockrules4]: do_up accepted missing IPv4 policy rules" >&2
+  cat "$TMP/log" >&2
+  exit 1
+fi
+[ ! -e "$TMP/work/root-t2s.ready" ] || {
+  echo "FAIL [blockrules4]: ready file written after missing IPv4 rules" >&2
+  exit 1
+}
+has blockrules4 '^IP rule show$'
+grep -q 'cannot verify IPv4 policy rules' "$TMP/work/root.status" || {
+  echo "FAIL [blockrules4]: missing root.status error" >&2
+  cat "$TMP/work/root.status" 2>/dev/null >&2
+  exit 1
+}
+
+# Same for IPv6: both policy commands returned 0, but ip -6 rule show has no
+# uidrange rule selecting table TABLE, so captured IPv6 traffic leaks around
+# the tunnel through netd's physical default.
+if run_up 0 0 0 0 1; then
+  echo "FAIL [blockrules6]: do_up accepted missing IPv6 policy rules" >&2
+  cat "$TMP/log" >&2
+  exit 1
+fi
+[ ! -e "$TMP/work/root-t2s.ready" ] || {
+  echo "FAIL [blockrules6]: ready file written after missing IPv6 rules" >&2
+  exit 1
+}
+has blockrules6 '^IP -6 rule show$'
+grep -q 'cannot verify IPv6 policy rules' "$TMP/work/root.status" || {
+  echo "FAIL [blockrules6]: missing root.status error" >&2
   cat "$TMP/work/root.status" 2>/dev/null >&2
   exit 1
 }

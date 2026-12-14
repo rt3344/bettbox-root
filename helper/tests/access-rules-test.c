@@ -45,6 +45,10 @@ int main(int argc, char **argv) {
         /* The IPv4 default replace returned 0 but never reached the kernel. */
         setenv("T2S_NO_V4_DEFAULT", "1", 1);
     }
+    if (strcmp(mode, "rulesilent4") == 0) {
+        /* rule add returned 0 but ip rule show has no uidrange rules. */
+        setenv("T2S_NO_RULES", "1", 1);
+    }
 
     /*
      * nodns/redirnodns simulate the core DNS listener still being unavailable
@@ -277,6 +281,17 @@ int main(int argc, char **argv) {
          * fails instead of starting a backend with plaintext DNS.
          */
         install_tether_rules("7896", "127.0.0.1:15353", "off", "");
+    } else if (strcmp(mode, "rulesilent4") == 0) {
+        /*
+         * `ip rule add` exited 0 but the kernel holds no IPv4 uidrange rule.
+         * The capture table is never selected and captured UIDs keep using
+         * netd's physical default, so install_capture_rules() must reject it.
+         */
+        if (install_capture_rules(4)) {
+            fprintf(stderr, "install_capture_rules accepted a silently "
+                    "missing IPv4 policy rule\n");
+            return 1;
+        }
     } else if (strcmp(mode, "tunsilentnat") == 0 ||
                strcmp(mode, "tunnohook") == 0 ||
                strcmp(mode, "tunblock4") == 0 ||

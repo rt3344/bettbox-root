@@ -124,6 +124,13 @@ int main(void) {
                  "    cat \"$last\" >> \"$FAKE_LOG\"\n"
                  "    printf 'BATCH-END\\n' >> \"$FAKE_LOG\"\n"
                  "    ;;\n"
+                 "  *\" rule show \"*)\n"
+                 "    i=0\n"
+                 "    while [ \"$i\" -lt 24 ]; do\n"
+                 "      echo \"890$i: from all iif lo uidrange 1000-1000 lookup 100\"\n"
+                 "      i=$((i + 1))\n"
+                 "    done\n"
+                 "    ;;\n"
                  "esac\n"
                  "exit 0\n");
     snprintf(path, sizeof(path), "%s/iptables", bin);
@@ -181,7 +188,7 @@ int main(void) {
         return 1;
     }
     char *log = log_text();
-    if (count_prefix(log, "IP ") != 1) {
+    if (count_prefix(log, "IP ") != 2) {
         fprintf(stderr, "rule-batch-test: capture rules used %zu ip calls\n",
                 count_prefix(log, "IP "));
         free(log);

@@ -104,6 +104,31 @@ case " $* " in
     fi
     exit 0
     ;;
+  *" -6 rule show "*)
+    # Answer policy probes from the rules this stub actually accepted.
+    n=$(grep -c '^ip -6 rule add .*uidrange .*lookup 100$' "$T2S_LOG" 2>/dev/null || true)
+    if [ "${T2S_NO_RULES:-0}" = 1 ]; then
+      n=0
+    fi
+    i=0
+    while [ "$i" -lt "$n" ]; do
+      echo "890$i: from all iif lo uidrange 1-$i lookup 100"
+      i=$((i + 1))
+    done
+    exit 0
+    ;;
+  *" rule show "*)
+    n=$(grep -c '^ip rule add .*uidrange .*lookup 100$' "$T2S_LOG" 2>/dev/null || true)
+    if [ "${T2S_NO_RULES:-0}" = 1 ]; then
+      n=0
+    fi
+    i=0
+    while [ "$i" -lt "$n" ]; do
+      echo "890$i: from all iif lo uidrange 1-$i lookup 100"
+      i=$((i + 1))
+    done
+    exit 0
+    ;;
 esac
 # Expand -batch so assertions keep seeing the individual rule lines.
 case " $* " in
@@ -717,5 +742,12 @@ has_not_fragment tunnohook "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 
 run_mode tunblock4
 err_has tunblock4 "IPv4 capture table has no usable default route; refusing to start"
 has tunblock4 "ip route show default table 100"
+
+# -------------------------------- TUN(ROOT) IPv4 policy rules silently dropped
+# `ip rule add` returned 0 but `ip rule show` has no uidrange rule: table 100
+# is never selected and captured UIDs keep using netd's physical default.
+run_mode rulesilent4
+err_has rulesilent4 "capture rules missing from kernel (family=4"
+has rulesilent4 "ip rule show"
 
 echo "test-root-access: all checks passed"

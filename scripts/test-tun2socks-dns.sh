@@ -98,9 +98,27 @@ case " $* " in
     echo "default dev bbtun0 table 100"
     exit 0
     ;;
+  *" -6 rule show "*)
+    n=$(grep -c '^ip -6 rule add .*uidrange .*lookup 100$' "$T2S_LOG" 2>/dev/null || true)
+    i=0
+    while [ "$i" -lt "$n" ]; do
+      echo "890$i: from all iif lo uidrange 1-$i lookup 100"
+      i=$((i + 1))
+    done
+    exit 0
+    ;;
+  *" rule show "*)
+    n=$(grep -c '^ip rule add .*uidrange .*lookup 100$' "$T2S_LOG" 2>/dev/null || true)
+    i=0
+    while [ "$i" -lt "$n" ]; do
+      echo "890$i: from all iif lo uidrange 1-$i lookup 100"
+      i=$((i + 1))
+    done
+    exit 0
+    ;;
   *" -batch "*)
-    family=4
-    case " $* " in *" -6 "*) family=6 ;; esac
+    family=""
+    case " $* " in *" -6 "*) family="-6 " ;; esac
     for last; do :; done
     while IFS= read -r line; do
       [ -n "$line" ] && printf 'ip %s%s\n' "$family" "$line" >> "$T2S_LOG"

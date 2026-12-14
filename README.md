@@ -19,7 +19,9 @@ Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游
   的 IPv6 `ip rule` 安装失败时 helper 同样拒绝启动，避免选中的应用落回
   netd 的物理 IPv6 默认路由（root.81）；捕获表里的 IPv6 默认路由也会向
   内核复核（隧道设备或 `unreachable`），被静默丢弃时同样拒绝写 ready
-  （root.82）；IPv4 捕获默认路由也做同样的内核复核（root.83）；连接
+  （root.82）；IPv4 捕获默认路由也做同样的内核复核（root.83）；捕获
+  UID 的策略规则在安装后还会用 `ip rule show` 复核，规则被静默丢弃时
+  同样拒绝写 ready（root.84）；连接
   列表的进程/应用图标也通过 root shell 读取 `/proc/net` 的 UID 映射还原。
   查找先按完整四元组匹配，再按源地址/端口兜底；TIME_WAIT 等 inode 0 的
   死行会被跳过，绑定 `0.0.0.0`/`::` 的 UDP（QUIC 常见）按本地端口归属。
@@ -35,7 +37,9 @@ Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游
   不再让 IPv6 流量回落到物理网络（root.81）；捕获表的 IPv6 默认路由也会
   用 `ip -6 route show` 复核，路由或 `unreachable` 兜底被静默丢弃时
   `do_up` 直接失败（root.82）；IPv4 默认路由也用 `ip route show` 复核，
-  被静默丢弃时同样拒绝启动（root.83）。hev 同样用
+  被静默丢弃时同样拒绝启动（root.83）；捕获策略规则安装后还会用
+  `ip rule show` / `ip -6 rule show` 复核 `uidrange` 规则数量，被静默
+  丢弃时 `do_up` 直接失败（root.84）。hev 同样用
   `NETLINK_SOCK_DIAG` 解析原 socket 的 UID，以 `uid:<数字 UID>:<令牌>`
   认证，UID 与 PROCESS-NAME 规则可用。
 - **REDIRECT (ROOT)**（`rootModeType=redir`）：核心在本进程绑定 redir
@@ -121,7 +125,9 @@ fail-close 用在 IPv6 捕获策略上：捕获 UID 的 `ip -6 rule ... uidrange
 策略规则查表找不到路由会继续走 netd 的物理默认路由，两个后端现在都会
 在这种状态下拒绝启动。root.83 把同一复核扩展到 IPv4 捕获默认路由：
 table 100 里没有 IPv4 默认路由时，捕获 UID 同样会落回 netd 的物理默认
-路由，TUN 与 TUN2SOCKS 都会拒绝启动。
+路由，TUN 与 TUN2SOCKS 都会拒绝启动。root.84 进一步复核捕获策略规则
+本身：`ip rule add` 返回成功但 `ip rule show` 里没有对应的 `uidrange`
+规则时，捕获表不会被选中，两个后端同样拒绝启动。
 
 ### 热点 / USB 共享捕获（root.36）
 

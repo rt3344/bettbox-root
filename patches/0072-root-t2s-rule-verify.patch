@@ -1,0 +1,56 @@
+From 77e53868b14a11110717ca20e6533275a01ec102 Mon Sep 17 00:00:00 2001
+From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 20:47:57 +0000
+Subject: [PATCH] root: verify the capture policy rules reached the kernel
+
+do_up only checked the exit status of ip rule add. If the rules were accepted but silently dropped, the capture table was never selected and the selected UIDs kept using netd's physical default. Count uidrange rules via ip rule show for both families whenever UIDs are captured.
+---
+ android/app/src/main/assets/root/tun2socks.sh | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
+index 950fe9f..14b8b2c 100644
+--- a/android/app/src/main/assets/root/tun2socks.sh
++++ b/android/app/src/main/assets/root/tun2socks.sh
+@@ -292,6 +292,18 @@ install_access_rules() {
+   return 0
+ }
+ 
++# Count capture rules that actually reached the kernel. `ip rule add` can
++# exit 0 without installing anything; the policy lookup then skips table
++# TABLE and captured UIDs keep using netd's physical default.
++count_kernel_rules() {
++  probe_family="$1"
++  if [ "$probe_family" = 6 ]; then
++    ip -6 rule show 2>/dev/null
++  else
++    ip rule show 2>/dev/null
++  fi | grep -c "uidrange .* lookup ${TABLE}\$" || true
++}
++
+ # Parse "host:port" or "[v6]:port" into dns_host/dns_port. The bracketed
+ # form is what the core returns for its IPv6 loopback relay.
+ parse_dns_listen() {
+@@ -627,6 +639,9 @@ do_up() {
+     ''|*[!0-9]*) access_count=0 ;;
+   esac
+   if [ "$access_count" -gt 0 ]; then
++    got=$(count_kernel_rules 4)
++    [ "$got" -ge "$access_count" ] ||
++      fail "cannot verify IPv4 policy rules; refusing to start TUN2SOCKS"
+     ip route show default table "$TABLE" 2>/dev/null |
+       grep -q "dev $BB_TUN" ||
+       fail "cannot verify IPv4 default route; refusing to start TUN2SOCKS"
+@@ -662,6 +677,9 @@ do_up() {
+   # default the capture actually needs: the tunnel device when routed,
+   # unreachable for the black-hole. Skip when no UID is captured.
+   if [ "$access_count" -gt 0 ]; then
++    got=$(count_kernel_rules 6)
++    [ "$got" -ge "$access_count" ] ||
++      fail "cannot verify IPv6 policy rules; refusing to start TUN2SOCKS"
+     if [ "$v6_routed" = 1 ]; then
+       ip -6 route show default table "$TABLE" 2>/dev/null |
+         grep -q "dev $BB_TUN" ||
+-- 
+2.56.1
+
