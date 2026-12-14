@@ -83,7 +83,9 @@ REDIRECT、QUIC 拒绝链、TPROXY 与 tether 用 `RETURN`，BPF2SOCKS 写入
 NAS、打印机、路由器、投屏或 Tailscale 节点仍走本地网络，不会再被送进
 核心；UDP/443 的 QUIC 拒绝也不会误伤局域网内的 QUIC 服务。DNS 劫持优先
 于 LAN RETURN：发往路由器等局域网 DNS 的 `:53` 仍先 DNAT 到核心，
-fake-IP 与域名规则不受影响（root.74 修正顺序）。
+fake-IP 与域名规则不受影响（root.74 修正顺序）。核心 DNS 监听不可用时
+`:53` 也不会被 LAN RETURN 放行：REDIRECT 仍按 UID REJECT 让解析器回落
+TCP，TPROXY 与 tether 则先于 LAN RETURN 把查询交给透明监听（root.75）。
 
 ### 热点 / USB 共享捕获（root.36）
 
@@ -375,9 +377,9 @@ git format-patch --binary --no-signature -o ../BettboxRoot/patches \
   SELinux/内核拒绝，启动阶段会自动改用 TUN2SOCKS，也可手动切换；
 - REDIRECT 只代理 TCP（DNS 除外）：UDP 443 被 REJECT 后客户端回落 TCP，
   BT、游戏等纯 UDP 应用不可用；核心 DNS 监听不可用时 UDP/53 同样被
-  REJECT，只有经 REDIRECT 代理的 TCP DNS 可用，依赖解析器回落 TCP；同时
-  依赖内核 nat OUTPUT/REDIRECT 与 owner 匹配，缺少 nat 表或 owner 模块时
-  会回退 TUN2SOCKS；
+  REJECT（含发往路由器的局域网 DNS），只有经 REDIRECT 代理的 TCP DNS
+  可用，依赖解析器回落 TCP；同时依赖内核 nat OUTPUT/REDIRECT 与 owner
+  匹配，缺少 nat 表或 owner 模块时会回退 TUN2SOCKS；
 - REDIRECT+TPROXY 的 IPv4 TCP 仍受 REDIRECT 限制，UDP/IPv6 依赖 TPROXY
   mark 与表 1088；与 netd 或其他代理模块的 mark 冲突时可能启动失败，失败
   会回退到 TUN2SOCKS；

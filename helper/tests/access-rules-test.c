@@ -174,6 +174,13 @@ int main(int argc, char **argv) {
          */
         install_redir_rules("7892", "10123", dns, false);
         install_tproxy_rules("10123", "7895", dns, dns6, false);
+    } else if (strcmp(mode, "tetherdnsdown") == 0) {
+        /*
+         * Core DNS listener unavailable for a tether backend. Client :53
+         * must enter TPROXY ahead of the LAN bypass instead of leaking to
+         * the router, for IPv4 and IPv6 alike.
+         */
+        install_tether_rules("7896", "", "deny", "02:11:22:33:44:55");
     } else if (strcmp(mode, "tethersilentnat") == 0) {
         /*
          * The tether mangle chain returns :53 before TPROXY, so a DNAT

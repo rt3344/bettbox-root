@@ -313,6 +313,13 @@ before allow "iptables -w 2 -t mangle -A BETTBOX_TPROXY -d 192.168.0.0/16 -j RET
 # bypassing fake-IP and every domain rule. Both DNS DNATs precede it.
 before allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 127.0.0.1:15353" "iptables -w 2 -t nat -A BETTBOX_REDIR -d 192.168.0.0/16 -j RETURN"
 before allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10103-10103 -j DNAT --to-destination 127.0.0.1:15353" "iptables -w 2 -t nat -A BETTBOX_REDIR -d 192.168.0.0/16 -j RETURN"
+# DNS-specific handling must precede the LAN RETURN: when the DNAT is
+# active the query is handed to it, and when the DNAT is missing the query
+# has to stay in the local capture path instead of leaking to the router.
+before allow "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN" "iptables -w 2 -t mangle -A BETTBOX_TPROXY -d 192.168.0.0/16 -j RETURN"
+before allow "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN" "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -d ::1/128 -j RETURN"
+before allow "iptables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -p udp --dport 53 -j RETURN" "iptables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -d 192.168.0.0/16 -j RETURN"
+before allow "ip6tables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -p udp --dport 53 -j TPROXY --on-port 7896 --tproxy-mark 0x5442/0xffff" "ip6tables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -d ::1/128 -j RETURN"
 has_not_fragment allow "BETTBOX_TETHER -i wlan+"
 has_not_fragment allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -j REDIRECT"
 has_not_fragment allow "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp -j MARK"
@@ -362,6 +369,8 @@ has_not_fragment nonat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dpor
 has_not_fragment nonat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp --dport 53 -j RETURN"
 has nonat "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN"
 has nonat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
+before nonat "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN" "iptables -w 2 -t mangle -A BETTBOX_TPROXY -d 192.168.0.0/16 -j RETURN"
+before nonat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42" "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -d ::1/128 -j RETURN"
 has nonat "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 127.0.0.1:15353"
 
 # ------------------------------------------- core DNS listener unavailable
@@ -377,6 +386,25 @@ has_not_fragment nodns "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp --dport
 has_not_fragment nodns "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN"
 has_not_fragment nodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53"
 has_not_fragment nodns "ip6tables -w 2 -t nat -N BETTBOX_TUN"
+# The fallback MUST be installed ahead of the LAN RETURNs: the router is a
+# LAN destination, so a RETURN first would send DNS straight to the LAN
+# instead of marking/proxying it.
+before nodns "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42" "iptables -w 2 -t mangle -A BETTBOX_TPROXY -d 192.168.0.0/16 -j RETURN"
+before nodns "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42" "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -d ::1/128 -j RETURN"
+# Conversely, the tether backend always receives a usable listener in the
+# default scenarios, so its fallback is covered by tetherdnsdown below.
+
+# ------------------------------- core DNS listener unavailable (TETHER)
+# Tether has no REDIRECT nat chain to fall back on. Without the DNS DNAT,
+# client :53 must be handed to TPROXY ahead of the LAN RETURN (the router is
+# a LAN destination), for IPv4 and IPv6 alike.
+run_mode tetherdnsdown
+has tetherdnsdown "iptables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -p udp --dport 53 -j TPROXY --on-port 7896 --tproxy-mark 0x5442/0xffff"
+has tetherdnsdown "iptables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -p tcp --dport 53 -j TPROXY --on-port 7896 --tproxy-mark 0x5442/0xffff"
+before tetherdnsdown "iptables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -p udp --dport 53 -j TPROXY --on-port 7896 --tproxy-mark 0x5442/0xffff" "iptables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -d 192.168.0.0/16 -j RETURN"
+has tetherdnsdown "ip6tables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -p udp --dport 53 -j TPROXY --on-port 7896 --tproxy-mark 0x5442/0xffff"
+before tetherdnsdown "ip6tables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -p udp --dport 53 -j TPROXY --on-port 7896 --tproxy-mark 0x5442/0xffff" "ip6tables -w 2 -t mangle -A BETTBOX_TETHER -i ap+ -d ::1/128 -j RETURN"
+has_not_fragment tetherdnsdown "BETTBOX_TETHER -i ap+ -p udp --dport 53 -j RETURN"
 
 # ------------------------------------- pure REDIRECT without a core DNS listener
 # cmd_redir() runs install_redir_rules(..., quic_guard=true) and has no UDP
@@ -390,6 +418,9 @@ has redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -d 192.168.0.0/16 -j RET
 before redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -d 192.168.0.0/16 -j RETURN" "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 443 -m owner --uid-owner 10101-10101 -j REJECT"
 has redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
 has redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 53 -m owner --uid-owner 10103-10103 -j REJECT"
+# The DNS reject guard must win over the LAN RETURN: DNS to the router is a
+# LAN destination, and a RETURN first would leak the query in plaintext.
+before redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "iptables -w 2 -t filter -A BETTBOX_QUIC -d 192.168.0.0/16 -j RETURN"
 has redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 443 -m owner --uid-owner 10101-10101 -j REJECT"
 has redirnodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
 has_not_fragment redirnodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53"

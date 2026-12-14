@@ -2596,7 +2596,6 @@ static bool install_redir_rules(const char *port, const char *uid,
             run_iptables(4, quic_root) != 0) {
             quic_ok = false;
         }
-        add_lan_returns(4, "filter", QUIC_CHAIN, NULL, NULL);
         /*
          * Pure REDIRECT has no UDP proxy. If the core DNS listener was not
          * usable, the nat :53 DNAT above is absent and captured apps' UDP
@@ -2604,8 +2603,38 @@ static bool install_redir_rules(const char *port, const char *uid,
          * retry over TCP, which the REDIRECT chain still proxies. If this
          * guard cannot be verified, fail the start instead: the supervisor
          * then falls back to TUN2SOCKS, which proxies DNS through the tunnel.
+         *
+         * Reject per-UID DNS ahead of the LAN RETURNs: Android resolves
+         * through the router (a LAN address), and a RETURN installed first
+         * would let the query escape unproxied. LAN UDP/443 must stay direct,
+         * so the QUIC REJECT rules are still queued after the RETURNs.
          */
         bool dns_reject = !dns_installed && g_access_range_count > 0;
+        if (dns_reject) {
+            struct batch_file dns_batch;
+            bool dns_batched = batch_open(&dns_batch, "iptables-quic-dns");
+            if (dns_batched) {
+                fprintf(dns_batch.file, "*filter\n");
+            }
+            for (size_t i = 0; i < g_access_range_count; i++) {
+                char range[64];
+                snprintf(range, sizeof(range), "%llu-%llu",
+                         g_access_ranges[i].start, g_access_ranges[i].end);
+                const char *dns_reject_rule[] = {
+                    "-A", QUIC_CHAIN, "-p", "udp", "--dport", "53", "-m",
+                    "owner", "--uid-owner", range, "-j", "REJECT", NULL};
+                if (dns_batched) {
+                    batch_add(&dns_batch, dns_reject_rule);
+                } else if (run_iptables(4, dns_reject_rule) != 0) {
+                    quic_ok = false;
+                }
+            }
+            if (dns_batched &&
+                run_iptables_batch(&dns_batch, 4, "filter") != 0) {
+                quic_ok = false;
+            }
+        }
+        add_lan_returns(4, "filter", QUIC_CHAIN, NULL, NULL);
         struct batch_file quic_batch;
         bool quic_batched = batch_open(&quic_batch, "iptables-quic");
         if (quic_batched) {
@@ -2622,18 +2651,6 @@ static bool install_redir_rules(const char *port, const char *uid,
             if (quic_batched) {
                 batch_add(&quic_batch, quic_reject);
             } else if (run_iptables(4, quic_reject) != 0) {
-                quic_ok = false;
-            }
-            if (!dns_reject) {
-                continue;
-            }
-            const char *dns_reject_rule[] = {"-A", QUIC_CHAIN,
-                                             "-p", "udp", "--dport", "53",
-                                             "-m", "owner", "--uid-owner",
-                                             range, "-j", "REJECT", NULL};
-            if (quic_batched) {
-                batch_add(&quic_batch, dns_reject_rule);
-            } else if (run_iptables(4, dns_reject_rule) != 0) {
                 quic_ok = false;
             }
         }
@@ -3148,6 +3165,44 @@ static bool install_tproxy_pre_rules(int family, const char *port) {
     return true;
 }
 
+/*
+ * When the nat DNS DNAT is unavailable, UDP/53 must stay inside TPROXY so
+ * hev proxies it instead of leaking to the physical network. The LAN RETURN
+ * rules would otherwise return a query aimed at the router (a LAN address)
+ * before it reaches the general per-UID MARK rules. Mark selected UIDs' :53
+ * ahead of the LAN bypass, mirroring the rule order used when the DNAT is
+ * present. TCP/53 is handled by the DNAT or the IPv6 TCP guard instead.
+ */
+static bool install_dns_fallback_marks(int family, const char *chain) {
+    if (g_access_range_count == 0) {
+        return true;
+    }
+    bool ok = true;
+    struct batch_file batch;
+    bool batched = batch_open(&batch, family == 6 ? "iptables-tproxy6-dns"
+                                                  : "iptables-tproxy4-dns");
+    if (batched) {
+        fprintf(batch.file, "*mangle\n");
+    }
+    for (size_t i = 0; i < g_access_range_count; i++) {
+        char range[64];
+        snprintf(range, sizeof(range), "%llu-%llu",
+                 g_access_ranges[i].start, g_access_ranges[i].end);
+        const char *rule[] = {"-A", chain, "-p", "udp", "--dport", "53", "-m",
+                              "owner", "--uid-owner", range, "-j", "MARK",
+                              "--set-mark", TPROXY_MARK, NULL};
+        if (batched) {
+            batch_add(&batch, rule);
+        } else if (run_iptables(family, rule) != 0) {
+            ok = false;
+        }
+    }
+    if (batched && run_iptables_batch(&batch, family, "mangle") != 0) {
+        ok = false;
+    }
+    return ok;
+}
+
 static bool install_tproxy_rules(const char *uid, const char *port,
                                  const char *dns_listen,
                                  const char *dns6_listen, bool dns_chain) {
@@ -3192,11 +3247,11 @@ static bool install_tproxy_rules(const char *uid, const char *port,
         ok = false;
     }
 
-    add_lan_returns(4, "mangle", TPROXY_CHAIN, NULL, NULL);
     /* When the nat DNAT is active it owns IPv4 DNS; return :53 here so the
      * query is not also marked for the transparent listener. Without the
-     * DNAT the query would leave the device directly, so leave it marked:
-     * hev proxies it like any other UDP flow instead. */
+     * DNAT the query would leave the device directly, so mark it ahead of
+     * the LAN RETURNs: the router is a LAN destination, and TPROXY must
+     * proxy the query like any other UDP flow instead of leaking it. */
     if (dns4_hijack) {
         const char *dns_udp[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p",
                                  "udp", "--dport", "53", "-j", "RETURN", NULL};
@@ -3204,7 +3259,11 @@ static bool install_tproxy_rules(const char *uid, const char *port,
                                  "tcp", "--dport", "53", "-j", "RETURN", NULL};
         run_iptables(4, dns_udp);
         run_iptables(4, dns_tcp);
+    } else if (!install_dns_fallback_marks(4, TPROXY_CHAIN)) {
+        log_msg("cannot mark IPv4 fallback DNS ahead of the LAN bypass");
+        ok = false;
     }
+    add_lan_returns(4, "mangle", TPROXY_CHAIN, NULL, NULL);
 
     /*
      * Only the UIDs selected by access control are marked. A global mark
@@ -3265,12 +3324,12 @@ static bool install_tproxy_rules(const char *uid, const char *port,
         log_msg("cannot exempt app uid %s/root from IPv6 TPROXY", uid);
         ok = false;
     }
-    add_lan_returns(6, "mangle", TPROXY_CHAIN, NULL, NULL);
     /* When the nat DNAT is active it owns IPv6 DNS; return :53 here so the
      * query is not also marked and handed to the transparent listener. When
-     * it is not (no ip6tables nat), leave :53 marked: hev then proxies the
-     * query like any other UDP flow instead of leaking it directly. The v6
-     * TCP guard below rejects TCP/53 for captured UIDs either way. */
+     * it is not (no ip6tables nat), mark :53 ahead of the LAN RETURNs: hev
+     * then proxies the query like any other UDP flow instead of letting a
+     * query to the router (a LAN destination) leave directly. The v6 TCP
+     * guard below rejects TCP/53 for captured UIDs either way. */
     if (dns6_hijack) {
         const char *dns_udp6[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p",
                                   "udp", "--dport", "53", "-j", "RETURN",
@@ -3280,7 +3339,11 @@ static bool install_tproxy_rules(const char *uid, const char *port,
                                   NULL};
         run_iptables(6, dns_udp6);
         run_iptables(6, dns_tcp6);
+    } else if (!install_dns_fallback_marks(6, TPROXY_CHAIN)) {
+        log_msg("cannot mark IPv6 fallback DNS ahead of the LAN bypass");
+        ok = false;
     }
+    add_lan_returns(6, "mangle", TPROXY_CHAIN, NULL, NULL);
     if (g_access_range_count == 0) {
         log_msg("access control: no UIDs for IPv6 TPROXY");
     }
@@ -3431,24 +3494,8 @@ static bool install_tproxy_rules(const char *uid, const char *port,
  * all private and link-local destinations also covers directed broadcasts
  * (for example 192.168.43.255), which never leave the phone.
  */
-static void add_tether_bypasses(int family, const char *iface,
-                                bool dns_hijack) {
-    if (family == 4) {
-        /* DNS is DNATed by the nat chain; keep it out of TPROXY. */
-        if (dns_hijack) {
-            const char *dns_udp[] = {"-t", "mangle", "-A", TETHER_CHAIN, "-i",
-                                     iface, "-p", "udp", "--dport", "53", "-j",
-                                     "RETURN", NULL};
-            const char *dns_tcp[] = {"-t", "mangle", "-A", TETHER_CHAIN, "-i",
-                                     iface, "-p", "tcp", "--dport", "53", "-j",
-                                     "RETURN", NULL};
-            run_iptables(4, dns_udp);
-            run_iptables(4, dns_tcp);
-        }
-        add_lan_returns(4, "mangle", TETHER_CHAIN, iface, NULL);
-        return;
-    }
-    add_lan_returns(6, "mangle", TETHER_CHAIN, iface, NULL);
+static void add_tether_bypasses(int family, const char *iface) {
+    add_lan_returns(family, "mangle", TETHER_CHAIN, iface, NULL);
 }
 
 /*
@@ -3522,7 +3569,43 @@ static bool install_tether_family(int family, const char *port,
     for (size_t i = 0;
          i < sizeof(g_tether_patterns) / sizeof(g_tether_patterns[0]); i++) {
         const char *iface = g_tether_patterns[i];
-        add_tether_bypasses(family, iface, dns_hijack);
+        /*
+         * DNS comes before the LAN bypass. When the nat DNAT is installed,
+         * return :53 so the DNAT owns it; otherwise hand :53 to TPROXY here,
+         * because the router is a LAN destination and the LAN RETURN would
+         * otherwise let the query leave unproxied. This matters most for
+         * IPv6, where the nat table is commonly unavailable.
+         */
+        if (dns_hijack) {
+            const char *dns_udp[] = {"-t", "mangle", "-A", TETHER_CHAIN, "-i",
+                                     iface, "-p", "udp", "--dport", "53", "-j",
+                                     "RETURN", NULL};
+            const char *dns_tcp[] = {"-t", "mangle", "-A", TETHER_CHAIN, "-i",
+                                     iface, "-p", "tcp", "--dport", "53", "-j",
+                                     "RETURN", NULL};
+            if (run_iptables(family, dns_udp) != 0 ||
+                run_iptables(family, dns_tcp) != 0) {
+                log_msg("cannot exempt tether DNS for %s (family=%d)", iface,
+                        family);
+                ok = false;
+            }
+        } else {
+            const char *dns_udp[] = {
+                "-t", "mangle", "-A", TETHER_CHAIN, "-i", iface, "-p", "udp",
+                "--dport", "53", "-j", "TPROXY", "--on-port", port,
+                "--tproxy-mark", mark, NULL};
+            const char *dns_tcp[] = {
+                "-t", "mangle", "-A", TETHER_CHAIN, "-i", iface, "-p", "tcp",
+                "--dport", "53", "-j", "TPROXY", "--on-port", port,
+                "--tproxy-mark", mark, NULL};
+            if (run_iptables(family, dns_udp) != 0 ||
+                run_iptables(family, dns_tcp) != 0) {
+                log_msg("cannot proxy tether fallback DNS for %s (family=%d)",
+                        iface, family);
+                ok = false;
+            }
+        }
+        add_tether_bypasses(family, iface);
         const char *tcp[] = {"-t", "mangle", "-A", TETHER_CHAIN, "-i", iface,
                              "-p", "tcp", "-j", "TPROXY", "--on-port", port,
                              "--tproxy-mark", mark, NULL};
