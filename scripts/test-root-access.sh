@@ -90,6 +90,13 @@ printf '%s %s\n' "$(basename "$0")" "$*" >> "$T2S_LOG"
 case " $* " in
   *" -C "*) exit 1 ;;
 esac
+# A kernel without the ip6tables nat table: keep logging the attempt so the
+# test can still see which chain was tried, then fail the command.
+if [ -n "$T2S_NO_V6_NAT" ] && [ "$(basename "$0")" = "ip6tables" ]; then
+  case " $* " in
+    *" -t nat "*) exit 1 ;;
+  esac
+fi
 exit 0
 EOF
 cat > "$TMP/bin/iptables-restore" <<'EOF'
@@ -98,6 +105,11 @@ cat > "$TMP/bin/iptables-restore" <<'EOF'
 # access-rule assertions stay independent of the batching strategy.
 name=$(basename "$0")
 name=${name%-restore}
+case " $name " in
+  *" ip6tables "*)
+    if [ -n "$T2S_NO_V6_NAT" ]; then exit 1; fi
+    ;;
+esac
 table=""
 for last; do :; done
 while IFS= read -r line; do
@@ -145,6 +157,8 @@ has allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --ui
 has allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10103-10103 -j DNAT --to-destination 127.0.0.1:15353"
 has allow "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10103-10103 -j MARK --set-mark 0x4b42"
 has allow "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
+has allow "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN"
+has allow "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp --dport 53 -j RETURN"
 has allow "ip6tables -w 2 -t filter -N BETTBOX_TPROXY6"
 has allow "ip6tables -w 2 -t filter -A OUTPUT -j BETTBOX_TPROXY6"
 has allow "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp -m owner --uid-owner 10101-10101 -j REJECT"
@@ -222,5 +236,18 @@ has_not_fragment empty "rule del pref 890"
 json_has empty '"mode": 1'
 json_has empty '"uids": []'
 json_has empty '"bypassUids": [10123]'
+
+# ------------------------------------------- kernel without ip6tables nat
+# The IPv6 DNS DNAT chain cannot be installed. UDP/53 must then stay inside
+# the TPROXY capture path (marked, proxied by hev) instead of returning to
+# the physical network, where it would leak the query. IPv4 DNS keeps its
+# REDIRECT-chain DNAT.
+run_mode nonat
+has nonat "ip6tables -w 2 -t nat -N BETTBOX_TUN"
+has_not_fragment nonat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN"
+has_not_fragment nonat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp --dport 53 -j RETURN"
+has nonat "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN"
+has nonat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
+has nonat "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 127.0.0.1:15353"
 
 echo "test-root-access: all checks passed"

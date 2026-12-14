@@ -26,6 +26,11 @@ static int write_file(const char *work, const char *name, const char *data) {
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "allow";
 
+    if (strcmp(mode, "nonat") == 0) {
+        /* Simulate a kernel without the ip6tables nat table. */
+        setenv("T2S_NO_V6_NAT", "1", 1);
+    }
+
     char work[] = "/tmp/bettbox-access-XXXXXX";
     if (mkdtemp(work) == NULL) {
         perror("mkdtemp");

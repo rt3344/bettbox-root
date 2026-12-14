@@ -2762,13 +2762,64 @@ static void write_bpf_config(const char *path, long mixed_port,
 }
 
 /*
+ * Install the IPv6 DNS DNAT chain when the core exposes a relay.
+ *
+ * Returns whether the DNAT is really in place. Android kernels commonly lack
+ * the ip6tables nat table, and a TPROXY mangle chain that returns :53 before
+ * the mark rules would then let every IPv6 DNS query leave the device
+ * unproxied. The caller uses the result to keep those queries inside its
+ * capture path instead.
+ */
+static bool install_dns6_chain(const char *uid, const char *dns_listen,
+                               const char *dns6_listen) {
+    /*
+     * Kotlin passes the core's IPv6 relay as the second value. When the core
+     * only reports a dual-stack wildcard ("[::]:15353"), reuse it for the
+     * IPv6 chain too: family-aware normalization maps it to [::1]:15353. A
+     * v4-only listener fails to parse as IPv6 and is skipped.
+     */
+    const char *v6 = dns6_listen;
+    if (v6 == NULL || v6[0] == '\0') {
+        v6 = dns_listen;
+    }
+    if (v6 == NULL || v6[0] == '\0') {
+        return false;
+    }
+    char dest[128];
+    if (!dns_destination(6, v6, dest, sizeof(dest))) {
+        if (dns6_listen != NULL && dns6_listen[0] != '\0') {
+            log_msg("cannot use IPv6 DNS listen address: %s", dns6_listen);
+        }
+        return false;
+    }
+    if (!install_dns_chain(6, uid, v6)) {
+        /*
+         * All-or-nothing: a partially installed DNAT would send some ranges
+         * to the core relay and leave the others to the TPROXY fallback for
+         * the same chain.
+         */
+        const char *flush[] = {"-t", "nat", "-F", CHAIN_NAME, NULL};
+        run_iptables(6, flush);
+        return false;
+    }
+    return true;
+}
+
+/*
  * TPROXY owns the IPv4 DNS chain; hybrid already installed one in the
  * REDIRECT chain. IPv6 DNS is always installed here: IPv6 has no REDIRECT
  * path, and the core exposes a loopback relay for exactly this DNAT.
+ *
+ * [dns6_hijack] reports whether that IPv6 DNAT is active, so the caller can
+ * keep UDP/53 in its own capture path when the chain could not be installed.
  */
 static bool install_backend_dns(const char *uid, const char *dns_listen,
-                                const char *dns6_listen, bool dns_chain) {
+                                const char *dns6_listen, bool dns_chain,
+                                bool *dns6_hijack) {
     bool ok = true;
+    if (dns6_hijack != NULL) {
+        *dns6_hijack = false;
+    }
     if (dns_chain) {
         if (dns_listen != NULL && dns_listen[0] != '\0') {
             if (!install_dns_chain(4, uid, dns_listen)) {
@@ -2782,26 +2833,12 @@ static bool install_backend_dns(const char *uid, const char *dns_listen,
         log_msg("DNS left to the REDIRECT chain");
     }
 
-    /*
-     * Kotlin passes the core's IPv6 relay as the second value. When the core
-     * only reports a dual-stack wildcard ("[::]:15353"), reuse it for the
-     * IPv6 chain too: family-aware normalization maps it to [::1]:15353. A
-     * v4-only listener fails to parse as IPv6 and is skipped.
-     */
-    const char *v6 = dns6_listen;
-    if (v6 == NULL || v6[0] == '\0') {
-        v6 = dns_listen;
+    bool v6_ok = install_dns6_chain(uid, dns_listen, dns6_listen);
+    if (dns6_hijack != NULL) {
+        *dns6_hijack = v6_ok;
     }
-    if (v6 != NULL && v6[0] != '\0') {
-        char dest[128];
-        if (dns_destination(6, v6, dest, sizeof(dest))) {
-            if (!install_dns_chain(6, uid, v6)) {
-                ok = false;
-            }
-        } else if (dns6_listen != NULL && dns6_listen[0] != '\0') {
-            log_msg("cannot use IPv6 DNS listen address: %s", dns6_listen);
-            ok = false;
-        }
+    if (!v6_ok && dns6_listen != NULL && dns6_listen[0] != '\0') {
+        ok = false;
     }
     return ok;
 }
@@ -2846,6 +2883,19 @@ static bool install_tproxy_rules(const char *uid, const char *port,
                                  const char *dns6_listen, bool dns_chain) {
     bool ok = true;
     load_access_config(uid);
+
+    /*
+     * Resolve the IPv6 DNS path before the v6 mangle chain is built. UDP/53
+     * may only be returned to the physical network when the nat DNAT to the
+     * core relay is really installed; otherwise the query would leave the
+     * device unproxied on kernels without the ip6tables nat table.
+     */
+    bool dns6_hijack = false;
+    bool dns_ok = install_backend_dns(uid, dns_listen, dns6_listen, dns_chain,
+                                      &dns6_hijack);
+    if (!dns6_hijack) {
+        log_msg("IPv6 DNS DNAT unavailable; UDP/53 stays in TPROXY");
+    }
 
     const char *create[] = {"-t", "mangle", "-N", TPROXY_CHAIN, NULL};
     run_iptables(4, create);
@@ -2952,12 +3002,21 @@ static bool install_tproxy_rules(const char *uid, const char *port,
                               v6_return_dst[i], "-j", "RETURN", NULL};
         run_iptables(6, args);
     }
-    const char *dns_udp6[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p", "udp",
-                              "--dport", "53", "-j", "RETURN", NULL};
-    const char *dns_tcp6[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p", "tcp",
-                              "--dport", "53", "-j", "RETURN", NULL};
-    run_iptables(6, dns_udp6);
-    run_iptables(6, dns_tcp6);
+    /* When the nat DNAT is active it owns IPv6 DNS; return :53 here so the
+     * query is not also marked and handed to the transparent listener. When
+     * it is not (no ip6tables nat), leave :53 marked: hev then proxies the
+     * query like any other UDP flow instead of leaking it directly. The v6
+     * TCP guard below rejects TCP/53 for captured UIDs either way. */
+    if (dns6_hijack) {
+        const char *dns_udp6[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p",
+                                  "udp", "--dport", "53", "-j", "RETURN",
+                                  NULL};
+        const char *dns_tcp6[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p",
+                                  "tcp", "--dport", "53", "-j", "RETURN",
+                                  NULL};
+        run_iptables(6, dns_udp6);
+        run_iptables(6, dns_tcp6);
+    }
     if (g_access_range_count == 0) {
         log_msg("access control: no UIDs for IPv6 TPROXY");
     }
@@ -3013,11 +3072,9 @@ static bool install_tproxy_rules(const char *uid, const char *port,
         ok = false;
     }
 
-    /* Hybrid and TPROXY install IPv4 DNS through the REDIRECT chain; IPv6
-     * DNS has no REDIRECT path and is always redirected to the core's
-     * loopback relay. */
-    bool dns_ok =
-        install_backend_dns(uid, dns_listen, dns6_listen, dns_chain);
+    /* Hybrid and TPROXY install IPv4 DNS through the REDIRECT chain; the
+     * IPv6 relay chain was already installed above, before the mangle rules
+     * that depend on its result. */
 
     /* IPv6 TCP cannot use a transparent listener from a local socket; reset
      * it so dual-stack clients retry over IPv4. */
@@ -3069,11 +3126,13 @@ static bool install_tproxy_rules(const char *uid, const char *port,
     if (ok) {
         const char *dns_state;
         if (!dns_chain) {
-            /* install_redir_rules() owns the v4 DNS DNAT in this mode and
-             * logs its own result; TPROXY only adds the IPv6 relay. */
-            dns_state = "redirect";
+            /* install_redir_rules() owns v4 DNS in this mode; IPv6 uses the
+             * relay DNAT when it exists and otherwise stays in TPROXY. */
+            dns_state = dns6_hijack ? "redirect" : "redirect+v6tproxy";
         } else if (dns_ok && dns_listen != NULL && dns_listen[0] != '\0') {
             dns_state = "on";
+        } else if (!dns6_hijack) {
+            dns_state = "tproxy";
         } else {
             dns_state = "off";
         }

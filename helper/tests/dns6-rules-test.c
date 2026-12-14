@@ -120,6 +120,6 @@ int main(int argc, char **argv) {
         return v4 && v6 ? 0 : 1;
     }
 
-    install_backend_dns("10123", dns4, dns6, dns_chain);
+    install_backend_dns("10123", dns4, dns6, dns_chain, NULL);
     return 0;
 }
