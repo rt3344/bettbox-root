@@ -2269,6 +2269,57 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.91 — tether 的每个接口模式、每条规则都要在内核里（2026-12-14）
+
+root.90 之后 TPROXY 路径已逐区间复核，但 tether（热点/USB 共享）仍只探测
+第一个接口模式：
+
+- `install_tether_rules()` 只对 `g_tether_patterns[0]`（ap+）做一次 IPv4
+  TCP TPROXY 的 `-C` 探测；后续接口（swlan+/softap+/rndis+/usb+/...）的
+  通用 TCP/UDP TPROXY，以及 IPv4 DNS RETURN / 双栈 DNS 兜底 TPROXY 被以
+  0 接受却静默丢弃时，首个模式的探测仍然通过，那些接口下的客户端直接走
+  物理网络，完全绕过代理；DNS 兜底缺失还会明文解析。
+- `install_tether_dns_guard()` 只探测首个模式的 DNAT（udp/tcp）：后续
+  模式的 DNAT 静默缺失时，mangle 链已把 :53 RETURN 出去，查询明文离开
+  设备；INPUT ACCEPT/DROP 规则则完全没有复核，缺失时 DNS 到不了本地
+  监听器，或热点客户端可以访问 127.0.0.0/8 的其他服务。
+
+实现：
+
+- 新增 `tether_pattern_index()` / `list_tether_chain()`：用一次
+  `iptables -S <chain>` 读取整链，按 `-i <pattern>` 归到各接口模式。
+- `install_tether_rules()` 改用 `tether_mangle_rules_present(family,
+  BETTBOX_TETHER, port, mark, dns_hijack)` 复核 IPv4/IPv6：每个模式都要有
+  无 `--dport` 的 TCP/UDP TPROXY；DNS 规则在 DNAT 可用时是 RETURN，
+  否则是带 `--dport 53` 的 TPROXY。首模式 `-C` 探测删除。
+- `install_tether_dns_guard()` 改用 `tether_dns_guard_rules_present()` 从
+  `nat BETTBOX_TETHER_DNS` 与 `filter BETTBOX_TETHER_IN` 两条链的一次
+  列表复核：每个模式都要有 udp/tcp DNAT，以及 INPUT ACCEPT udp/tcp 和
+  `-d 127.0.0.0/8 -j DROP`。
+- 测试：新增 `tethertcp4range` / `tetherudp6range` / `tetherdns4range` /
+  `tetherdns6range`（mangle 逐模式缺失）与 `tetherdnatrange` /
+  `tetherinputrange` / `tetherdroprange`（DNS guard 逐模式缺失）；
+  iptables stub 支持按接口/协议静默丢弃这些规则；`tethersilentnat`、
+  `tetherdns6silent` 的断言跟随新实现改为链列表。
+
+验证（2026-12-14）：
+
+- 红测：root.90 helper（`0664a25`）上 7 个场景均失败
+  （`install_tether_rules accepted a partially missing interface rule`
+  或 `... accepted a partially missing DNS guard rule`）；root.91 上通过，
+  并分别点名 `iface=... missing=0x...`。
+- 全量 11 项主机回归全部通过；修改的测试脚本 shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过（sha256 `8cbda35aa81b1e5894436ba2873afb190333d999b138b6615be37ad99aeb76ad`）。
+- CI run `49416644968`（head `b7652a3`）全绿：check job `23:11:03–23:11:07 UTC`；
+  build job `23:11:09–23:21:00 UTC`。
+- 产物复检：full `49084558` B，sha256 `912372395560acaae1be39e17a439fe408f35464c1d6458a9ce76181bc64d767`；
+  slim `49137409` B，sha256 `79686663fdefb7371ed8dbea608de80e3ebad431ba220250fc8f802051cafd21`；versionName
+  `1.20.4-root.91`，versionCode `2026120992`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `cde845e2f2a02b137b4b37cbd2ea2b33cdb02b405af65a407c7ead7b501164d8`。
+- bot5 于 `23:21:28（full）/ 23:21:22（slim）UTC` 分别发送 full 与 slim。
+
 ## root.90 — TPROXY IPv6 TCP 守卫的每个捕获区间都要 REJECT（2026-12-14）
 
 root.89 之后 TPROXY 的 UDP 路径已逐区间复核，但 IPv6 TCP guard 仍只用

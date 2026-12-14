@@ -190,6 +190,27 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.91（2026-12-14），tag `root.91`：
+
+- tether（热点/USB 共享）不再只探测第一个接口模式：后续模式
+  （swlan+/softap+/rndis+/usb+/...）的通用 TCP/UDP TPROXY、DNS
+  RETURN / 兜底 TPROXY，以及 DNS guard 的 DNAT、INPUT ACCEPT、回环
+  DROP 被以 0 接受却静默丢弃时，原探测仍然通过，那些接口下的客户端会
+  绕过代理、明文解析 DNS，或访问 127.0.0.0/8 的其他服务。现在分别用
+  一次 `iptables -t mangle -S BETTBOX_TETHER`、`-t nat -S
+  BETTBOX_TETHER_DNS`、`-t filter -S BETTBOX_TETHER_IN` 读取整链，按
+  `-i` 逐模式核对全部必需规则；缺失时点名接口与 missing 掩码并拒绝
+  启动 tether 后端。
+- 新增 `tethertcp4range` / `tetherudp6range` / `tetherdns4range` /
+  `tetherdns6range` / `tetherdnatrange` / `tetherinputrange` /
+  `tetherdroprange` 场景主机回归；root.90 helper 在新断言上失败；
+  iptables stub 支持按接口/协议静默丢弃这些规则。
+- full `Bettbox-1.20.4-root.91-arm64-v8a.apk`，49084558 B，sha256
+  `912372395560acaae1be39e17a439fe408f35464c1d6458a9ce76181bc64d767`
+- slim `Bettbox-1.20.4-root.91-arm64-v8a-slim.apk`，49137409 B，sha256
+  `79686663fdefb7371ed8dbea608de80e3ebad431ba220250fc8f802051cafd21`
+- versionCode `2026120992`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 23:21:28（full）/ 23:21:22（slim）UTC 分别发送 full 与 slim。
 root.90（2026-12-14），tag `root.90`：
 
 - TPROXY 的 IPv6 TCP 守卫不再只探测第一个捕获区间：逐条回退会为每个
