@@ -72,6 +72,17 @@ TUN 复用核心自己的 TUN 栈，REDIRECT/hybrid 的 IPv4 TCP 保留原始五
 TUN2SOCKS、TPROXY/hybrid 的 TCP/UDP 与 BPF2SOCKS 由 hev/bpf2socks 用
 `uid:` SOCKS5 用户名（附带 helper 每次启动生成的令牌）交给核心。
 
+### 局域网直连（root.73）
+
+六个后端都会在捕获前放行同一组本地目标：RFC1918（`10/8`、`172.16/12`、
+`192.168/16`）、CGNAT（`100.64/10`）、回环（`127/8`）、链路本地
+（`169.254/16`）、组播（`224/4`）与保留地址（`240/4`），IPv6 为
+`::1/128`、`fe80::/10`、`fc00::/7`、`ff00::/8`。TUN 用 `throw` 路由，
+REDIRECT、QUIC 拒绝链、TPROXY 与 tether 用 `RETURN`，BPF2SOCKS 写入
+原生 `bypassPrivateCidrsV4/V6`。被选中代理的 App 访问同一 Wi-Fi 下的
+NAS、打印机、路由器、投屏或 Tailscale 节点仍走本地网络，不会再被送进
+核心；UDP/443 的 QUIC 拒绝也不会误伤局域网内的 QUIC 服务。
+
 ### 热点 / USB 共享捕获（root.36）
 
 设置 → 网络 → 「热点共享捕获」在 ROOT 模式下可选，默认关闭。开启并重启

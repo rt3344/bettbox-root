@@ -292,6 +292,22 @@ has allow "ip route flush table 1089"
 has allow "iptables -w 2 -t mangle -D PREROUTING -j BETTBOX_TETHER"
 has allow "iptables -w 2 -t nat -D PREROUTING -j BETTBOX_TETHER_DNS"
 has allow "iptables -w 2 -t filter -D INPUT -j BETTBOX_TETHER_IN"
+
+# Every local capture path must return LAN destinations before its proxy
+# rules: a selected app talking to a NAS, printer or router on the same
+# Wi-Fi has to stay direct instead of being sent to the core.
+for cidr in 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 \
+            172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4; do
+  has allow "iptables -w 2 -t nat -A BETTBOX_REDIR -d $cidr -j RETURN"
+  has allow "iptables -w 2 -t mangle -A BETTBOX_TPROXY -d $cidr -j RETURN"
+  has allow "iptables -w 2 -t mangle -A BETTBOX_TETHER -i usb+ -d $cidr -j RETURN"
+done
+for cidr in ::1/128 fe80::/10 fc00::/7 ff00::/8; do
+  has allow "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -d $cidr -j RETURN"
+  has allow "ip6tables -w 2 -t mangle -A BETTBOX_TETHER -i rndis+ -d $cidr -j RETURN"
+done
+before allow "iptables -w 2 -t nat -A BETTBOX_REDIR -d 192.168.0.0/16 -j RETURN" "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+before allow "iptables -w 2 -t mangle -A BETTBOX_TPROXY -d 192.168.0.0/16 -j RETURN" "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10103-10103 -j MARK --set-mark 0x4b42"
 has_not_fragment allow "BETTBOX_TETHER -i wlan+"
 has_not_fragment allow "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -j REDIRECT"
 has_not_fragment allow "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp -j MARK"
@@ -302,6 +318,8 @@ has allow "ip -6 rule del pref 8901"
 json_has allow '"mode": 1'
 json_has allow '"uids": [10101, 10103]'
 json_has allow '"bypassUids": [10123]'
+json_has allow '"bypassPrivateCidrsV4": ["10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4"]'
+json_has allow '"bypassPrivateCidrsV6": ["::1/128", "fe80::/10", "fc00::/7", "ff00::/8"]'
 
 # ------------------------------------------------------------- deny mode
 run_mode deny
@@ -363,6 +381,8 @@ has_not_fragment nodns "ip6tables -w 2 -t nat -N BETTBOX_TUN"
 run_mode redirnodns
 has redirnodns "iptables -w 2 -t filter -N BETTBOX_QUIC"
 has redirnodns "iptables -w 2 -t filter -A OUTPUT -j BETTBOX_QUIC"
+has redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -d 192.168.0.0/16 -j RETURN"
+before redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -d 192.168.0.0/16 -j RETURN" "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 443 -m owner --uid-owner 10101-10101 -j REJECT"
 has redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
 has redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 53 -m owner --uid-owner 10103-10103 -j REJECT"
 has redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 443 -m owner --uid-owner 10101-10101 -j REJECT"

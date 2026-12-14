@@ -206,7 +206,10 @@ int main(void) {
     size_t direct = count_prefix(log, "IPT ") + count_prefix(log, "IPT6 ");
     size_t restore4 = count_prefix(log, "RESTORE4 ");
     size_t restore6 = count_prefix(log, "RESTORE6 ");
-    if (direct > 40) {
+    /* The LAN bypass is a fixed set of direct RETURNs (8 in REDIRECT plus 8
+     * in QUIC) and must not grow with the access list. Everything per-range
+     * still has to stay in the three restore files. */
+    if (direct > 48) {
         fprintf(stderr, "rule-batch-test: %zu direct iptables calls\n", direct);
         free(log);
         return 1;

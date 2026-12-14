@@ -502,6 +502,55 @@ static int run_iptables(int family, const char *const *args) {
 }
 
 /*
+ * Destinations that are reachable on the local link: RFC1918, CGNAT,
+ * loopback, link-local, multicast and reserved space, plus their IPv6
+ * equivalents. A NAS, printer or router on the same Wi-Fi must stay
+ * reachable even when the app is selected, so every local capture path
+ * returns these before its proxy rules. TUN installs throw routes for the
+ * same set and BPF2SOCKS loads it as bypassPrivateCidrs; keeping one table
+ * avoids a backend that silently sends the LAN to the core.
+ */
+static const char *const g_lan_v4_dst[] = {
+    "10.0.0.0/8",     "100.64.0.0/10",  "127.0.0.0/8",
+    "169.254.0.0/16", "172.16.0.0/12",  "192.168.0.0/16",
+    "224.0.0.0/4",    "240.0.0.0/4",
+};
+static const char *const g_lan_v6_dst[] = {
+    "::1/128", "fe80::/10", "fc00::/7", "ff00::/8",
+};
+#define LAN_V4_COUNT (sizeof(g_lan_v4_dst) / sizeof(g_lan_v4_dst[0]))
+#define LAN_V6_COUNT (sizeof(g_lan_v6_dst) / sizeof(g_lan_v6_dst[0]))
+
+/*
+ * Append a RETURN for every LAN destination to the given chain. iface is
+ * optional: tether rules match the client interface, local output rules do
+ * not. The caller installs these before its REDIRECT/TPROXY/MARK rules.
+ */
+static void add_lan_returns(int family, const char *table,
+                            const char *chain, const char *iface) {
+    const char *const *dst = family == 6 ? g_lan_v6_dst : g_lan_v4_dst;
+    size_t count = family == 6 ? LAN_V6_COUNT : LAN_V4_COUNT;
+    for (size_t i = 0; i < count; i++) {
+        const char *args[16];
+        size_t n = 0;
+        args[n++] = "-t";
+        args[n++] = table;
+        args[n++] = "-A";
+        args[n++] = chain;
+        if (iface != NULL) {
+            args[n++] = "-i";
+            args[n++] = iface;
+        }
+        args[n++] = "-d";
+        args[n++] = dst[i];
+        args[n++] = "-j";
+        args[n++] = "RETURN";
+        args[n] = NULL;
+        run_iptables(family, args);
+    }
+}
+
+/*
  * Per-UID rules are the bulk of every backend: a typical access list has
  * ~100 ranges, and installing one iptables/ip process per rule took 15-25
  * seconds. Batch them into `iptables-restore` / `ip -batch` so a backend
@@ -1830,22 +1879,13 @@ static void install_routes(const char *name, const char *ipv6,
         fail("invalid app uid: %s", uid);
     }
 
-    static const char *private_v4[] = {
-        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
-        "169.254.0.0/16", "100.64.0.0/10", "224.0.0.0/4",
-        "240.0.0.0/4",
-    };
-    for (size_t i = 0; i < sizeof(private_v4) / sizeof(private_v4[0]); i++) {
-        const char *args[] = {"route", "add", "throw", private_v4[i],
+    for (size_t i = 0; i < LAN_V4_COUNT; i++) {
+        const char *args[] = {"route", "add", "throw", g_lan_v4_dst[i],
                               "table", TABLE, NULL};
         run_ip(4, args);
     }
-
-    static const char *private_v6[] = {
-        "fc00::/7", "fe80::/10", "ff00::/8",
-    };
-    for (size_t i = 0; i < sizeof(private_v6) / sizeof(private_v6[0]); i++) {
-        const char *args[] = {"route", "add", "throw", private_v6[i],
+    for (size_t i = 0; i < LAN_V6_COUNT; i++) {
+        const char *args[] = {"route", "add", "throw", g_lan_v6_dst[i],
                               "table", TABLE, NULL};
         run_ip(6, args);
     }
@@ -2394,8 +2434,6 @@ static bool install_redir_rules(const char *port, const char *uid,
     const char *root_return[] = {"-t", "nat", "-A", REDIR_CHAIN, "-m",
                                  "owner", "--uid-owner", "0", "-j", "RETURN",
                                  NULL};
-    const char *loop_return[] = {"-t", "nat", "-A", REDIR_CHAIN, "-d",
-                                 "127.0.0.0/8", "-j", "RETURN", NULL};
     if (run_iptables(4, app_return) != 0) {
         log_msg("cannot exempt app uid %s from REDIRECT", uid);
         ok = false;
@@ -2404,7 +2442,7 @@ static bool install_redir_rules(const char *port, const char *uid,
         log_msg("cannot exempt root from REDIRECT");
         ok = false;
     }
-    run_iptables(4, loop_return);
+    add_lan_returns(4, "nat", REDIR_CHAIN, NULL);
 
     struct batch_file nat_batch;
     bool nat_batched = batch_open(&nat_batch, "iptables-redir");
@@ -2530,13 +2568,11 @@ static bool install_redir_rules(const char *port, const char *uid,
         const char *quic_root[] = {"-t", "filter", "-A", QUIC_CHAIN, "-m",
                                    "owner", "--uid-owner", "0", "-j", "RETURN",
                                    NULL};
-        const char *quic_loop[] = {"-t", "filter", "-A", QUIC_CHAIN, "-d",
-                                   "127.0.0.0/8", "-j", "RETURN", NULL};
         if (run_iptables(4, quic_app) != 0 ||
-            run_iptables(4, quic_root) != 0 ||
-            run_iptables(4, quic_loop) != 0) {
+            run_iptables(4, quic_root) != 0) {
             quic_ok = false;
         }
+        add_lan_returns(4, "filter", QUIC_CHAIN, NULL);
         /*
          * Pure REDIRECT has no UDP proxy. If the core DNS listener was not
          * usable, the nat :53 DNAT above is absent and captured apps' UDP
@@ -2907,6 +2943,15 @@ static void write_bpf_policy(FILE *file, const char *uid) {
     fprintf(file, "],\n    \"bypassUids\": [%llu]\n  }\n}\n", app_uid);
 }
 
+static void write_cidr_list(FILE *file, const char *name,
+                            const char *const *cidrs, size_t count) {
+    fprintf(file, "  \"%s\": [", name);
+    for (size_t i = 0; i < count; i++) {
+        fprintf(file, "%s\"%s\"", i == 0 ? "" : ", ", cidrs[i]);
+    }
+    fprintf(file, "],\n");
+}
+
 static void write_bpf_config(const char *path, long mixed_port,
                              long bridge_port, const char *bpf_dir,
                              const char *uid, const char *uid_token,
@@ -2933,6 +2978,10 @@ static void write_bpf_config(const char *path, long mixed_port,
             "  \"workerCount\": 2,\n",
             mixed_port, bridge_port, bpf_dir,
             ipv6 ? "true" : "false", uid_token);
+    write_cidr_list(file, "bypassPrivateCidrsV4",
+                    g_lan_v4_dst, LAN_V4_COUNT);
+    write_cidr_list(file, "bypassPrivateCidrsV6",
+                    g_lan_v6_dst, LAN_V6_COUNT);
     write_bpf_policy(file, uid);
     fclose(file);
 }
@@ -3119,16 +3168,7 @@ static bool install_tproxy_rules(const char *uid, const char *port,
         ok = false;
     }
 
-    static const char *v4_return_dst[] = {
-        "127.0.0.0/8", "224.0.0.0/4", "169.254.0.0/16",
-        "255.255.255.255/32",
-    };
-    for (size_t i = 0; i < sizeof(v4_return_dst) / sizeof(v4_return_dst[0]);
-         i++) {
-        const char *args[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-d",
-                              v4_return_dst[i], "-j", "RETURN", NULL};
-        run_iptables(4, args);
-    }
+    add_lan_returns(4, "mangle", TPROXY_CHAIN, NULL);
     /* When the nat DNAT is active it owns IPv4 DNS; return :53 here so the
      * query is not also marked for the transparent listener. Without the
      * DNAT the query would leave the device directly, so leave it marked:
@@ -3201,15 +3241,7 @@ static bool install_tproxy_rules(const char *uid, const char *port,
         log_msg("cannot exempt app uid %s/root from IPv6 TPROXY", uid);
         ok = false;
     }
-    static const char *v6_return_dst[] = {
-        "::1/128", "fe80::/10", "fc00::/7", "ff00::/8",
-    };
-    for (size_t i = 0; i < sizeof(v6_return_dst) / sizeof(v6_return_dst[0]);
-         i++) {
-        const char *args[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-d",
-                              v6_return_dst[i], "-j", "RETURN", NULL};
-        run_iptables(6, args);
-    }
+    add_lan_returns(6, "mangle", TPROXY_CHAIN, NULL);
     /* When the nat DNAT is active it owns IPv6 DNS; return :53 here so the
      * query is not also marked and handed to the transparent listener. When
      * it is not (no ip6tables nat), leave :53 marked: hev then proxies the
@@ -3389,26 +3421,10 @@ static void add_tether_bypasses(int family, const char *iface,
             run_iptables(4, dns_udp);
             run_iptables(4, dns_tcp);
         }
-        static const char *v4_dst[] = {
-            "10.0.0.0/8",     "172.16.0.0/12",  "192.168.0.0/16",
-            "169.254.0.0/16", "100.64.0.0/10",  "224.0.0.0/4",
-            "255.255.255.255/32",
-        };
-        for (size_t i = 0; i < sizeof(v4_dst) / sizeof(v4_dst[0]); i++) {
-            const char *args[] = {"-t", "mangle", "-A", TETHER_CHAIN, "-i",
-                                  iface, "-d", v4_dst[i], "-j", "RETURN", NULL};
-            run_iptables(4, args);
-        }
+        add_lan_returns(4, "mangle", TETHER_CHAIN, iface);
         return;
     }
-    static const char *v6_dst[] = {
-        "::1/128", "fe80::/10", "fc00::/7", "ff00::/8",
-    };
-    for (size_t i = 0; i < sizeof(v6_dst) / sizeof(v6_dst[0]); i++) {
-        const char *args[] = {"-t", "mangle", "-A", TETHER_CHAIN, "-i", iface,
-                              "-d", v6_dst[i], "-j", "RETURN", NULL};
-        run_iptables(6, args);
-    }
+    add_lan_returns(6, "mangle", TETHER_CHAIN, iface);
 }
 
 /*
