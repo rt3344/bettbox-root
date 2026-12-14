@@ -2269,6 +2269,43 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.61 — TPROXY 重建后保留按应用归属（2026-12-14）
+
+`0042` 让 TPROXY 的 IPv4 TCP 走核心 REDIRECT 监听器，因此核心仍能看到原始
+客户端五元组，`RootUidResolver` 可以从 `/proc/net` 反查 UID。`VpnPlugin`
+首次启动时确实为 TPROXY 启动了 resolver，但另外两处没有跟上：
+
+- 访问控制热生效、运行中后端切换、看门狗恢复都会走 `applyRootCapture`。
+  它在重建捕获后只对 TUN/REDIRECT/hybrid 重启 resolver，TPROXY 被跳过，
+  TCP 连接从此没有按应用归属，直到用户重启代理。
+- `resolverProcess` 的 `rootCapture` 判断仍把 TPROXY 当作仅令牌后端，
+  即使 resolver 正在运行也不会查询 `/proc/net`；TPROXY TCP 因此一直只能
+  拿到空包名。
+
+实现（`0064`）：
+
+- 新增纯策略 `RootCapturePolicy.needsUidResolver`，统一判定 TUN、
+  REDIRECT、hybrid、TPROXY 需要 resolver；TUN2SOCKS/BPF2SOCKS 继续走
+  helper 的 `uid:<n>:<token>` 用户名。
+- 首次启动（`performStartCore`）、`applyRootCapture` 重建和
+  `resolverProcess` 回调三处都改用同一策略。
+- 回调里显式 UID 提示优先于 `/proc/net` 查询：TPROXY UDP 仍用令牌，
+  TPROXY TCP 才走 resolver，两种 flow 在同一后端下都能正确归属。
+- 更新 `RootUidResolver` 文档注释，说明 TPROXY 只对 TCP 半边生效。
+
+验证（2026-12-14）：
+
+- 补丁栈 47/47 在干净 `v1.20.4` 树（`5ddc7f0`）上 `git am --3way` 通过，
+  无冲突、无空提交。
+- `RootCapturePolicyTest` 69 项通过（新增 8 项：4 个需要 resolver 的后端
+  与 4 个不需要的取值）；`test-root-capture-policy` 新增接线断言：启动、
+  重建、回调三处都使用统一策略，且令牌 UID 优先于 `/proc` 查询。
+- 十三个主机回归全部通过：`test-hev-tproxy`、`test-hev-tunnel`、
+  `test-hev-tproxy-shape`、`test-root-dns6`、`test-rule-batching`、
+  `test-stale-listener`、`test-root-uid`、`test-tun2socks-dns`、
+  `test-tun2socks-batch`、`test-root-access`、`test-root-capture-policy`、
+  `test-tether-clients`、`test-ndk-match`。
+
 ## root.60 — 热点客户端失联可自恢复（2026-12-14）
 
 `0035` 的热点/USB/蓝牙捕获 helper 是独立进程。它退出时本机捕获和 UI 都

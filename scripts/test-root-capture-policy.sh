@@ -145,9 +145,31 @@ for needle in (
     if needle not in tether:
         sys.exit(f"RootPlugin: restartTether is missing {needle}")
 
+# UID resolver lifecycle: every backend that keeps the original client tuple
+# must run the root /proc/net resolver on first start, after a live rebuild
+# and when resolving a flow. TPROXY is the regression this pins: its IPv4 TCP
+# path goes through the core REDIRECT listener, so a rebuild that forgets it
+# silently drops per-app attribution.
+startup = body_of(vpn, "private suspend fun performStartCore(")
+if "RootUidResolver.ensureStarted(" not in startup:
+    sys.exit("VpnPlugin: startup does not start the UID resolver")
+if "RootCapturePolicy.needsUidResolver(" not in startup:
+    sys.exit("VpnPlugin: startup does not use the UID resolver policy")
+rebuilt = body_of(vpn, "private suspend fun applyRootCapture(")
+if "RootUidResolver.ensureStarted(" not in rebuilt:
+    sys.exit("VpnPlugin: live rebuild does not restart the UID resolver")
+if "RootCapturePolicy.needsUidResolver(type)" not in rebuilt:
+    sys.exit("VpnPlugin: live rebuild does not use the UID resolver policy")
+resolver = body_of(vpn, "private fun resolverProcess(")
+if "RootCapturePolicy.needsUidResolver(rootType)" not in resolver:
+    sys.exit("VpnPlugin: flow resolver does not use the UID resolver policy")
+if resolver.find("uid > 0 ->") > resolver.find("rootCapture ->"):
+    sys.exit("VpnPlugin: token-bearing UID hint must win over /proc lookup")
+
 print("VpnPlugin: automatic backend swap runs under NonCancellable")
 print("VpnPlugin: dead-capture watchdog recovers through the pure policy")
 print("VpnPlugin: watchdog restarts only a dead tether helper, throttled")
 print("RootPlugin: isCaptureAlive covers every backend helper")
 print("RootPlugin: restartTether re-checks the lifecycle lock")
+print("VpnPlugin: UID resolver covers every tuple-preserving backend")
 PY

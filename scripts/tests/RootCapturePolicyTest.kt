@@ -187,6 +187,25 @@ fun main() {
         )
     }
 
+    // Which backends attribute through the root /proc/net resolver. TUN,
+    // REDIRECT, hybrid's TCP half and TPROXY's IPv4 TCP half keep the
+    // original client tuple; helper-relayed backends carry the UID in the
+    // SOCKS5 username instead.
+    for (backend in listOf("tun", "redir", "tproxy", "hybrid")) {
+        expect(
+            "$backend needs the UID resolver",
+            RootCapturePolicy.needsUidResolver(backend),
+            true,
+        )
+    }
+    for (backend in listOf("tun2socks", "bpf2socks", "bogus", null)) {
+        expect(
+            "${backend ?: "null"} does not need the UID resolver",
+            RootCapturePolicy.needsUidResolver(backend),
+            false,
+        )
+    }
+
     // Default-network changes: a live REDIRECT, TPROXY or hybrid capture
     // needs an automatic swap when there is IPv6 but no IPv4.
     expect(

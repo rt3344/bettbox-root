@@ -1,0 +1,143 @@
+From f7c5c484c96f26fd0ee1afdd14620b51e74db895 Mon Sep 17 00:00:00 2001
+From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 09:40:41 +0000
+Subject: [PATCH 49/49] root: keep TPROXY per-app attribution after a live
+ rebuild
+
+TPROXY sends IPv4 TCP through the core REDIRECT listener, so the original
+client tuple reaches the core and the root /proc/net resolver can map it
+back to an app. The initial start starts that resolver, but a live capture
+rebuild (access-control reload, backend switch, watchdog recovery) only
+restarted it for TUN/REDIRECT/hybrid, and the flow callback itself still
+treated TPROXY as token-only. TPROXY TCP then lost per-app attribution
+until the proxy was restarted.
+
+Move the decision into RootCapturePolicy.needsUidResolver, use it for the
+initial start, every rebuild and the callback, and let an explicit
+token-bearing UID hint win over the /proc lookup so TPROXY UDP keeps
+working on the same backend.
+---
+ .../bettbox/plugins/RootCapturePolicy.kt      | 24 +++++++++++++++++++
+ .../bettbox/plugins/RootUidResolver.kt        | 10 ++++----
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 24 ++++++++++---------
+ 3 files changed, 43 insertions(+), 15 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+index 2774274..e10b933 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+@@ -33,6 +33,17 @@ internal object RootCapturePolicy {
+      */
+     private val IPV4_TCP_ONLY_BACKENDS = setOf("redir", "tproxy", "hybrid")
+ 
++    /**
++     * Backends whose core-side flow keeps the original client tuple.
++     *
++     * TUN and REDIRECT see the app's socket directly. Hybrid is REDIRECT for
++     * its TCP half, and TPROXY sends IPv4 TCP through the core's REDIRECT
++     * listener because a locally generated connect() resolves its route
++     * before OUTPUT mangle can mark it. TPROXY UDP and the two helper-owned
++     * backends relay through a loopback socket instead.
++     */
++    private val UID_RESOLVER_BACKENDS = setOf("tun", "redir", "tproxy", "hybrid")
++
+     /** Backends to try, preferred first, without duplicates. */
+     fun attemptOrder(preferred: String?): List<String> {
+         val first = preferred?.takeIf { it.isNotBlank() }
+@@ -75,6 +86,19 @@ internal object RootCapturePolicy {
+     fun requiresIpv4ForTcp(backend: String?): Boolean =
+         effectiveBackend(backend, null) in IPV4_TCP_ONLY_BACKENDS
+ 
++    /**
++     * Whether [backend] attributes flows through the root /proc/net resolver.
++     *
++     * The core calls the resolver only when its inbound metadata still carries
++     * the original client tuple. Helper-owned backends (TUN2SOCKS, BPF2SOCKS)
++     * must not pay for a lookup that cannot match: they relay through a
++     * loopback socket and send the UID in the SOCKS5 username. TPROXY does
++     * both — UDP uses the token, IPv4 TCP uses the REDIRECT listener — so it
++     * needs the resolver for its TCP half.
++     */
++    fun needsUidResolver(backend: String?): Boolean =
++        effectiveBackend(backend, null) in UID_RESOLVER_BACKENDS
++
+     /**
+      * Picks a backend that can carry the current default network.
+      *
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
+index 404057a..2962040 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
+@@ -37,10 +37,12 @@ import kotlin.concurrent.thread
+  * hide the live socket), and falls back to the local port for UDP sockets
+  * bound to 0.0.0.0/::.
+  *
+- * TUN2SOCKS, TPROXY and BPF2SOCKS are deliberately excluded: the core only
+- * sees a loopback SOCKS connection from the helper there, not the original
+- * app socket. Those backends attribute the flow themselves and send a
+- * token-bearing "uid:<n>:<token>" SOCKS5 username.
++ * TUN2SOCKS and BPF2SOCKS are deliberately excluded: the core only sees a
++ * loopback SOCKS connection from the helper there, not the original app
++ * socket, so those backends send a token-bearing "uid:<n>:<token>" SOCKS5
++ * username instead. TPROXY uses the same token for UDP, but its IPv4 TCP
++ * path runs through the core REDIRECT listener and keeps the original
++ * tuple, so TPROXY is included for that half.
+  */
+ object RootUidResolver {
+     private const val TAG = "RootUidResolver"
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index 8e4a964..5693e47 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -1006,8 +1006,9 @@ data object VpnPlugin {
+         if (!canStart) return
+ 
+         if (currentOptions.rootMode &&
+-            (RootPlugin.isTunMode() || RootPlugin.isRedirMode() ||
+-                RootPlugin.isTproxyMode())
++            RootCapturePolicy.needsUidResolver(
++                options?.rootModeType ?: currentOptions.rootModeType,
++            )
+         ) {
+             // Root TUN/REDIRECT/hybrid and the TPROXY IPv4 TCP side keep the
+             // original client tuple, so the core can map it to a UID through
+@@ -1148,18 +1149,19 @@ data object VpnPlugin {
+         uid: Int,
+     ): String = runCatching {
+         // In root capture this process is not the active VpnService, so
+-        // getConnectionOwnerUid() throws SecurityException. TUN, REDIRECT and
+-        // the hybrid TCP half keep the original client tuple, so resolve it
+-        // from the root /proc/net map instead. TUN2SOCKS, TPROXY and
+-        // BPF2SOCKS relay through a socket owned by the helper and send a
+-        // token-bearing "uid:<n>:<token>" SOCKS5 username, which the core
+-        // turns into metadata.Uid and passes back as the uid hint.
++        // getConnectionOwnerUid() throws SecurityException. Helper-owned
++        // flows (TUN2SOCKS, BPF2SOCKS and TPROXY UDP) already know the UID
++        // from the token-bearing "uid:<n>:<token>" SOCKS5 username, which the
++        // core turns into metadata.Uid and passes back as the uid hint, so
++        // the hint always wins. TUN, REDIRECT, the hybrid TCP half and the
++        // TPROXY IPv4 TCP path keep the original client tuple; those are
++        // resolved from the root /proc/net map instead.
+         val rootType = options?.rootModeType ?: "tun2socks"
+         val rootCapture = options?.rootMode == true &&
+-            (rootType == "tun" || rootType == "redir" || rootType == "hybrid")
++            RootCapturePolicy.needsUidResolver(rootType)
+         val nextUid = when {
+-            rootCapture -> RootUidResolver.lookup(source, target, protocol)
+             uid > 0 -> uid
++            rootCapture -> RootUidResolver.lookup(source, target, protocol)
+             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                 connectivity?.getConnectionOwnerUid(protocol, source, target) ?: -1
+             }
+@@ -1390,7 +1392,7 @@ data object VpnPlugin {
+             RootPlugin.stop()
+             return false
+         }
+-        if (RootPlugin.isTunMode() || RootPlugin.isRedirMode()) {
++        if (RootCapturePolicy.needsUidResolver(type)) {
+             RootUidResolver.ensureStarted(BettboxApplication.getAppContext())
+         }
+         // Tether capture is independent of the backend; restart it after the
+-- 
+2.56.1
+
