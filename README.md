@@ -61,6 +61,9 @@ TPROXY 到 7896 端口，再交给同一个核心的 mixed 端口；本机捕获
   隔离；热点捕获启动失败只记警告，主代理继续工作。
 - IPv4 DNS 在 nat PREROUTING DNAT 到核心回环监听；只对上述接口临时打开
   `route_localnet`，并用 INPUT 链只允许该 DNS、丢弃其他 127/8 访问。
+  `route_localnet` 是每网卡的内核项，会随网卡删除而消失；每次扫描都读取
+  当前值，热点/USB/蓝牙关闭再打开（同名网卡重建）后会自动重新打开，不需要
+  重启 VPN。
 - IPv6 不做回环 DNAT：公网 DNS 仍走 TPROXY；链路本地/ULA、私网、组播、
   DHCP 等本地目标直接放行。
 - 每 5 秒扫描一次接口，热点在 VPN 启动后才创建也能生效；停止 VPN 时

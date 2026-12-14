@@ -145,6 +145,7 @@ jobs:
           bash scripts/test-root-dns6.sh
           bash scripts/test-rule-batching.sh
           bash scripts/test-stale-listener.sh
+          bash scripts/test-tether-sysctl.sh
 
       - name: Cache Gradle and Go modules
         uses: actions/cache@v4

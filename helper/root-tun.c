@@ -809,9 +809,15 @@ static const char *const g_tether_patterns[] = {
     "ap+", "swlan+", "softap+", "rndis+", "usb+", "ncm+", "bt-pan",
 };
 
-static char g_tether_sysctl_ifaces[MAX_TETHER_IFACES][IFNAMSIZ];
-static size_t g_tether_sysctl_count;
 static bool g_tether_sysctl_warned;
+
+/*
+ * Test hooks: helper/tests/tether-sysctl-test.c overrides these to drive the
+ * real scan and sysctl code against a temporary tree. Production always uses
+ * the live kernel paths.
+ */
+static const char *g_sysctl_conf = "/proc/sys/net/ipv4/conf";
+static const char *g_proc_net_dev = "/proc/net/dev";
 
 static bool tether_pattern_match(const char *name, const char *pattern) {
     size_t length = strlen(pattern);
@@ -879,11 +885,15 @@ static size_t parse_tether_macs(const char *list, char macs[][18],
     return count;
 }
 
+static bool route_localnet_path(const char *iface, char *out, size_t size) {
+    int length = snprintf(out, size, "%s/%s/route_localnet", g_sysctl_conf,
+                          iface);
+    return length > 0 && (size_t) length < size;
+}
+
 static bool write_route_localnet(const char *iface, bool enable) {
     char path[PATH_MAX];
-    int length = snprintf(path, sizeof(path),
-                          "/proc/sys/net/ipv4/conf/%s/route_localnet", iface);
-    if (length <= 0 || (size_t) length >= sizeof(path)) {
+    if (!route_localnet_path(iface, path, sizeof(path))) {
         return false;
     }
     FILE *file = fopen(path, "w");
@@ -897,13 +907,39 @@ static bool write_route_localnet(const char *iface, bool enable) {
     return ok;
 }
 
-static bool tether_sysctl_tracked(const char *iface) {
-    for (size_t i = 0; i < g_tether_sysctl_count; i++) {
-        if (strcmp(g_tether_sysctl_ifaces[i], iface) == 0) {
-            return true;
-        }
+/*
+ * The per-interface sysctl disappears with its netdev, and Android reuses the
+ * same name when the hotspot, USB or Bluetooth link is re-created. Read the
+ * live value on every scan instead of remembering that the name was enabled
+ * once: a re-created interface starts from the kernel default again, and
+ * every DNS query DNATed to 127.0.0.1 would otherwise be dropped as a
+ * martian source until the helper restarts.
+ */
+static bool route_localnet_enabled(const char *iface) {
+    char path[PATH_MAX];
+    if (!route_localnet_path(iface, path, sizeof(path))) {
+        return false;
     }
-    return false;
+    FILE *file = fopen(path, "r");
+    if (file == NULL) {
+        return false;
+    }
+    int value = 0;
+    bool ok = fscanf(file, "%d", &value) == 1 && value == 1;
+    fclose(file);
+    return ok;
+}
+
+/* Returns true when the interface is (now) armed for loopback DNS. */
+static bool ensure_tether_route_localnet(const char *iface) {
+    if (route_localnet_enabled(iface)) {
+        return true;
+    }
+    if (!write_route_localnet(iface, true)) {
+        return false;
+    }
+    log_msg("tether: route_localnet enabled on %s", iface);
+    return true;
 }
 
 /*
@@ -912,7 +948,7 @@ static bool tether_sysctl_tracked(const char *iface) {
  * any root manager that runs the helper in its own netns.
  */
 static size_t read_tether_ifaces(char names[][IFNAMSIZ], size_t max) {
-    FILE *file = fopen("/proc/net/dev", "r");
+    FILE *file = fopen(g_proc_net_dev, "r");
     if (file == NULL) {
         return 0;
     }
@@ -963,17 +999,8 @@ static void refresh_tether_sysctls(void) {
     size_t count = read_tether_ifaces(ifaces, MAX_TETHER_IFACES);
     for (size_t i = 0; i < count; i++) {
         const char *iface = ifaces[i];
-        if (tether_sysctl_tracked(iface)) {
-            continue;
-        }
-        if (write_route_localnet(iface, true)) {
-            if (g_tether_sysctl_count < MAX_TETHER_IFACES) {
-                snprintf(g_tether_sysctl_ifaces[g_tether_sysctl_count],
-                         IFNAMSIZ, "%s", iface);
-                g_tether_sysctl_count++;
-                log_msg("tether: route_localnet enabled on %s", iface);
-            }
-        } else if (!g_tether_sysctl_warned) {
+        if (!ensure_tether_route_localnet(iface) &&
+            !g_tether_sysctl_warned) {
             log_msg("tether: cannot enable route_localnet on %s; "
                     "DNS hijack may fail", iface);
             g_tether_sysctl_warned = true;
@@ -991,7 +1018,6 @@ static void restore_tether_sysctls(void) {
     for (size_t i = 0; i < count; i++) {
         write_route_localnet(ifaces[i], false);
     }
-    g_tether_sysctl_count = 0;
 }
 
 static void cleanup_rules(enum cleanup_scope scope) {
