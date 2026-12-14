@@ -27,13 +27,14 @@ Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游
 - **REDIRECT (ROOT)**（`rootModeType=redir`）：核心在本进程绑定 redir
   监听（默认 `127.0.0.1:7894`），root helper 用 nat OUTPUT 把本机 TCP
   REDIRECT 进去，DNS 用 DNAT 交给核心 DNS 监听，UDP 443（QUIC）拒绝以
-  迫使客户端回落 TCP。核心 DNS 监听不可用、`:53` DNAT 未能安装时，捕获
-  应用的 UDP DNS 会被 REJECT，让解析器改用经 REDIRECT 代理的 TCP DNS；
-  该拒绝规则无法确认安装时 REDIRECT 启动失败并回退 TUN2SOCKS，避免查询
-  直连泄漏。不需要 TUN 设备或 fd 传递，兼容性最好；但只能代理
-  TCP（DNS 除外），UDP 流量不走代理。当前网络只有 IPv6 而没有 IPv4
-  （例如没有 CLAT 的 IPv6-only Wi-Fi/蜂窝）时，启动、热切换或网络变化后
-  会自动改用 TUN2SOCKS，避免 REDIRECT 把 IPv6 全部拒绝后无网可用。
+  迫使客户端回落 TCP。核心 DNS 监听不可用、`:53` DNAT 未能安装或安装后
+  内核 `-C` 校验不到时，捕获应用的 UDP DNS 会被 REJECT，让解析器改用经
+  REDIRECT 代理的 TCP DNS；该拒绝规则无法确认安装时 REDIRECT 启动失败
+  并回退 TUN2SOCKS，避免查询直连泄漏。不需要 TUN 设备或 fd 传递，兼容性
+  最好；但只能代理 TCP（DNS 除外），UDP 流量不走代理。当前网络只有 IPv6
+  而没有 IPv4（例如没有 CLAT 的 IPv6-only Wi-Fi/蜂窝）时，启动、热切换
+  或网络变化后会自动改用 TUN2SOCKS，避免 REDIRECT 把 IPv6 全部拒绝后
+  无网可用。
 - **TPROXY (ROOT)**（`rootModeType=tproxy`）：hev-socks5-tproxy 在 root 侧
   绑定透明 TCP+UDP 监听，helper 用 mangle mark `0x4b42` + 表 1088 把本机
   TCP/UDP（含 QUIC 和 IPv6）送到监听器。TCP/UDP 都完整；hev 通过
@@ -41,17 +42,18 @@ Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游
   IPv4-mapped socket），并用 `uid:<数字 UID>:<令牌>` 认证把原 App 交给核心，
   UID 与 PROCESS-NAME 规则可用。DNS 在 nat OUTPUT 做 IPv4/IPv6 :53 DNAT；
   IPv6 走核心的 `[::1]` 回环中继，fake-IP 同样生效。UDP :53 只有在该族的
-  nat DNAT 真正安装成功时才 `RETURN` 出捕获链；IPv4 的 REDIRECT/
-  `BETTBOX_DNS` 链或 IPv6 链缺失时，查询留在 TPROXY 内由 hev 当普通 UDP
-  代理解析——fake-IP 不可用，但不会直连泄漏；TCP :53 仍由 IPv6 TCP guard
-  拒绝并回落到 IPv4。
+  nat DNAT 通过内核 `-C` 校验时才 `RETURN` 出捕获链；IPv4 的 REDIRECT/
+  `BETTBOX_DNS` 链或 IPv6 链缺失、或命令返回成功但内核里没有规则时，
+  查询留在 TPROXY 内由 hev 当普通 UDP 代理解析——fake-IP 不可用，但不会
+  直连泄漏；TCP :53 仍由 IPv6 TCP guard 拒绝并回落到 IPv4。
 - **REDIRECT+TPROXY (ROOT)**（`rootModeType=hybrid`）：IPv4 TCP 继续走
   核心的 redir 监听以保留原始五元组和按应用归属，UDP（含 QUIC）与 IPv6
   走 TPROXY；IPv4 TCP 由核心直接归属，UDP/IPv6 由 hev 解析原 socket 的
   UID 后归属。是 REDIRECT 补上 UDP 短板后的混合后端。IPv4 DNS 由
   REDIRECT 链劫持，IPv6 DNS 与 TPROXY 一样 DNAT 到核心的 `[::1]` 中继；
-  任一 DNAT 缺失（核心 DNS 监听未就绪、内核缺少 ip6tables nat 表等）时，
-  对应族的 UDP :53 留在 TPROXY 内代理解析，而不是直连。
+  任一 DNAT 缺失（核心 DNS 监听未就绪、内核缺少 ip6tables nat 表、命令
+  返回成功但内核里没有规则等）时，对应族的 UDP :53 留在 TPROXY 内代理
+  解析，而不是直连。
 - **BPF2SOCKS (ROOT)**（`rootModeType=bpf2socks`）：bpf2socks 挂 cgroup
   socket BPF，把 TCP/UDP 重写到本地 SOCKS5 bridge，不依赖 iptables；
   对内核和 BPF/SELinux 要求最高。TCP 与 UDP 都用 SOCKS5
@@ -72,8 +74,10 @@ TPROXY 到 7896 端口，再交给同一个核心的 mixed 端口；本机捕获
 
 - 独立 helper、mark/table/prefs（`0x5442`、1089、8840/8841）与主捕获
   隔离；热点捕获启动失败只记警告，主代理继续工作。
-- IPv4 DNS 在 nat PREROUTING DNAT 到核心回环监听；只对上述接口临时打开
-  `route_localnet`，并用 INPUT 链只允许该 DNS、丢弃其他 127/8 访问。
+- IPv4 DNS 在 nat PREROUTING DNAT 到核心回环监听；只有该 DNAT 通过内核
+  `-C` 校验后热点后端才会启动，避免命令返回成功但规则不存在时客户端
+  DNS 直连。只对上述接口临时打开 `route_localnet`，并用 INPUT 链只允许
+  该 DNS、丢弃其他 127/8 访问。
   `route_localnet` 是每网卡的内核项，会随网卡删除而消失；每次扫描都读取
   当前值，热点/USB/蓝牙关闭再打开（同名网卡重建）后会自动重新打开，不需要
   重启 VPN。

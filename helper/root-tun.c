@@ -156,7 +156,8 @@ static bool g_access_loaded;
 /*
  * Whether the REDIRECT chain really owns the IPv4 :53 DNAT after the last
  * install_redir_rules(). TPROXY/hybrid must not return DNS to the physical
- * network when that DNAT is absent; the flag is set fail-closed.
+ * network when that DNAT is absent; the flag is set fail-closed after a
+ * kernel -C probe, not from the command exit code.
  */
 static bool g_redir_dns_installed;
 
@@ -1717,6 +1718,32 @@ static bool install_dns_chain(int family, const char *uid,
     if (batched && run_iptables_batch(&batch, family, "nat") != 0) {
         ok = false;
     }
+    /*
+     * Some iptables builds accept a DNAT rule and report success while the
+     * rule never reaches the kernel. Ask the kernel for the first captured
+     * range; the batch is transactional, so a missing first rule means the
+     * DNS DNAT as a whole is not in place. Without this probe a silently
+     * dropped DNAT would keep the caller's dns*_hijack true and return :53
+     * to the physical network, where the query leaves in plaintext.
+     */
+    if (ok) {
+        char first_range[64];
+        first_access_range(first_range, sizeof(first_range));
+        const char *check_udp[] = {"-t", "nat", "-C", CHAIN_NAME, "-p", "udp",
+                                   "--dport", "53", "-m", "owner",
+                                   "--uid-owner", first_range, "-j", "DNAT",
+                                   "--to-destination", dns, NULL};
+        const char *check_tcp[] = {"-t", "nat", "-C", CHAIN_NAME, "-p", "tcp",
+                                   "--dport", "53", "-m", "owner",
+                                   "--uid-owner", first_range, "-j", "DNAT",
+                                   "--to-destination", dns, NULL};
+        if (run_iptables(family, check_udp) != 0 ||
+            run_iptables(family, check_tcp) != 0) {
+            log_msg("DNS DNAT rule verification failed (family=%d dns=%s)",
+                    family, dns);
+            ok = false;
+        }
+    }
     if (ok) {
         log_msg("dns chain installed (family=%d dns=%s ranges=%zu)", family,
                 dns, g_access_range_count);
@@ -2406,6 +2433,32 @@ static bool install_redir_rules(const char *port, const char *uid,
         log_msg("cannot install REDIRECT rules");
         ok = false;
         dns_installed = false;
+    }
+    /*
+     * Exit codes are not proof. Some iptables builds accept a DNAT rule and
+     * report success while the rule never reaches the kernel; the TCP
+     * verification at the end of this function exists for the same reason.
+     * Probe the first captured range: the batch is transactional, so if its
+     * DNS DNAT is missing the whole hijack is absent. Only then may
+     * dns_installed stay true; otherwise the filter-chain reject below (or
+     * the TPROXY fallback) keeps :53 out of the physical network.
+     */
+    if (dns_installed) {
+        char first_range[64];
+        first_access_range(first_range, sizeof(first_range));
+        const char *check_dns_udp[] = {
+            "-t", "nat", "-C", REDIR_CHAIN, "-p", "udp", "--dport", "53",
+            "-m", "owner", "--uid-owner", first_range, "-j", "DNAT",
+            "--to-destination", dns, NULL};
+        const char *check_dns_tcp[] = {
+            "-t", "nat", "-C", REDIR_CHAIN, "-p", "tcp", "--dport", "53",
+            "-m", "owner", "--uid-owner", first_range, "-j", "DNAT",
+            "--to-destination", dns, NULL};
+        if (run_iptables(4, check_dns_udp) != 0 ||
+            run_iptables(4, check_dns_tcp) != 0) {
+            log_msg("DNS DNAT rule verification failed; :53 is not redirected");
+            dns_installed = false;
+        }
     }
     g_redir_dns_installed = dns_installed;
 
@@ -3441,6 +3494,28 @@ static bool install_tether_dns_guard(const char *dest, const char *mac_mode,
             run_iptables(4, accept_tcp) != 0 ||
             run_iptables(4, drop_loop) != 0) {
             log_msg("cannot install tether DNS INPUT guard for %s", iface);
+            ok = false;
+        }
+    }
+    /*
+     * The mangle chain already returns :53 before TPROXY because the DNAT is
+     * supposed to own it. Exit codes are not proof: if an iptables build
+     * accepts the DNAT rules without installing them, tether clients' DNS
+     * would leave the device in plaintext. Probe the first interface; the
+     * whole guard is installed by the same command sequence, and any
+     * per-interface failure above already fails the backend.
+     */
+    if (ok) {
+        const char *iface = g_tether_patterns[0];
+        const char *check_udp[] = {"-t", "nat", "-C", TETHER_DNS_CHAIN, "-i",
+                                   iface, "-p", "udp", "--dport", "53", "-j",
+                                   "DNAT", "--to-destination", dest, NULL};
+        const char *check_tcp[] = {"-t", "nat", "-C", TETHER_DNS_CHAIN, "-i",
+                                   iface, "-p", "tcp", "--dport", "53", "-j",
+                                   "DNAT", "--to-destination", dest, NULL};
+        if (run_iptables(4, check_udp) != 0 ||
+            run_iptables(4, check_tcp) != 0) {
+            log_msg("tether DNS DNAT verification failed; refusing to bypass DNS");
             ok = false;
         }
     }

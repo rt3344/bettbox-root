@@ -75,14 +75,45 @@ int main(int argc, char **argv) {
 
     load_access_config("10123");
 
-    if (strcmp(mode, "redirnodns") == 0) {
+    /*
+     * redirsilentnat/tproxysilentnat simulate an iptables build that accepts
+     * the :53 DNAT commands with exit 0 but never installs them. The DNAT
+     * probes must notice, so pure REDIRECT rejects UDP/53 and TPROXY keeps
+     * :53 marked instead of returning it to the physical network.
+     */
+    bool silent_dnat = strcmp(mode, "redirsilentnat") == 0 ||
+                       strcmp(mode, "tproxysilentnat") == 0 ||
+                       strcmp(mode, "tethersilentnat") == 0;
+    if (silent_dnat) {
+        setenv("T2S_SILENT_DNAT", "1", 1);
+    }
+
+    if (strcmp(mode, "redirnodns") == 0 ||
+        strcmp(mode, "redirsilentnat") == 0) {
         /*
          * cmd_redir() calls install_redir_rules() with quic_guard=true and
          * has no TUN/TPROXY fallback. With the core DNS listener
-         * unavailable, captured apps' UDP/53 must be rejected in the filter
-         * chain instead of leaving the device in plaintext.
+         * unavailable (redirnodns) or the nat DNAT silently dropped
+         * (redirsilentnat), captured apps' UDP/53 must be rejected in the
+         * filter chain instead of leaving the device in plaintext.
          */
         install_redir_rules("7892", "10123", dns, true);
+    } else if (strcmp(mode, "tproxysilentnat") == 0) {
+        /*
+         * Hybrid: the REDIRECT-chain DNAT is silently missing, so TPROXY
+         * must keep IPv4 UDP/53 marked. The IPv6 relay chain is silently
+         * missing too, so IPv6 UDP/53 must stay marked as well.
+         */
+        install_redir_rules("7892", "10123", dns, false);
+        install_tproxy_rules("10123", "7895", dns, dns6, false);
+    } else if (strcmp(mode, "tethersilentnat") == 0) {
+        /*
+         * The tether mangle chain returns :53 before TPROXY, so a DNAT
+         * accepted with exit 0 but not installed would leak client DNS.
+         * install_tether_rules() must reject the setup; cmd_tether() then
+         * fails instead of starting a backend with plaintext DNS.
+         */
+        install_tether_rules("7896", "127.0.0.1:15353", "off", "");
     } else {
         if (strcmp(mode, "empty") != 0) {
             install_capture_rules(4);

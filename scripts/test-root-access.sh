@@ -37,6 +37,10 @@ has_not_fragment() {
   fi
 }
 
+err_has() {
+  grep -Fq -- "$2" "$TMP/err" || fail "$1" "missing stderr: $2"
+}
+
 json_has() {
   grep -Fq -- "$2" "$BPF_JSON" || fail "$1" "missing in bpf config: $2"
 }
@@ -85,14 +89,32 @@ exit 0
 EOF
 cat > "$TMP/bin/iptables" <<'EOF'
 #!/bin/sh
-printf '%s %s\n' "$(basename "$0")" "$*" >> "$T2S_LOG"
-# Report every -C probe as "not present" so the builder adds its rule.
+name=$(basename "$0")
+# Simulate an iptables build that accepts a DNS DNAT rule without installing
+# it: do not record the -A line, so the kernel -C probe cannot find it.
+if [ -n "$T2S_SILENT_DNAT" ]; then
+  case " $* " in
+    *" -A "*" -j DNAT "*) exit 0 ;;
+  esac
+fi
+printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
+# Report ordinary -C probes as "not present" so the builder adds its rule.
+# DNS DNAT probes are answered from the -A lines that were actually accepted:
+# that is how a test distinguishes "rule added" from "exit 0 but dropped".
 case " $* " in
-  *" -C "*) exit 1 ;;
+  *" -C "*)
+    case " $* " in
+      *" --dport 53 "*" -j DNAT "*)
+        probe=$(printf '%s' "$*" | sed 's/ -C / -A /')
+        if grep -Fqx -- "$name $probe" "$T2S_LOG"; then exit 0; fi
+        ;;
+    esac
+    exit 1
+    ;;
 esac
 # A kernel without the ip6tables nat table: keep logging the attempt so the
 # test can still see which chain was tried, then fail the command.
-if [ -n "$T2S_NO_V6_NAT" ] && [ "$(basename "$0")" = "ip6tables" ]; then
+if [ -n "$T2S_NO_V6_NAT" ] && [ "$name" = "ip6tables" ]; then
   case " $* " in
     *" -t nat "*) exit 1 ;;
   esac
@@ -116,7 +138,16 @@ while IFS= read -r line; do
   case "$line" in
     \**) table=${line#\*} ;;
     COMMIT) ;;
-    *) printf '%s -w 2 -t %s %s\n' "$name" "$table" "$line" >> "$T2S_LOG" ;;
+    *)
+      # Simulate a DNAT rule accepted with exit 0 but not installed: skip the
+      # replay so the -C probe above reports it absent.
+      if [ -n "$T2S_SILENT_DNAT" ]; then
+        case "$line" in
+          *" -j DNAT "*) continue ;;
+        esac
+      fi
+      printf '%s -w 2 -t %s %s\n' "$name" "$table" "$line" >> "$T2S_LOG"
+      ;;
   esac
 done < "$last"
 exit 0
@@ -139,8 +170,9 @@ cc -O0 "-DIP_PATH=\"$TMP/bin/ip\"" \
 
 run_mode() {
   : > "$TMP/log"
+  : > "$TMP/err"
   T2S_LOG="$TMP/log" PATH="$TMP/bin:$PATH" \
-    "$TMP/access-test" "$1" > "$TMP/bpf-path" 2>/dev/null
+    "$TMP/access-test" "$1" > "$TMP/bpf-path" 2> "$TMP/err"
   BPF_JSON=$(tail -n1 "$TMP/bpf-path")
   [ -f "$BPF_JSON" ] || fail "$1" "bpf config not written"
 }
@@ -278,5 +310,37 @@ has redirnodns "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 443 -m ow
 has redirnodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
 has_not_fragment redirnodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53"
 has_not_fragment redirnodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53"
+
+# ---------------------------------- DNAT accepted but not installed (REDIRECT)
+# Some iptables builds return success for a DNAT rule without installing it.
+# The builder must ask the kernel. When the REDIRECT-chain :53 DNAT is
+# absent, pure REDIRECT must reject captured UDP/53 instead of trusting the
+# command exit code and leaving DNS to the physical network.
+run_mode redirsilentnat
+has redirsilentnat "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+has redirsilentnat "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 53 -m owner --uid-owner 10103-10103 -j REJECT"
+has redirsilentnat "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 443 -m owner --uid-owner 10101-10101 -j REJECT"
+has redirsilentnat "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+has_not_fragment redirsilentnat "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53"
+
+# ------------------------------------ DNAT accepted but not installed (TPROXY)
+# Hybrid's REDIRECT-chain DNAT and the IPv6 relay chain are silently absent.
+# Neither family may return :53 to the physical network: UDP/53 must stay
+# marked in TPROXY and be proxied like any other UDP flow.
+run_mode tproxysilentnat
+has tproxysilentnat "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
+has tproxysilentnat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
+has_not_fragment tproxysilentnat "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN"
+has_not_fragment tproxysilentnat "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp --dport 53 -j RETURN"
+has_not_fragment tproxysilentnat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN"
+has_not_fragment tproxysilentnat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp --dport 53 -j RETURN"
+
+# ---------------------------------- DNAT accepted but not installed (TETHER)
+# The tether mangle chain returns :53 before TPROXY because the nat DNAT is
+# supposed to own it. If the DNAT is silently absent, the whole tether setup
+# must be refused: cmd_tether() then fails instead of serving plaintext DNS.
+run_mode tethersilentnat
+err_has tethersilentnat "tether DNS DNAT verification failed; refusing to bypass DNS"
+has tethersilentnat "iptables -w 2 -t nat -I PREROUTING 1 -j BETTBOX_TETHER_DNS"
 
 echo "test-root-access: all checks passed"

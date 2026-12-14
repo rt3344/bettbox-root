@@ -13,10 +13,21 @@ mkdir -p "$TMP/bin"
 
 cat > "$TMP/bin/stub-iptables" <<'EOF'
 #!/bin/sh
-printf '%s %s\n' "$(basename "$0")" "$*" >> "$T2S_LOG"
-# Report every -C probe as "not present" so the builder adds its hook.
+name=$(basename "$0")
+printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
+# Ordinary -C probes are "not present" so the builder adds its hook. DNS DNAT
+# probes are answered from the -A lines that were actually accepted, so the
+# kernel-verification path in install_dns_chain() can be exercised here too.
 case " $* " in
-  *" -C "*) exit 1 ;;
+  *" -C "*)
+    case " $* " in
+      *" --dport 53 "*" -j DNAT "*)
+        probe=$(printf '%s' "$*" | sed 's/ -C / -A /')
+        if grep -Fqx -- "$name $probe" "$T2S_LOG"; then exit 0; fi
+        ;;
+    esac
+    exit 1
+    ;;
 esac
 exit 0
 EOF
