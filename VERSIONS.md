@@ -183,6 +183,20 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.76（2026-12-14），tag `root.76`：
+
+- 补上 root.75 DNS 回退规则的内核校验：TPROXY 的回退 MARK 与 tether 的
+  IPv4/IPv6 回退 TPROXY 均用 `-C` 确认规则真正存在于内核；iptables 返回
+  0 但规则缺失时拒绝启动，避免 LAN RETURN 再次把发往路由器的 `:53`
+  明文放行。
+- 新增 `tproxysilentdns`、`tethersilentdns`、`tetherdns6silent` 主机
+  回归；stub 模拟静默丢弃规则，root.75 helper 在新断言上失败。
+- full `Bettbox-1.20.4-root.76-arm64-v8a.apk`，49079110 B，sha256
+  `f64fa8bbcaeafaf3d3fa5faa51e5f3dbc45b8371ed876acf97caa14fa38f92db`
+- slim `Bettbox-1.20.4-root.76-arm64-v8a-slim.apk`，49129217 B，sha256
+  `9a04177cd00cb15cdb550288922ef6514a448f0c233701ebcd81bcbd3290932e`
+- versionCode `2026120977`，cert SHA-256 `857b5056…1278b9`
+
 root.75（2026-12-14），tag `root.75`：
 
 - 修复 root.73 的 DNS 顺序回归：核心 DNS 监听不可用（或缺少 ip6tables

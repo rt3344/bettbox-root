@@ -2269,6 +2269,52 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.76 — DNS 回退规则也要过内核 `-C` 校验（2026-12-14）
+
+root.75 把 TPROXY 与 tether 的 DNS 回退规则提到 LAN RETURN 之前，但只信任
+iptables 命令的退出码。部分 iptables 构建会接受规则并返回 0，实际却没有把
+规则装进内核（root.68 针对 DNS DNAT 修过同类问题）。这时 helper 以为
+DNS 已被 MARK/TPROXY，实际 DNS 仍会命中后面的 LAN RETURN，发往路由器的
+`:53` 以明文直连；tether 的 IPv6 没有 DNAT，始终依赖该回退，影响更大。
+
+实现：
+
+- `helper/root-tun.c`：
+  - `install_dns_fallback_marks()` 在批量 MARK 之后用 `-C` 校验第一个捕获
+    UID 的 UDP/53 MARK（IPv4 与 IPv6 各一次）；内核里缺失时记录错误并返回
+    失败，`install_tproxy_rules()` 拒绝启动。
+  - `install_tether_rules()` 在 IPv4 DNS DNAT 不可用时校验首个 `ap+` 接口
+    的 UDP/TCP :53 TPROXY 回退规则；IPv6 回退始终存在，因此在所有模式下
+    都校验 UDP/TCP :53 TPROXY。任一缺失即拒绝启动，不让客户端 DNS 走
+    LAN RETURN。
+- `helper/tests/access-rules-test.c` 新增 `tproxysilentdns`、
+  `tethersilentdns`、`tetherdns6silent` 三个场景，模拟 iptables 返回 0
+  但规则未安装，并要求对应 builder 拒绝；`scripts/test-root-access.sh`
+  的 stub 支持 `T2S_SILENT_DNS_MARK` / `T2S_SILENT_TETHER_DNS`，断言
+  `-C` 探测与错误日志。
+
+验证（2026-12-14）：
+
+- 新断言在 root.75 helper 上失败（`tproxysilentdns` 未记录校验失败），
+  root.76 helper 上通过；`test-root-access`、`test-rule-batching`、
+  `test-root-capture-policy`、`test-root-ipv6-failclose`、
+  `test-tether-clients`、`test-root-uid`、`test-tun2socks-dns`、
+  `test-tun2socks-batch`、`test-root-dns6`、`test-stale-listener`、
+  `test-tether-sysctl` 全部通过；shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过。
+- CI run `49356578005`（head `648eabc`）全绿：check job 18:09:11 →
+  18:09:15 UTC；build job 18:09:17 → 18:16:26（7m9s）。
+- 产物复检：full 49,079,110 B，sha256
+  `f64fa8bbcaeafaf3d3fa5faa51e5f3dbc45b8371ed876acf97caa14fa38f92db`；
+  slim 49,129,217 B，sha256
+  `9a04177cd00cb15cdb550288922ef6514a448f0c233701ebcd81bcbd3290932e`；
+  versionName `1.20.4-root.76`，versionCode `2026120977`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `cad849e7ea8f34b2c59194542827a27762fe1b1b06217cbf12e2af099e6e9f56`，与
+  root.75 的 `0a0d5314…dc05` 不同，确认打包的是新 helper。
+- bot5 于 2026-12-14 18:26:17 / 18:26:20 UTC 分别发送 slim 与 full。
+
 ## root.75 — DNS 失效保护优先于局域网 RETURN（2026-12-14）
 
 root.73 把 LAN RETURN 放在各后端的 DNS 回退规则之前。核心 DNS 监听不可用
