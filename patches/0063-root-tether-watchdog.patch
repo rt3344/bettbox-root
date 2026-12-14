@@ -1,0 +1,145 @@
+From ec13d99285fa27d6d4b3ed288aefe7d88ea0a73b Mon Sep 17 00:00:00 2001
+From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 08:57:33 +0000
+Subject: [PATCH 48/48] root: restart a dead tether helper
+
+The tether helper has its own process and rule scope, so it can exit while
+the phone's own capture and the UI stay healthy; every tethered client is
+then black-holed with no signal at all. Poll it from the existing root
+watchdog, restart only the helper through the pure policy, and throttle the
+attempts with a one-minute cooldown so a helper that cannot start does not
+respawn on every tick. A dead local capture still goes through the normal
+recovery, which recreates the tether helper as part of the restart.
+---
+ .../bettbox/plugins/RootCapturePolicy.kt      | 25 +++++++++++++
+ .../com/appshub/bettbox/plugins/RootPlugin.kt | 25 +++++++++++++
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 35 ++++++++++++++++---
+ 3 files changed, 80 insertions(+), 5 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+index a8bad5c..2774274 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+@@ -142,4 +142,29 @@ internal object RootCapturePolicy {
+         reload = running && rootMode && accessChanged,
+         backend = effectiveBackend(backend, null),
+     )
++
++    /** Minimum time between tether-helper restart attempts. */
++    const val TETHER_RETRY_COOLDOWN_MS = 60_000L
++
++    /**
++     * Whether the dedicated tether helper must be restarted.
++     *
++     * It is independent of the local backend, so it can die while the phone's
++     * own capture (and the UI) stays healthy; every tethered client is then
++     * silently black-holed. Only a helper the user asked for is recovered,
++     * and only while the local capture is alive: a dead local capture is the
++     * main watchdog's job, and its restart already recreates the tether
++     * helper. [sinceLastAttemptMs] throttles a helper that cannot start (for
++     * example because the core is still coming up) instead of respawning it
++     * on every watchdog tick.
++     */
++    fun tetherNeedsRecovery(
++        rootMode: Boolean,
++        tetherEnabled: Boolean,
++        localCaptureAlive: Boolean,
++        tetherAlive: Boolean,
++        sinceLastAttemptMs: Long,
++        retryCooldownMs: Long = TETHER_RETRY_COOLDOWN_MS,
++    ): Boolean = rootMode && tetherEnabled && localCaptureAlive && !tetherAlive &&
++        sinceLastAttemptMs >= retryCooldownMs
+ }
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index 7132f5b..c10fffa 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -312,6 +312,31 @@ object RootPlugin {
+         }
+     }
+ 
++    /** True while the user's tether-capture preference is enabled. */
++    fun isTetherEnabled(): Boolean = tetherCaptureEnabled()
++
++    /** True while the dedicated tether helper process is alive. */
++    fun isTetherAlive(): Boolean = tetherHelper?.isAlive == true
++
++    /**
++     * Restarts only the tether helper after the watchdog saw it die.
++     *
++     * The local backend is deliberately left running: it can be perfectly
++     * healthy while tethered clients are black-holed. The lifecycle lock and
++     * the re-checks inside it make this safe against a stop, a backend
++     * switch, or another recovery that already replaced the helper.
++     */
++    suspend fun restartTether(options: VpnOptions): Boolean =
++        withContext(Dispatchers.IO) {
++            if (!options.rootMode) return@withContext false
++            lifecycle.withLock {
++                if (!running) return@withContext false
++                if (!tetherCaptureEnabled()) return@withContext false
++                if (tetherHelper?.isAlive == true) return@withContext false
++                startTetherLocked(options)
++            }
++        }
++
+     private fun tetherCaptureEnabled(): Boolean = runCatching {
+         BettboxApplication.getAppContext()
+             .getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index d389768..8e4a964 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -576,19 +576,44 @@ data object VpnPlugin {
+         rootWatchdogJob = scope.launch(Dispatchers.IO) {
+             delay(ROOT_WATCHDOG_START_DELAY_MS)
+             var aliveSince = 0L
++            var tetherAttemptAt = 0L
+             while (isActive) {
+                 if (GlobalState.currentRunState != RunState.START) return@launch
+                 val running = options ?: return@launch
+                 if (!running.rootMode) return@launch
+                 if (RootPlugin.isCaptureAlive()) {
++                    val now = SystemClock.elapsedRealtime()
+                     if (aliveSince == 0L) {
+-                        aliveSince = SystemClock.elapsedRealtime()
+-                    } else if (
+-                        SystemClock.elapsedRealtime() - aliveSince >=
+-                        ROOT_WATCHDOG_STABLE_MS
+-                    ) {
++                        aliveSince = now
++                    } else if (now - aliveSince >= ROOT_WATCHDOG_STABLE_MS) {
+                         rootRecoveryTried.clear()
+                     }
++                    // The tether helper has its own process and rule scope.
++                    // A dead one is invisible to isCaptureAlive() and only
++                    // black-holes tethered clients, so recover it here
++                    // without touching the healthy local capture.
++                    if (RootCapturePolicy.tetherNeedsRecovery(
++                            rootMode = running.rootMode,
++                            tetherEnabled = RootPlugin.isTetherEnabled(),
++                            localCaptureAlive = true,
++                            tetherAlive = RootPlugin.isTetherAlive(),
++                            // 0 means "never attempted"; a freshly booted
++                            // device must not wait out the whole cooldown
++                            // before the first tether recovery.
++                            sinceLastAttemptMs = if (tetherAttemptAt == 0L) {
++                                Long.MAX_VALUE
++                            } else {
++                                now - tetherAttemptAt
++                            },
++                        )
++                    ) {
++                        tetherAttemptAt = now
++                        ServicePlugin.appWarn(
++                            "VpnPlugin",
++                            "Tether capture helper exited; restarting it",
++                        )
++                        RootPlugin.restartTether(running)
++                    }
+                 } else {
+                     aliveSince = 0L
+                     if (!recoverRootCapture()) return@launch
+-- 
+2.56.1
+

@@ -119,7 +119,35 @@ if alive.find("isHybridMode() ->") > alive.find("isRedirMode() ->"):
 if "if (!running) return false" not in alive:
     sys.exit("RootPlugin: isCaptureAlive must not treat a stopped capture as a crash")
 
+# Tether-helper watchdog: the local capture can be healthy while every
+# tethered client is black-holed, so the poll must go through the pure policy,
+# record the attempt before restarting, and restart only the helper.
+if "RootCapturePolicy.tetherNeedsRecovery(" not in watchdog:
+    sys.exit("VpnPlugin: watchdog does not check for a dead tether helper")
+if "RootPlugin.restartTether(running)" not in watchdog:
+    sys.exit("VpnPlugin: watchdog does not restart the tether helper")
+if watchdog.find("tetherAttemptAt = now") > watchdog.find(
+    "RootPlugin.restartTether(running)"
+):
+    sys.exit("VpnPlugin: tether restart attempt must be throttled before the call")
+
+for accessor in ("fun isTetherEnabled()", "fun isTetherAlive()"):
+    if accessor not in root:
+        sys.exit(f"RootPlugin: {accessor} is missing")
+tether = body_of(root, "suspend fun restartTether(options: VpnOptions): Boolean")
+for needle in (
+    "lifecycle.withLock",
+    "if (!running) return@withContext false",
+    "if (!tetherCaptureEnabled()) return@withContext false",
+    "if (tetherHelper?.isAlive == true) return@withContext false",
+    "startTetherLocked(options)",
+):
+    if needle not in tether:
+        sys.exit(f"RootPlugin: restartTether is missing {needle}")
+
 print("VpnPlugin: automatic backend swap runs under NonCancellable")
 print("VpnPlugin: dead-capture watchdog recovers through the pure policy")
+print("VpnPlugin: watchdog restarts only a dead tether helper, throttled")
 print("RootPlugin: isCaptureAlive covers every backend helper")
+print("RootPlugin: restartTether re-checks the lifecycle lock")
 PY

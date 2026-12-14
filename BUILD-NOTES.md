@@ -2269,6 +2269,35 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.60 — 热点客户端失联可自恢复（2026-12-14）
+
+`0035` 的热点/USB/蓝牙捕获 helper 是独立进程。它退出时本机捕获和 UI 都
+仍然正常，但所有经过热点的客户端会被黑洞，没有任何提示；`0047` 的看门狗
+只检查本机 helper（`isCaptureAlive`），看不到 tether helper。
+
+实现（`0063`）：
+
+- 新增纯策略 `RootCapturePolicy.tetherNeedsRecovery`：只有 ROOT 模式、
+  用户开启热点捕获、本机捕获存活、tether helper 已退出，且距上次尝试
+  ≥ 60 秒时才重启；本机捕获死亡仍走原有恢复流程，恢复时会一并重建
+  tether helper。
+- `RootPlugin.isTetherEnabled` / `isTetherAlive` / `restartTether`：
+  `restartTether` 在 lifecycle 锁内复核运行状态、偏好与 helper 存活，
+  避免与停止、后端切换或另一次恢复竞争。
+- 看门狗每 5 秒轮询，重启前先记录尝试时间并 `appWarn`；helper 起不来时
+  按冷却节流，不会每个 tick 都重启。首次检查不受冷却影响（`0` 表示
+  尚未尝试）。
+- 新增 7 项纯策略单测（61 项总计）和 3 条接线断言；CI 增加
+  `test-tether-clients` 与 `test-ndk-match` 两步，这两个回归之前只在
+  本地跑。
+
+验证（2026-12-14）：
+
+- 补丁栈 46/46 在干净 `v1.20.4` 树（`5ddc7f0`）上 `git am --3way` 通过，
+  无冲突、无空提交。
+- `RootCapturePolicyTest` 61 项通过；`test-tether-clients` 通过；
+  `test-ndk-match` 21 项通过。
+
 ## root.59 — 只保留 ROOT 捕获补丁（2026-12-14）
 
 root.50–root.58 在 ROOT 捕获之外还带了一批未开 ROOT 也能用的功能（域名

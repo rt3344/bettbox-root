@@ -282,6 +282,64 @@ fun main() {
         RootCapturePolicy.Reload(true, "tun2socks"),
     )
 
+    // Tether-helper watchdog: only a helper the user asked for is restarted,
+    // only while the local capture is alive, and never more often than the
+    // cooldown. Everything else is the main watchdog's job.
+    expect(
+        "tether recovery after the helper exited",
+        RootCapturePolicy.tetherNeedsRecovery(
+            rootMode = true,
+            tetherEnabled = true,
+            localCaptureAlive = true,
+            tetherAlive = false,
+            sinceLastAttemptMs = RootCapturePolicy.TETHER_RETRY_COOLDOWN_MS,
+        ),
+        true,
+    )
+    expect(
+        "tether recovery skips a live helper",
+        RootCapturePolicy.tetherNeedsRecovery(true, true, true, true, 600_000L),
+        false,
+    )
+    expect(
+        "tether recovery skips a disabled preference",
+        RootCapturePolicy.tetherNeedsRecovery(true, false, true, false, 600_000L),
+        false,
+    )
+    expect(
+        "tether recovery skips non-root mode",
+        RootCapturePolicy.tetherNeedsRecovery(false, true, true, false, 600_000L),
+        false,
+    )
+    expect(
+        "tether recovery leaves a dead local capture to the main watchdog",
+        RootCapturePolicy.tetherNeedsRecovery(true, true, false, false, 600_000L),
+        false,
+    )
+    expect(
+        "tether recovery honours the restart cooldown",
+        RootCapturePolicy.tetherNeedsRecovery(
+            true,
+            true,
+            true,
+            false,
+            RootCapturePolicy.TETHER_RETRY_COOLDOWN_MS - 1,
+        ),
+        false,
+    )
+    expect(
+        "tether recovery accepts a shorter cooldown",
+        RootCapturePolicy.tetherNeedsRecovery(
+            true,
+            true,
+            true,
+            false,
+            sinceLastAttemptMs = 15,
+            retryCooldownMs = 10,
+        ),
+        true,
+    )
+
     println("RootCapturePolicyTest: $passed passed, $failures failed")
     if (failures > 0) exitProcess(1)
 }

@@ -62,9 +62,11 @@
 | 0043 | `0043-root-tether-filter-border.patch` | root: outline the tether filter mode selector |
 | 0045 | `0045-root-ipv6-only-backend-fallback.patch` | root: fall back to TUN2SOCKS on IPv6-only networks |
 | 0047 | `0047-root-capture-watchdog.patch` | root: recover from a dead capture helper |
+| 0063 | `0063-root-tether-watchdog.patch` | root: restart a dead tether helper |
 
 root.59 起补丁栈只保留 ROOT 捕获相关改动。0044、0046、0048–0062 已从
-补丁栈删除，编号保留不复用；被删内容见下表「已移除的通用补丁」。
+补丁栈删除，编号保留不复用；被删内容见下表「已移除的通用补丁」。新补丁
+从 0063 起继续递增。
 
 ## 已移除的通用补丁（root.59）
 
