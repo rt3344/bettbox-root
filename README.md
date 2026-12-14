@@ -37,16 +37,18 @@ Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游
   `NETLINK_SOCK_DIAG` 解析原 socket 的 UID（含通配地址绑定的 UDP 和双栈
   IPv4-mapped socket），并用 `uid:<数字 UID>:<令牌>` 认证把原 App 交给核心，
   UID 与 PROCESS-NAME 规则可用。DNS 在 nat OUTPUT 做 IPv4/IPv6 :53 DNAT；
-  IPv6 走核心的 `[::1]` 回环中继，fake-IP 同样生效。内核缺少 ip6tables
-  nat 表时，IPv6 UDP :53 不再 `RETURN` 出捕获链，而是留在 TPROXY 内由
-  hev 当普通 UDP 代理解析——fake-IP 不可用，但查询不会直连泄漏；TCP :53
-  仍由 IPv6 TCP guard 拒绝并回落到 IPv4。
+  IPv6 走核心的 `[::1]` 回环中继，fake-IP 同样生效。UDP :53 只有在该族的
+  nat DNAT 真正安装成功时才 `RETURN` 出捕获链；IPv4 的 REDIRECT/
+  `BETTBOX_DNS` 链或 IPv6 链缺失时，查询留在 TPROXY 内由 hev 当普通 UDP
+  代理解析——fake-IP 不可用，但不会直连泄漏；TCP :53 仍由 IPv6 TCP guard
+  拒绝并回落到 IPv4。
 - **REDIRECT+TPROXY (ROOT)**（`rootModeType=hybrid`）：IPv4 TCP 继续走
   核心的 redir 监听以保留原始五元组和按应用归属，UDP（含 QUIC）与 IPv6
   走 TPROXY；IPv4 TCP 由核心直接归属，UDP/IPv6 由 hev 解析原 socket 的
   UID 后归属。是 REDIRECT 补上 UDP 短板后的混合后端。IPv4 DNS 由
   REDIRECT 链劫持，IPv6 DNS 与 TPROXY 一样 DNAT 到核心的 `[::1]` 中继；
-  缺少 ip6tables nat 表时同样留在 TPROXY 内代理解析，而不是直连。
+  任一 DNAT 缺失（核心 DNS 监听未就绪、内核缺少 ip6tables nat 表等）时，
+  对应族的 UDP :53 留在 TPROXY 内代理解析，而不是直连。
 - **BPF2SOCKS (ROOT)**（`rootModeType=bpf2socks`）：bpf2socks 挂 cgroup
   socket BPF，把 TCP/UDP 重写到本地 SOCKS5 bridge，不依赖 iptables；
   对内核和 BPF/SELinux 要求最高。TCP 与 UDP 都用 SOCKS5

@@ -250,4 +250,18 @@ has nonat "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN
 has nonat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
 has nonat "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 127.0.0.1:15353"
 
+# ------------------------------------------- core DNS listener unavailable
+# waitForDnsListen() timed out, so the app passes empty DNS strings. Neither
+# the IPv4 REDIRECT DNAT nor the IPv6 relay chain exists; UDP/53 must stay
+# marked in TPROXY (hev proxies it) instead of returning to the physical
+# network, which would leak the query in plaintext.
+run_mode nodns
+has nodns "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
+has nodns "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
+has_not_fragment nodns "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN"
+has_not_fragment nodns "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp --dport 53 -j RETURN"
+has_not_fragment nodns "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN"
+has_not_fragment nodns "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53"
+has_not_fragment nodns "ip6tables -w 2 -t nat -N BETTBOX_TUN"
+
 echo "test-root-access: all checks passed"

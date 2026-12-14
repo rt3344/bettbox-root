@@ -31,6 +31,15 @@ int main(int argc, char **argv) {
         setenv("T2S_NO_V6_NAT", "1", 1);
     }
 
+    /*
+     * nodns simulates the core DNS listener still being unavailable when the
+     * capture starts (waitForDnsListen() times out and passes empty strings).
+     * Both DNS DNAT chains stay absent, so the TPROXY mangle chains must not
+     * return :53 to the physical network.
+     */
+    const char *dns = strcmp(mode, "nodns") == 0 ? "" : "127.0.0.1:15353";
+    const char *dns6 = strcmp(mode, "nodns") == 0 ? "" : "[::1]:15353";
+
     char work[] = "/tmp/bettbox-access-XXXXXX";
     if (mkdtemp(work) == NULL) {
         perror("mkdtemp");
@@ -67,9 +76,8 @@ int main(int argc, char **argv) {
         install_capture_rules(4);
         install_capture_rules(6);
     }
-    install_redir_rules("7892", "10123", "127.0.0.1:15353", false);
-    install_tproxy_rules("10123", "7895", "127.0.0.1:15353", "[::1]:15353",
-                         false);
+    install_redir_rules("7892", "10123", dns, false);
+    install_tproxy_rules("10123", "7895", dns, dns6, false);
     install_tether_rules("7896", "127.0.0.1:15353", "deny",
                          "02:11:22:33:44:55");
     install_tether_rules("7896", "127.0.0.1:15353", "allow",

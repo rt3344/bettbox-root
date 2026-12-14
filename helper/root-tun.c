@@ -153,6 +153,12 @@ static unsigned long long g_access_uids[MAX_ACCESS_UIDS];
 static size_t g_access_uid_count;
 static int g_access_mode = 2; /* 2 global, 1 allow, 0 deny (bpf2socks) */
 static bool g_access_loaded;
+/*
+ * Whether the REDIRECT chain really owns the IPv4 :53 DNAT after the last
+ * install_redir_rules(). TPROXY/hybrid must not return DNS to the physical
+ * network when that DNAT is absent; the flag is set fail-closed.
+ */
+static bool g_redir_dns_installed;
 
 static void cleanup_all(void);
 static void cleanup_rules(enum cleanup_scope scope);
@@ -2298,7 +2304,9 @@ static bool install_tproxy6_tcp_guard(const char *uid) {
 static bool install_redir_rules(const char *port, const char *uid,
                                 const char *dns_listen, bool quic_guard) {
     bool ok = true;
+    bool dns_installed = false;
     load_access_config(uid);
+    g_redir_dns_installed = false;
 
     const char *create[] = {"-t", "nat", "-N", REDIR_CHAIN, NULL};
     run_iptables(4, create);
@@ -2363,6 +2371,12 @@ static bool install_redir_rules(const char *port, const char *uid,
         if (!dns_ok) {
             log_msg("cannot install all DNS redirect rules");
         }
+        /*
+         * With no captured UIDs there is nothing to hijack. A non-empty
+         * selection and a usable listener are both required before TPROXY
+         * may return :53 to the physical network.
+         */
+        dns_installed = dns_ok && g_access_range_count > 0;
     } else {
         log_msg("DNS listen address unusable, DNS is not redirected: %s",
                 dns_listen == NULL ? "(null)" : dns_listen);
@@ -2391,7 +2405,9 @@ static bool install_redir_rules(const char *port, const char *uid,
     if (nat_batched && run_iptables_batch(&nat_batch, 4, "nat") != 0) {
         log_msg("cannot install REDIRECT rules");
         ok = false;
+        dns_installed = false;
     }
+    g_redir_dns_installed = dns_installed;
 
     /* UDP 443 (QUIC) and the IPv6 fallback guard belong to pure REDIRECT.
      * The hybrid/TPROXY backends proxy UDP 443 through TPROXY, so a QUIC
@@ -2810,13 +2826,18 @@ static bool install_dns6_chain(const char *uid, const char *dns_listen,
  * REDIRECT chain. IPv6 DNS is always installed here: IPv6 has no REDIRECT
  * path, and the core exposes a loopback relay for exactly this DNAT.
  *
- * [dns6_hijack] reports whether that IPv6 DNAT is active, so the caller can
- * keep UDP/53 in its own capture path when the chain could not be installed.
+ * [dns4_hijack]/[dns6_hijack] report whether the matching DNAT is really
+ * active, so the caller can keep UDP/53 in its own capture path when the
+ * chain could not be installed.
  */
 static bool install_backend_dns(const char *uid, const char *dns_listen,
                                 const char *dns6_listen, bool dns_chain,
-                                bool *dns6_hijack) {
+                                bool *dns4_hijack, bool *dns6_hijack) {
     bool ok = true;
+    bool v4_ok = false;
+    if (dns4_hijack != NULL) {
+        *dns4_hijack = false;
+    }
     if (dns6_hijack != NULL) {
         *dns6_hijack = false;
     }
@@ -2824,13 +2845,29 @@ static bool install_backend_dns(const char *uid, const char *dns_listen,
         if (dns_listen != NULL && dns_listen[0] != '\0') {
             if (!install_dns_chain(4, uid, dns_listen)) {
                 ok = false;
+            } else {
+                v4_ok = true;
             }
+            /*
+             * Pure TPROXY also ran install_redir_rules() for its TCP half,
+             * which installs the same :53 DNAT in the REDIRECT chain. Either
+             * chain is enough to keep IPv4 DNS out of the physical path.
+             */
+            v4_ok = v4_ok || g_redir_dns_installed;
         } else {
             log_msg("DNS listen address unusable, DNS is not redirected");
             ok = false;
         }
     } else {
         log_msg("DNS left to the REDIRECT chain");
+        /*
+         * The caller ran install_redir_rules() first. Only trust its DNS
+         * DNAT when that call actually installed the per-UID rules.
+         */
+        v4_ok = g_redir_dns_installed;
+    }
+    if (dns4_hijack != NULL) {
+        *dns4_hijack = v4_ok;
     }
 
     bool v6_ok = install_dns6_chain(uid, dns_listen, dns6_listen);
@@ -2885,14 +2922,19 @@ static bool install_tproxy_rules(const char *uid, const char *port,
     load_access_config(uid);
 
     /*
-     * Resolve the IPv6 DNS path before the v6 mangle chain is built. UDP/53
-     * may only be returned to the physical network when the nat DNAT to the
-     * core relay is really installed; otherwise the query would leave the
-     * device unproxied on kernels without the ip6tables nat table.
+     * Resolve the DNS paths before the mangle chains are built. UDP/53 may
+     * only be returned to the physical network when the matching nat DNAT
+     * is really installed; otherwise the query would leave the device
+     * unproxied. This applies to IPv4 (REDIRECT/BETTBOX_DNS chain) and IPv6
+     * (kernels commonly lack the ip6tables nat table) alike.
      */
+    bool dns4_hijack = false;
     bool dns6_hijack = false;
-    bool dns_ok = install_backend_dns(uid, dns_listen, dns6_listen, dns_chain,
-                                      &dns6_hijack);
+    install_backend_dns(uid, dns_listen, dns6_listen, dns_chain,
+                        &dns4_hijack, &dns6_hijack);
+    if (!dns4_hijack) {
+        log_msg("IPv4 DNS DNAT unavailable; UDP/53 stays in TPROXY");
+    }
     if (!dns6_hijack) {
         log_msg("IPv6 DNS DNAT unavailable; UDP/53 stays in TPROXY");
     }
@@ -2927,12 +2969,18 @@ static bool install_tproxy_rules(const char *uid, const char *port,
                               v4_return_dst[i], "-j", "RETURN", NULL};
         run_iptables(4, args);
     }
-    const char *dns_udp[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p", "udp",
-                             "--dport", "53", "-j", "RETURN", NULL};
-    const char *dns_tcp[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p", "tcp",
-                             "--dport", "53", "-j", "RETURN", NULL};
-    run_iptables(4, dns_udp);
-    run_iptables(4, dns_tcp);
+    /* When the nat DNAT is active it owns IPv4 DNS; return :53 here so the
+     * query is not also marked for the transparent listener. Without the
+     * DNAT the query would leave the device directly, so leave it marked:
+     * hev proxies it like any other UDP flow instead. */
+    if (dns4_hijack) {
+        const char *dns_udp[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p",
+                                 "udp", "--dport", "53", "-j", "RETURN", NULL};
+        const char *dns_tcp[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p",
+                                 "tcp", "--dport", "53", "-j", "RETURN", NULL};
+        run_iptables(4, dns_udp);
+        run_iptables(4, dns_tcp);
+    }
 
     /*
      * Only the UIDs selected by access control are marked. A global mark
@@ -3128,13 +3176,23 @@ static bool install_tproxy_rules(const char *uid, const char *port,
         if (!dns_chain) {
             /* install_redir_rules() owns v4 DNS in this mode; IPv6 uses the
              * relay DNAT when it exists and otherwise stays in TPROXY. */
-            dns_state = dns6_hijack ? "redirect" : "redirect+v6tproxy";
-        } else if (dns_ok && dns_listen != NULL && dns_listen[0] != '\0') {
+            if (dns4_hijack && dns6_hijack) {
+                dns_state = "redirect";
+            } else if (dns4_hijack) {
+                dns_state = "redirect+v6tproxy";
+            } else if (dns6_hijack) {
+                dns_state = "redirect+v4tproxy";
+            } else {
+                dns_state = "redirect+v4/v6tproxy";
+            }
+        } else if (dns4_hijack && dns6_hijack) {
             dns_state = "on";
-        } else if (!dns6_hijack) {
-            dns_state = "tproxy";
+        } else if (dns4_hijack) {
+            dns_state = "v6tproxy";
+        } else if (dns6_hijack) {
+            dns_state = "v4tproxy";
         } else {
-            dns_state = "off";
+            dns_state = "tproxy";
         }
         log_msg("tproxy rules installed: udp v4/v6, tcp v6 reset mark=%s "
                 "port=%s pre=on dns=%s",
