@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Host regression for the TPROXY/hybrid IPv6 DNS DNAT chain.
+# Host regression for the TUN/TPROXY/hybrid IPv6 DNS DNAT chains.
 #
 # Compiles helper/tests/dns6-rules-test.c (which includes root-tun.c so the
 # static rule builder is visible) and runs the real install_backend_dns()
@@ -115,5 +115,21 @@ run_mode redirwild
 has redirwild "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination 127.0.0.1:15353"
 has redirwild "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10124-4294967294 -j DNAT --to-destination 127.0.0.1:15353"
 has_not redirwild "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination [::]"
+
+# TUN (ROOT) passes the in-tunnel fake DNS addresses from the core options
+# without a port. root.42's strict host:port parser rejected both, so the TUN
+# DNS chain was never installed and fake-IP / IPv6 DNS silently bypassed the
+# proxy. The DNAT must keep the matched :53.
+run_mode tun
+has tun "iptables -w 2 -t nat -N BETTBOX_TUN"
+has tun "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination 198.51.100.2:53"
+has tun "iptables -w 2 -t nat -A BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 10124-4294967294 -j DNAT --to-destination 198.51.100.2:53"
+has tun "ip6tables -w 2 -t nat -N BETTBOX_TUN"
+has tun "ip6tables -w 2 -t nat -A BETTBOX_TUN -d ::1/128 -j RETURN"
+has tun "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination [fdfe:dcba:9876::2]:53"
+has tun "ip6tables -w 2 -t nat -A BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 10124-4294967294 -j DNAT --to-destination [fdfe:dcba:9876::2]:53"
+
+# Bare/portless, bracketed, wildcard and cross-family forms.
+T2S_LOG="$TMP/log" "$TMP/dns6-test" dest || fail dest "dns_destination checks failed"
 
 echo "test-root-dns6: all checks passed"

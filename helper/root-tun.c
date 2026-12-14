@@ -1949,9 +1949,12 @@ static bool wait_for_redir_port(int port, int timeout_ms) {
 
 /*
  * The core DNS server may listen on a wildcard or dual-stack address
- * (0.0.0.0, [::], or a bare port). A local DNAT must target a concrete
- * address of the chain's family, so wildcards are rewritten to the loopback
- * address of that family. Returns false when the value is unusable.
+ * (0.0.0.0, [::], or a bare port), while the TUN backend passes the
+ * in-tunnel fake DNS address without a port ("198.51.100.2",
+ * "fdfe:dcba:9876::2"). A local DNAT must target a concrete address of the
+ * chain's family, so wildcards are rewritten to the loopback address of that
+ * family. An omitted port keeps the :53 matched by every caller.
+ * Returns false when the value is unusable.
  */
 static bool dns_destination(int family, const char *listen, char *out,
                             size_t out_size) {
@@ -1961,24 +1964,52 @@ static bool dns_destination(int family, const char *listen, char *out,
     char copy[128];
     snprintf(copy, sizeof(copy), "%s", listen);
     char *host = copy;
-    char *port = strrchr(copy, ':');
-    if (port == NULL) {
-        return false;
+    char *port = NULL;
+    long port_value = 53;
+
+    if (copy[0] == '[') {
+        /* "[host]" (bare, TUN form) or the core's "[host]:port". */
+        char *close = strchr(copy, ']');
+        if (close == NULL) {
+            return false;
+        }
+        *close = '\0';
+        host = copy + 1;
+        if (close[1] == ':') {
+            port = close + 2;
+        } else if (close[1] != '\0') {
+            return false;
+        }
+    } else {
+        /*
+         * Parse a bare literal as a whole address before looking for a port:
+         * the TUN fake-DNS address has no port, and an IPv6 literal contains
+         * colons that must not be mistaken for one. The core reports a v6
+         * host:port in the bracketed form handled above.
+         */
+        bool literal;
+        if (family == 4) {
+            struct in_addr v4;
+            literal = inet_pton(AF_INET, copy, &v4) == 1;
+        } else {
+            struct in6_addr v6;
+            literal = inet_pton(AF_INET6, copy, &v6) == 1;
+        }
+        if (!literal && strcmp(copy, "::") == 0) {
+            /* Dual-stack wildcard without a port. */
+            literal = family == 4;
+        }
+        if (!literal) {
+            port = strrchr(copy, ':');
+            if (port != NULL) {
+                *port++ = '\0';
+            }
+        }
     }
-    *port++ = '\0';
-    if (port[0] == '\0') {
-        return false;
-    }
-    long port_value;
-    if (!parse_int(port, 1, 65535, &port_value)) {
+    if (port != NULL && !parse_int(port, 1, 65535, &port_value)) {
         return false;
     }
 
-    size_t host_len = strlen(host);
-    if (host_len >= 2 && host[0] == '[' && host[host_len - 1] == ']') {
-        host[host_len - 1] = '\0';
-        host++;
-    }
     if (family == 4) {
         struct in_addr v4;
         if (strcmp(host, "0.0.0.0") == 0 || strcmp(host, "::") == 0 ||

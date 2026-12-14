@@ -8,7 +8,10 @@ Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游
 
 - **TUN (ROOT)**（`rootModeType=tun`，推荐）：root helper 创建
   `/dev/net/tun`，通过 Unix socket + `SCM_RIGHTS` 把 fd 交给 App 进程内的
-  Clash 核心。核心自己的 TUN 栈、fake-IP、DNS 劫持和规则全部复用；连接
+  Clash 核心。核心自己的 TUN 栈、fake-IP、DNS 劫持和规则全部复用；helper
+  在 nat OUTPUT 把 IPv4/IPv6 的 :53 DNAT 到隧道内的 fake DNS 地址
+  （`198.51.100.2` / `fdfe:dcba:9876::2`，不带端口时按 :53 处理），核心
+  TUN 栈据此返回 fake-IP；连接
   列表的进程/应用图标也通过 root shell 读取 `/proc/net` 的 UID 映射还原。
   查找先按完整四元组匹配，再按源地址/端口兜底；TIME_WAIT 等 inode 0 的
   死行会被跳过，绑定 `0.0.0.0`/`::` 的 UDP（QUIC 常见）按本地端口归属。
