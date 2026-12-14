@@ -29,6 +29,16 @@ for cmd in iptables ip6tables; do
   cat > "$TMP/bin/$cmd" <<'EOF'
 #!/bin/sh
 name=$(basename "$0")
+# A chain hook accepted with exit 0 but never written leaves every DNS rule
+# in the chain unreachable; the root.80 -C verification must catch it.
+case " $* " in
+  *" -A OUTPUT -j BETTBOX_T2S_DNS "*) hook=1 ;;
+  *" -A OUTPUT -j BETTBOX_T2S_DNS6 "*) hook=1 ;;
+  *) hook=0 ;;
+esac
+if [ "$hook" = 1 ] && [ "${T2S_SILENT_HOOK:-0}" = 1 ]; then
+  exit 0
+fi
 printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
 # Answer -C probes from the rules the stubs actually accepted. A DNAT that
 # returned 0 but was never written (T2S_SILENT_DNAT) is reported absent,
@@ -97,7 +107,8 @@ chmod +x "$TMP/bin/ip"
 awk '/^case "\$\{1:-\}" in/{exit} {print}' "$SCRIPT" > "$TMP/functions.sh"
 
 run_case() {
-  local name=$1 dns=$2 dns6=$3 action=${4:-install_dns_rules} silent=${5:-0} rc=0
+  local name=$1 dns=$2 dns6=$3 action=${4:-install_dns_rules} silent=${5:-0} \
+    hook=${6:-0} rc=0
   : > "$TMP/log"
   : > "$TMP/work/root.log"
   {
@@ -108,8 +119,8 @@ run_case() {
     printf "BB_DNS6='%s'\n" "$dns6"
     echo "$action"
   } > "$TMP/case.sh"
-  T2S_LOG="$TMP/log" T2S_SILENT_DNAT="$silent" PATH="$TMP/bin:$PATH" \
-    sh "$TMP/case.sh" || rc=$?
+  T2S_LOG="$TMP/log" T2S_SILENT_DNAT="$silent" T2S_SILENT_HOOK="$hook" \
+    PATH="$TMP/bin:$PATH" sh "$TMP/case.sh" || rc=$?
   printf '%s\n' "$name"
   return "$rc"
 }
@@ -209,10 +220,27 @@ grep -q 'cannot verify IPv6 DNS :53 redirect' "$TMP/work/root.log" || {
   exit 1
 }
 
+# The chain can be created and the DNAT rules accepted, but the OUTPUT jump
+# silently dropped: nothing ever reaches the chain. install_dns_rules must
+# fail instead of reporting fake-IP enabled.
+if run_case "silent hooks" "127.0.0.1:15353" "[::1]:15353" install_dns_rules 0 1; then
+  echo "FAIL [silent hooks]: install_dns_rules accepted an unhooked DNS chain" >&2
+  cat "$TMP/log" >&2
+  exit 1
+fi
+assert_has "silent hooks" '^iptables .* -C OUTPUT -j BETTBOX_T2S_DNS$'
+assert_has "silent hooks" '^ip6tables .* -C OUTPUT -j BETTBOX_T2S_DNS6$'
+assert_not "silent hooks" '^RESTORE '
+grep -q 'DNS chain is not hooked into OUTPUT' "$TMP/work/root.log" || {
+  echo "FAIL [silent hooks]: missing chain-hook error" >&2
+  cat "$TMP/work/root.log" >&2
+  exit 1
+}
+
 # do_up() must propagate that failure: no ready file, an error status for
 # the app, and the half-installed rules removed before it exits.
 run_dns_up() {
-  local name=$1 silent=$2 rc=0
+  local name=$1 silent=$2 hook=${3:-0} rc=0
   : > "$TMP/log"
   : > "$TMP/work/root.log"
   rm -f "$TMP/work/root-t2s.ready" "$TMP/work/root.status"
@@ -225,8 +253,8 @@ run_dns_up() {
     echo "BB_DNS6='[::1]:15353'"
     echo "do_up bbtun0"
   } > "$TMP/case.sh"
-  T2S_LOG="$TMP/log" T2S_SILENT_DNAT="$silent" PATH="$TMP/bin:$PATH" \
-    sh "$TMP/case.sh" || rc=$?
+  T2S_LOG="$TMP/log" T2S_SILENT_DNAT="$silent" T2S_SILENT_HOOK="$hook" \
+    PATH="$TMP/bin:$PATH" sh "$TMP/case.sh" || rc=$?
   printf '%s\n' "$name"
   return "$rc"
 }
@@ -243,6 +271,22 @@ fi
 grep -q 'ERROR: cannot verify DNS :53 redirect; refusing to start TUN2SOCKS' \
   "$TMP/work/root.status" || {
   echo "FAIL [up silent dnats]: missing root.status error" >&2
+  cat "$TMP/work/root.status" 2>/dev/null >&2
+  exit 1
+}
+
+if run_dns_up "up silent hooks" 0 1; then
+  echo "FAIL [up silent hooks]: do_up accepted an unhooked DNS chain" >&2
+  cat "$TMP/log" >&2
+  exit 1
+fi
+[ ! -e "$TMP/work/root-t2s.ready" ] || {
+  echo "FAIL [up silent hooks]: ready file written after hook failure" >&2
+  exit 1
+}
+grep -q 'ERROR: cannot verify DNS :53 redirect; refusing to start TUN2SOCKS' \
+  "$TMP/work/root.status" || {
+  echo "FAIL [up silent hooks]: missing root.status error" >&2
   cat "$TMP/work/root.status" 2>/dev/null >&2
   exit 1
 }

@@ -19,6 +19,13 @@ printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
 # probes are answered from the -A lines that were actually accepted, so the
 # kernel-verification path in install_dns_chain() can be exercised here too.
 case " $* " in
+  *" -C OUTPUT -j "*)
+    # The chain hook is verified after it is installed; answer from the
+    # accepted -A OUTPUT line so the normal path still reaches the DNAT rules.
+    probe=$(printf '%s' "$*" | sed 's/ -C / -A /')
+    if grep -Fqx -- "$name $probe" "$T2S_LOG"; then exit 0; fi
+    exit 1
+    ;;
   *" -C "*)
     case " $* " in
       *" --dport 53 "*" -j DNAT "*)

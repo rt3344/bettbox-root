@@ -1757,6 +1757,19 @@ static bool install_dns_chain(int family, const char *uid,
         return true;
     }
 
+    /*
+     * The DNAT rules are useless if the chain itself was never hooked into
+     * OUTPUT. Some iptables builds accept the `-A OUTPUT -j` jump with exit
+     * 0 and drop it, leaving a fully populated chain that is never visited;
+     * verify the hook in the kernel before trusting the hijack.
+     */
+    const char *check_hook[] = {"-t", "nat", "-C", "OUTPUT", "-j",
+                                CHAIN_NAME, NULL};
+    if (run_iptables(family, check_hook) != 0) {
+        log_msg("DNS chain hook verification failed (family=%d)", family);
+        return false;
+    }
+
     bool ok = true;
     struct batch_file batch;
     bool batched = batch_open(&batch, "iptables-dns");

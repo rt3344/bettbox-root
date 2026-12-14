@@ -1,0 +1,61 @@
+From aabe8d49ba1f270836684dd05f6a5e7585355857 Mon Sep 17 00:00:00 2001
+From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 19:45:09 +0000
+Subject: [PATCH] root: verify the TUN2SOCKS DNS chain is hooked into OUTPUT
+
+The DNAT rules can all be present in BETTBOX_T2S_DNS while the OUTPUT jump that reaches the chain was accepted with exit 0 and silently dropped. Probe OUTPUT -j for the active family before committing the rule batch and refuse to start when it is absent; an empty access list still skips the check and succeeds.
+---
+ android/app/src/main/assets/root/tun2socks.sh | 23 +++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
+index d232b16..793057d 100644
+--- a/android/app/src/main/assets/root/tun2socks.sh
++++ b/android/app/src/main/assets/root/tun2socks.sh
+@@ -325,6 +325,20 @@ remove_dns_rules() {
+   remove_dns_rules_v6
+ }
+ 
++# The DNAT rules only run if the per-family chain is reachable from OUTPUT.
++# Some iptables builds accept `-A OUTPUT -j <chain>` with exit 0 and drop it,
++# leaving the chain full of rules that never execute. Check the hook only when
++# captured UIDs exist; an empty access list has nothing to redirect.
++verify_dns_hook() {
++  family="$1"
++  chain="$2"
++  if [ "$family" = 6 ]; then
++    ip6tables -w 2 -t nat -C OUTPUT -j "$chain" 2>/dev/null
++  else
++    iptables -w 2 -t nat -C OUTPUT -j "$chain" 2>/dev/null
++  fi
++}
++
+ # DNAT :53 only for the UIDs selected by access control. The VPN path lets
+ # `addAllowedApplication`/`addDisallowedApplication` decide whose DNS is
+ # captured; root capture has to apply the same list to the nat chain.
+@@ -355,6 +369,11 @@ install_dns_ranges() {
+       batch_cleanup
+       return 2
+     fi
++    if ! verify_dns_hook "$family" "$chain"; then
++      batch_cleanup
++      log "DNS chain is not hooked into OUTPUT (family=$family); fake-IP is not available in TUN2SOCKS"
++      return 1
++    fi
+     printf 'COMMIT\n' >> "$BATCH_PATH"
+     run_restore_batch "$family" || return 1
+   else
+@@ -382,6 +401,10 @@ install_dns_ranges() {
+       count=$((count + 1))
+     done < "$ACCESS_RANGES"
+     [ "$count" -gt 0 ] || return 2
++    if ! verify_dns_hook "$family" "$chain"; then
++      log "DNS chain is not hooked into OUTPUT (family=$family); fake-IP is not available in TUN2SOCKS"
++      return 1
++    fi
+   fi
+ 
+   # Some iptables builds accept the restore file (or each -A) with exit 0 but
+-- 
+2.56.1
+

@@ -115,6 +115,13 @@ if [ -n "$T2S_SILENT_DNAT" ]; then
     *" -A "*" -j DNAT "*) exit 0 ;;
   esac
 fi
+# Simulate the DNS chain being created and filled, but the OUTPUT hook being
+# accepted with exit 0 and never installed: the chain is unreachable.
+if [ -n "$T2S_SILENT_HOOK" ]; then
+  case " $* " in
+    *" -A OUTPUT -j BETTBOX_TUN "*) exit 0 ;;
+  esac
+fi
 # Simulate a filter chain that cannot be created or hooked. The commands are
 # not recorded, so the builder's -C probes keep reporting the chain absent.
 if [ -n "$T2S_NO_QUIC" ]; then
@@ -673,5 +680,19 @@ has tunsilentnat "iptables -w 2 -t nat -C BETTBOX_TUN -p udp --dport 53 -m owner
 has tunsilentnat "ip6tables -w 2 -t nat -C BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination [fdfe:dcba:9876::2]:53"
 has_not_fragment tunsilentnat "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT"
 has_not_fragment tunsilentnat "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT"
+
+# ---------------------------------- TUN(ROOT) DNS chain not hooked into OUTPUT
+# A chain full of DNAT rules is invisible if the OUTPUT jump was accepted but
+# silently dropped. The helper must verify the hook, not just the DNAT rule,
+# or it writes ready while captured DNS never enters the fake-DNS chain.
+run_mode tunnohook
+err_has tunnohook "DNS chain hook verification failed (family=4)"
+err_has tunnohook "DNS chain hook verification failed (family=6)"
+err_has tunnohook "TUN IPv4 DNS hijack incomplete; refusing to start"
+err_has tunnohook "TUN IPv6 DNS hijack incomplete; refusing to start"
+has tunnohook "iptables -w 2 -t nat -C OUTPUT -j BETTBOX_TUN"
+has tunnohook "ip6tables -w 2 -t nat -C OUTPUT -j BETTBOX_TUN"
+has_not_fragment tunnohook "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT"
+has_not_fragment tunnohook "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT"
 
 echo "test-root-access: all checks passed"
