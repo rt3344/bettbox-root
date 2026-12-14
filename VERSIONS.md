@@ -190,6 +190,24 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.87（2026-12-14），tag `root.87`：
+
+- nat 链 `BETTBOX_REDIR` 的 TCP REDIRECT 不再只探测第一个捕获区间：
+  逐条回退会为每个区间单独调用 iptables；后一个区间的 REDIRECT 被以 0
+  接受却静默丢弃时，首个区间的探测仍然通过，该应用的 TCP 直接走物理
+  网络，完全绕过代理。现在用一次 `iptables -t nat -S BETTBOX_REDIR`
+  读取链，要求每个区间都有 `-j REDIRECT --to-ports <端口>`，缺失时
+  点名区间并拒绝启动；纯 REDIRECT 与 hybrid/TPROXY 的 IPv4 TCP 半边
+  都覆盖。
+- 新增 `redirtcprange` 场景主机回归；root.86 helper 在新断言上失败；
+  iptables stub 支持按区间静默丢弃 REDIRECT。
+- full `Bettbox-1.20.4-root.87-arm64-v8a.apk`，49082946 B，sha256
+  `4e368a63e314525bc445b655e543724b7fd75125159929896aeb37b379b6a620`
+- slim `Bettbox-1.20.4-root.87-arm64-v8a-slim.apk`，49133313 B，sha256
+  `9860332ff4069a21a208133818d27c7d349849148d27dd23e6f8dbb5c6af0e35`
+- versionCode `2026120988`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 22:15:35 / 22:15:41 UTC 分别发送 full 与 slim。
+
 root.86（2026-12-14），tag `root.86`：
 
 - 纯 REDIRECT 的 QUIC（UDP/443）拒绝链与 IPv6 守卫不再只探测第一个

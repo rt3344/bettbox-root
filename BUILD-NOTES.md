@@ -2269,6 +2269,45 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.87 — TCP REDIRECT 的每个捕获区间都要在内核里（2026-12-14）
+
+root.86 复核了 filter 链里的 QUIC 与 IPv6 拒绝规则，但 nat 链的
+`BETTBOX_REDIR` TCP REDIRECT 仍只用 `-C` 探测第一个捕获区间。逐条
+回退会为每个区间单独调用 iptables；后一个区间的 REDIRECT 被以 0 接受
+却静默丢弃时，首个区间的探测仍然通过，该应用的 TCP 直接走物理网络，
+完全绕过代理。
+
+实现：
+
+- `helper/root-tun.c`：新增 `tcp_redirect_ranges_present()`，用一次
+  `iptables -w 2 -t nat -S BETTBOX_REDIR` 读取链，要求每个捕获区间都
+  有 `-p tcp ... --uid-owner <range> -j REDIRECT --to-ports <port>`；
+  缺失时点名区间并让 `install_redir_rules()` 返回 false。
+- 该复核位于 `install_redir_rules()` 末尾，纯 REDIRECT 与
+  hybrid/TPROXY 的 IPv4 TCP 半边都覆盖；失败日志
+  `REDIRECT rule verification failed` 后由调用方拒绝启动或回退。
+- 测试：`test-root-access.sh` 新增 `redirtcprange`（只丢第二个区间的
+  TCP REDIRECT），iptables / iptables-restore stub 支持按区间静默丢弃
+  该规则。
+
+验证（2026-12-14）：
+
+- 红测：root.86 helper（`baf0323`）上 `redirtcprange` 失败
+  （`install_redir_rules accepted a partially missing TCP redirect`）；
+  root.87 上通过，日志点名 `range=10103-10103`。root.86 的
+  `redirquicrange` / `redir6rejectrange` 继续通过。
+- 全量 11 项主机回归全部通过；修改的测试脚本 shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过（sha256 `8cefa32e4723c417507bdf5d95f00b05642fe731d1017efcad6bcef50002542c`）。
+- CI run `49404384705`（head `654b1ae`）全绿：check job `22:04:51 → 22:04:53 UTC`；
+  build job `22:04:55 → 22:14:17（9m22s）`。
+- 产物复检：full `49082946` B，sha256 `4e368a63e314525bc445b655e543724b7fd75125159929896aeb37b379b6a620`；
+  slim `49133313` B，sha256 `9860332ff4069a21a208133818d27c7d349849148d27dd23e6f8dbb5c6af0e35`；versionName
+  `1.20.4-root.87`，versionCode `2026120988`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `7c3e114f42d33ccf35eca3f8c05a59c930337a882a6bc421c24c0e2f1a324d9d`。
+- bot5 于 `22:15:35 / 22:15:41 UTC` 分别发送 full 与 slim。
+
 ## root.86 — 每个捕获区间的拒绝规则都要在内核里（2026-12-14）
 
 root.85 让 DNS DNAT 复核了每个捕获区间，但纯 REDIRECT 的 QUIC
