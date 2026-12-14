@@ -84,15 +84,26 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - uses: android-actions/setup-android@v3
-
       - name: Install Android NDK and build tools
         run: |
-          yes | sdkmanager --install \
+          # The runner image already ships the SDK; android-actions/setup-android
+          # still tries to install the retired "tools" package and fails.
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          sdkmanager_bin=$(command -v sdkmanager || true)
+          if [ -z "$sdkmanager_bin" ]; then
+            sdkmanager_bin=$(ls "$ANDROID_SDK_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -1)
+          fi
+          [ -n "$sdkmanager_bin" ] || { echo "sdkmanager not found" >&2; exit 1; }
+          yes | "$sdkmanager_bin" --install \
             "ndk;28.2.13676358" \
             "cmake;3.22.1" \
             "platforms;android-36" \
             "build-tools;36.0.0" >/dev/null
+          {
+            echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+            echo "ANDROID_HOME=$ANDROID_SDK_ROOT"
+            echo "ANDROID_NDK=$ANDROID_SDK_ROOT/ndk/28.2.13676358"
+          } >> "$GITHUB_ENV"
 
       - uses: subosito/flutter-action@v2
         with:
@@ -135,7 +146,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          export ANDROID_NDK="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
+          export ANDROID_NDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/ndk/28.2.13676358"
           git config --global user.name "BettboxRoot CI"
           git config --global user.email "bettbox-root@users.noreply.github.com"
           scripts/build.sh
