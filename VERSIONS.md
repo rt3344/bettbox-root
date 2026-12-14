@@ -69,10 +69,11 @@
 | 0066 | `0066-root-tether-filter-highlight.patch` | root: match the tether filter selector highlight to its rounded border |
 | 0067 | `0067-root-t2s-dns-verify.patch` | root: fail TUN2SOCKS when the DNS :53 DNAT is not installed |
 | 0068 | `0068-root-t2s-dns-hook-verify.patch` | root: verify the TUN2SOCKS DNS chain is hooked into OUTPUT |
+| 0069 | `0069-root-t2s-ipv6-rules-failclose.patch` | root: fail TUN2SOCKS when IPv6 policy rules cannot be installed |
 
 root.59 起补丁栈只保留 ROOT 捕获相关改动。root.72 按运营者反馈恢复了
 0044（订阅热重载顶部进度条）；其余 0046、0048–0062 仍从补丁栈删除，
-编号保留不复用，被删内容见下表「已移除的通用补丁」。新补丁从 0068 起
+编号保留不复用，被删内容见下表「已移除的通用补丁」。新补丁从 0069 起
 继续递增。
 
 ## 已移除的通用补丁（root.59）
@@ -184,6 +185,21 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.81（2026-12-14），tag `root.81`：
+
+- TUN (ROOT) 与 TUN2SOCKS 在 IPv6 捕获路由之外再校验 per-UID
+  `ip -6 rule ... uidrange`：批量与逐条回退都失败时不再写 ready/启动，
+  由捕获策略回退下一后端；否则选中的应用 UID 会落回 netd 的物理 IPv6
+  默认路由，绕过隧道。
+- 新增 `rules` 场景主机回归（TUN helper 与 `tun2socks.sh` 两侧）；
+  root.80 helper 与脚本在新断言上分别失败。
+- full `Bettbox-1.20.4-root.81-arm64-v8a.apk`，49080910 B，sha256
+  `fee413c2b421d8d13914a6f08bcd76ad01262994db1d81e589e9fb5e8d1e6102`
+- slim `Bettbox-1.20.4-root.81-arm64-v8a-slim.apk`，49133313 B，sha256
+  `e5a832cdb29f4a661cfa5f890e74f17b90dfdacea6ddce68a09688bd07df4639`
+- versionCode `2026120982`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 20:23:32 / 20:23:38 UTC 分别发送 full 与 slim。
 
 root.80（2026-12-14），tag `root.80`：
 

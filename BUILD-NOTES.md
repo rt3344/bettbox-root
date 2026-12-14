@@ -2269,6 +2269,60 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.81 — IPv6 捕获规则装不进内核时拒绝启动（2026-12-14）
+
+root.64 把 TUN 与 TUN2SOCKS 的 IPv6 默认路由和捕获规则拆开：路由失败时
+仍安装规则并向捕获表写 `unreachable default`。但两处都只把 IPv6 捕获规则
+（`ip -6 rule ... uidrange ... lookup 100`）的失败记进日志：TUN helper
+继续写 `root-tun.ready`，TUN2SOCKS 的 `do_up` 继续写 `root-t2s.ready`。
+如果 `ip -6 rule add` 被拒绝（批量与逐条回退都失败），捕获表根本不会被
+选中，选中的应用 UID 落回 netd 的物理 IPv6 默认路由，流量绕过隧道泄漏，
+而界面仍显示后端运行中。
+
+实现：
+
+- `helper/root-tun.c`：`install_routes()` 记录 IPv6 捕获规则的安装结果；
+  失败时日志改为 `IPv6 capture rules not installed; refusing to start`，
+  返回值与 DNS 校验结果相与。`cmd_run()` 的失败消息改为
+  `cannot install or verify TUN capture rules; refusing to start`，在写
+  `root-tun.ready` 前 `fail()`，由 `RootCapturePolicy.attemptOrder` 回退
+  下一后端。
+- `patches/0069-root-t2s-ipv6-rules-failclose.patch`（`tun2socks.sh`）：
+  `do_up` 在路由成功和 `unreachable default` 两条路径上，
+  `install_access_rules 6` 失败时不再只记日志，而是
+  `fail "cannot install IPv6 policy rules (uidrange)"`；`do_down` 删除
+  已部分安装的规则，App 读取 `root.status` 后回退。
+- `helper/tests/ipv6-failclose-test.c`：新增 `rules` 模式
+  （`TEST_FAIL6_RULES` 让 `ip -6 -batch` 与逐条 `ip -6 rule add` 都失败），
+  断言 `install_routes()` 返回 false 且日志记录拒绝启动。
+- `scripts/test-root-ipv6-failclose.sh`：新增 `T2S_FAIL_V6_RULES` 与
+  `rules` 场景，断言 `do_up` 失败、不写 ready、`root.status` 记录错误，
+  同时逐条回退仍被尝试。
+- README 的 TUN/TUN2SOCKS 段落、DNS 失效保护说明与访问控制段补充 IPv6
+  捕获规则 fail-close；VERSIONS 增加 0069 索引。
+
+验证（2026-12-14）：
+
+- 红测：root.80 的 helper 上 `rules` 模式失败
+  （`install_routes accepted missing IPv6 capture rules`）；root.80 的
+  `tun2socks.sh` 上 `rules` 场景失败
+  （`do_up accepted missing IPv6 policy rules`）。root.81 上两者通过。
+- `test-root-dns6`、`test-root-ipv6-failclose`、`test-rule-batching`、
+  `test-root-capture-policy`、`test-root-uid`、`test-tether-clients`、
+  `test-stale-listener`、`test-tether-sysctl`、`test-tun2socks-dns`、
+  `test-tun2socks-batch`、`test-root-access` 全部通过；修改的测试脚本
+  shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过（sha256 `ec64aaaff3f6d58d35a42c230c63e2b5f1371e4b4fa9087d212e4b92c175450e`）。
+- CI run `49382161134`（head `a4e21b7`）全绿：check job `20:13:46 → 20:13:50 UTC`；
+  build job `20:13:53 → 20:22:53（9m0s）`。
+- 产物复检：full `49080910` B，sha256 `fee413c2b421d8d13914a6f08bcd76ad01262994db1d81e589e9fb5e8d1e6102`；
+  slim `49133313` B，sha256 `e5a832cdb29f4a661cfa5f890e74f17b90dfdacea6ddce68a09688bd07df4639`；versionName
+  `1.20.4-root.81`，versionCode `2026120982`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `08809ce2e8c623edbc2b7c1acf1fed509a602836a20498f2b3563c6d91f3ba9c`。
+- bot5 于 `20:23:32 / 20:23:38 UTC` 分别发送 full 与 slim。
+
 ## root.80 — fake-DNS 链没挂进 OUTPUT 时拒绝启动（2026-12-14）
 
 root.79 校验了 `BETTBOX_TUN` / `BETTBOX_T2S_DNS` 里的 `:53` DNAT 规则本身，
