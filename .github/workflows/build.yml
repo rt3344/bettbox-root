@@ -140,6 +140,18 @@ jobs:
           git config --global user.email "bettbox-root@users.noreply.github.com"
           scripts/build.sh
 
+      - name: Build slim APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/bettbox-keystore.jks
+          export ANDROID_KEYSTORE_FILE=/tmp/bettbox-keystore.jks
+          full=$(ls dist/Bettbox-*-root.*-arm64-v8a.apk | head -1)
+          scripts/slim-apk.sh "$full"
+
       - name: Root UID parser regression
         run: bash scripts/test-root-uid.sh
 
