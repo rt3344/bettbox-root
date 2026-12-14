@@ -178,6 +178,20 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.63（2026-12-14），tag `root.63`：
+
+- 修复 TUN(ROOT) 自 root.42 起 DNS 劫持失效：helper 的
+  `dns_destination()` 现在接受核心传入的裸 fake DNS 地址
+  （`198.51.100.2`、`fdfe:dcba:9876::2`），缺省端口 53，重新安装
+  nat OUTPUT 的 :53 DNAT。
+- `test-root-dns6` 增加 TUN 原样参数与 `dest` 解析表，覆盖裸地址、
+  方括号、通配归一化与跨族拒绝；README 同步。
+- full `Bettbox-1.20.4-root.63-arm64-v8a.apk`，49074938 B，sha256
+  `1a6c14121bfda82a4e62f8ae64f214c6cefcc427dc40e32c2a4f5bcbda0e3bb4`
+- slim `Bettbox-1.20.4-root.63-arm64-v8a-slim.apk`，49125121 B，sha256
+  `406ca1c5b8f65a85c50cae51c051b019373cd9ddfb279d05abfa81800be21de3`
+- versionCode `2026120964`，cert SHA-256 `857b5056…1278b9`
+
 root.62（2026-12-14），tag `root.62`：
 
 - 热点/USB/蓝牙 helper 每 5 秒重读每网卡的 `route_localnet`；同名网卡

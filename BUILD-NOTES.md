@@ -2269,6 +2269,54 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.63 — 恢复 TUN(ROOT) 的 fake-IP DNS 劫持（2026-12-14）
+
+root.42 为修正 TPROXY/REDIRECT 的 DNS 家族归一化，把
+`dns_destination()` 改成严格的 `host:port` 解析：没有冒号直接返回 false。
+TUN(ROOT) 传给 helper 的却是核心配置里的裸 fake DNS 地址
+（`198.51.100.2` 与 `fdfe:dcba:9876::2`，见 `core/state` 的
+`DefaultDnsAddress`/`DefaultDnsAddress6` 与 `RootPlugin.startTun`），
+不带端口。IPv4 因无冒号被拒；IPv6 把最后一个 `:2` 当成端口，剩下的
+`fdfe:dcba:9876:` 无法通过 `inet_pton`。`install_dns_chain()` 因此从未
+真正安装 nat OUTPUT 的 :53 DNAT——TUN 模式自 root.42 起 DNS 查询按普通
+UDP 走代理或被直连，fake-IP 与 IPv6 DNS 劫持完全失效。
+
+实现：
+
+- `helper/root-tun.c`：`dns_destination()` 先按链的地址族把整串当作裸
+  地址（或 `[addr]`）解析，缺省端口取 53；不是裸地址才退回 `host:port`。
+  保留 `0.0.0.0`/`::` → 本族回环、跨族拒绝与端口范围校验；
+  `127.0.0.1:15353`、`[::1]:15353`、`[::]:15353` 行为不变。
+- `helper/tests/dns6-rules-test.c`：新增 `dest` 模式，断言裸 IPv4/IPv6、
+  方括号裸地址、通配归一化、跨族与非法端口拒绝；新增 `tun` 模式，用
+  `RootPlugin.kt` 的原样参数驱动 `install_dns_chain(4/6)`。
+- `scripts/test-root-dns6.sh`：断言 TUN 模式真实安装
+  `--to-destination 198.51.100.2:53` 与 `[fdfe:dcba:9876::2]:53` 的
+  UDP/TCP DNAT，并运行 `dest` 表。
+- `README.md`：补充 TUN 的 DNS 劫持目标与裸地址默认端口。
+
+验证（2026-12-14）：
+
+- `bash scripts/test-root-dns6.sh` 通过；`dest` 表另以
+  AddressSanitizer/UBSan 运行通过。
+- 主机回归 14 个脚本全绿（`test-notification.sh` 需要 APK，本地跳过）。
+- 公开仓库 CI run `49276421376`（head `89e094d`）全绿：build 用时 8m26s，
+  主机回归、Build、slim、发布全部成功。
+- 发布产物用 `scripts/verify-apk.sh` 复检：versionName
+  `1.20.4-root.63`，versionCode `2026120964`，native-code 仅
+  `arm64-v8a`，v2 签名（cert `857b5056…1278b9`），zipalign `-P 16 4`
+  通过，14 个库均满足 16 KB ELF 对齐；APK 内
+  `libbettbox-root-tunfd.so` 的 sha256 与 root.62 不同，确认打包的是
+  新 helper。
+- full: `Bettbox-1.20.4-root.63-arm64-v8a.apk`，49074938 字节，
+  sha256 `1a6c14121bfda82a4e62f8ae64f214c6cefcc427dc40e32c2a4f5bcbda0e3bb4`。
+- slim（安装用）: `Bettbox-1.20.4-root.63-arm64-v8a-slim.apk`，49125121
+  字节，sha256
+  `406ca1c5b8f65a85c50cae51c051b019373cd9ddfb279d05abfa81800be21de3`；
+  v2+v3 签名，`zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- bot5 于 2026-12-14 11:42 UTC 分别发送 full 与 slim（两个独立文件，
+  不能合并成相册）。
+
 ## root.62 — 热点接口重建后重新劫持 DNS（2026-12-14）
 
 `0035` 的热点/USB/蓝牙捕获把客户端的 IPv4 DNS 在 nat PREROUTING DNAT 到
