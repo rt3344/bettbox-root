@@ -67,6 +67,7 @@
 | 0064 | `0064-root-tproxy-uid-resolver.patch` | root: keep TPROXY per-app attribution after a live rebuild |
 | 0065 | `0065-root-t2s-ipv6-failclose.patch` | root: black-hole IPv6 in TUN2SOCKS when capture routing fails |
 | 0066 | `0066-root-tether-filter-highlight.patch` | root: match the tether filter selector highlight to its rounded border |
+| 0067 | `0067-root-t2s-dns-verify.patch` | root: fail TUN2SOCKS when the DNS :53 DNAT is not installed |
 
 root.59 起补丁栈只保留 ROOT 捕获相关改动。root.72 按运营者反馈恢复了
 0044（订阅热重载顶部进度条）；其余 0046、0048–0062 仍从补丁栈删除，
@@ -182,6 +183,23 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.79（2026-12-14），tag `root.79`：
+
+- TUN (ROOT) 检查两族 fake-DNS `:53` DNAT 的内核 `-C` 结果，任一缺失时
+  helper 在写 ready 文件前失败退出，由捕获策略回退下一后端，避免 fake-IP
+  失效后查询经 LAN 绕过路径明文直连。
+- TUN2SOCKS 对首个捕获区间做 UDP/TCP `-C` 复核，规则未真正进内核时
+  `do_up` 拒绝启动；访问列表为空仍可启动，只记录 fake-IP 不可用。
+- 新增 `tunok`/`tunsilentnat`、`silent dnats`/`up silent dnats`/
+  `up complete dnats` 主机回归；root.78 helper（恒返回 true）与脚本在新
+  断言上分别失败。
+- full `Bettbox-1.20.4-root.79-arm64-v8a.apk`，49080670 B，sha256
+  `b45279af4a3fe600aa91a884f9eb1d6389dad025e223a7a776eca5cacd44ff00`
+- slim `Bettbox-1.20.4-root.79-arm64-v8a-slim.apk`，49133313 B，sha256
+  `6e07698e29b7ab26758e6fe73a3d234c2a764109d72b8f902ff5b9f835eedb19`
+- versionCode `2026120980`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 19:39:17 / 19:39:21 UTC 分别发送 slim 与 full。
 
 root.78（2026-12-14），tag `root.78`：
 

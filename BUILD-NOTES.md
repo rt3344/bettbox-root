@@ -2269,6 +2269,68 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.79 — TUN/TUN2SOCKS 的 :53 DNAT 装不进内核时拒绝启动（2026-12-14）
+
+TUN (ROOT) 与 TUN2SOCKS 都依赖 nat OUTPUT 的 fake-DNS `:53` DNAT。TUN 的
+`install_dns_chain()` 从 root.68 起已经对首个捕获 UID 做 UDP/TCP `-C`
+校验，但 `install_routes()` 忽略了它的返回值，helper 仍然写
+`root-tun.ready`；TUN2SOCKS 则只检查 `iptables-restore`/`-A` 的退出码，
+iptables 返回 0 却没有把规则放进内核时，脚本仍记录 fake-IP enabled 并写
+`root-t2s.ready`。两种情况下核心的 fake-IP 都实际失效，而捕获应用发往
+路由器等局域网 DNS 的 `:53` 会经 `throw`/LAN 绕过路径明文直连。
+
+实现：
+
+- `helper/root-tun.c`：`install_routes()` 改为返回 IPv4 与 IPv6 两个
+  `install_dns_chain()` 结果的与值；任一族的 DNAT 安装或内核校验失败时
+  记录具体是 IPv4 还是 IPv6，`cmd_run()` 在写 `root-tun.ready` 之前调用
+  `fail("cannot verify TUN DNS hijack; refusing to start")`。`fail()` 会
+  `cleanup_all()` 并退出，App 侧按 helper 退出处理并走既有
+  `RootCapturePolicy.attemptOrder` 回退，不会带着明文 DNS 继续运行。
+- `patches/0067-root-t2s-dns-verify.patch`（`tun2socks.sh`）：
+  `install_dns_ranges()` 记录首个有效访问区间，返回 0（已安装并校验）、
+  2（访问列表为空，无需 DNAT）或 1（安装/校验失败）；restore 与逐条 `-A`
+  两条路径结束后都对首个区间执行 UDP/TCP `iptables`/`ip6tables -C`。
+  `install_dns_rules()` 把硬失败传给 `do_up()`，由后者在写 ready 文件前
+  `fail`；空访问列表只记录「fake-IP unavailable」并继续启动，核心 DNS
+  监听未就绪（`BB_DNS`/`BB_DNS6` 为空）仍按原设计容忍。
+- `helper/tests/access-rules-test.c` + `scripts/test-root-access.sh`：新增
+  `tunok`（完整 DNAT，`install_routes()` 必须返回 true）与 `tunsilentnat`
+  （`T2S_SILENT_DNAT` 下 `-C` 查不到规则，必须返回 false）场景，并断言
+  两族 `-C` 探测确实发出。
+- `scripts/test-tun2socks-dns.sh`：stub 的 `-C` 改为从实际接受的规则里
+  查找，新增 `silent dnats`（`install_dns_rules` 必须失败）、`up silent
+  dnats`（`do_up` 必须失败、不得写 ready、`root.status` 记录错误）和
+  `up complete dnats`（成功路径继续写 ready）三个场景；
+  `scripts/test-tun2socks-batch.sh` 改为显式断言 2 条 `-C` 探测且不再把
+  `-C` 误计为直接 `-A`。
+- README 的 TUN/TUN2SOCKS 段落和 DNS 失效保护说明补充这次 fail-close；
+  VERSIONS 增加 0067 索引。
+
+验证（2026-12-14）：
+
+- 红测：把 root.78 的 `install_routes()` 改成返回 bool 且恒为 true 以复现
+  旧行为后，`tunsilentnat` 失败；root.78 的 `tun2socks.sh` 上
+  `silent dnats` 失败。root.79 上两者通过。
+- `test-root-access`、`test-tun2socks-dns`、`test-tun2socks-batch`、
+  `test-rule-batching`、`test-root-capture-policy`、`test-root-ipv6-failclose`、
+  `test-tether-clients`、`test-root-uid`、`test-root-dns6`、
+  `test-stale-listener`、`test-tether-sysctl` 全部通过；新增/修改的测试
+  脚本 shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过。
+- CI run `49373229252`（head `dfc70ea`）全绿：check job 19:29:51 →
+  19:29:55 UTC；build job 19:29:57 → 19:38:50（8m53s）。
+- 产物复检：full 49,080,670 B，sha256
+  `b45279af4a3fe600aa91a884f9eb1d6389dad025e223a7a776eca5cacd44ff00`；
+  slim 49,133,313 B，sha256
+  `6e07698e29b7ab26758e6fe73a3d234c2a764109d72b8f902ff5b9f835eedb19`；
+  versionName `1.20.4-root.79`，versionCode `2026120980`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `1f5b7fc896e1e002fbf046dc1f9fc102f2b5335a9b48e6f8b7a10de047f813ec`，与
+  root.78 的 `fd4de57b…` 不同，确认打包的是新 helper。
+- bot5 于 2026-12-14 19:39:17 / 19:39:21 UTC 分别发送 slim 与 full。
+
 ## root.78 — 纯 REDIRECT 的 IPv6 TCP/53 也要先于 LAN RETURN（2026-12-14）
 
 root.77 把纯 REDIRECT 的 IPv6 UDP/53 `REJECT` 提前到 LAN RETURN 之前，但
