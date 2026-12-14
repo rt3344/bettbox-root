@@ -101,7 +101,9 @@ static void expect_log(const char *name, const char *needle) {
 int main(int argc, char **argv) {
     const bool fail6 = argc > 1 && strcmp(argv[1], "fail") == 0;
     const bool fail_rules = argc > 1 && strcmp(argv[1], "rules") == 0;
-    const char *name = fail6 ? "fail" : fail_rules ? "rules" : "route";
+    const bool blockfail = argc > 1 && strcmp(argv[1], "blockfail") == 0;
+    const char *name =
+        blockfail ? "blockfail" : fail6 ? "fail" : fail_rules ? "rules" : "route";
 
     char root[] = "/tmp/bettbox-ipv6-failclose-XXXXXX";
     if (mkdtemp(root) == NULL) {
@@ -128,6 +130,12 @@ int main(int argc, char **argv) {
                  "printf 'IP %s\\n' \"$*\" >> \"$TEST_LOG\"\n"
                  "case \" $* \" in\n"
                  "  *\" link show \"*) echo \"2: bbtun0: <UP> mtu 9000\"; exit 0 ;;\n"
+                 "  *\" -6 route show default table 100 \"*)\n"
+                 "    case \"${TEST_ROUTE_STATE:-dev}\" in\n"
+                 "      dev) echo \"default dev bbtun0 table 100\" ;;\n"
+                 "      unreachable) echo \"unreachable default table 100\" ;;\n"
+                 "    esac\n"
+                 "    exit 0 ;;\n"
                  "esac\n"
                  "if [ \"${TEST_FAIL6:-0}\" = 1 ]; then\n"
                  "  case \" $* \" in\n"
@@ -164,8 +172,12 @@ int main(int argc, char **argv) {
     }
 
     setenv("TEST_LOG", g_calls, 1);
-    setenv("TEST_FAIL6", fail6 ? "1" : "0", 1);
+    setenv("TEST_FAIL6", (fail6 || blockfail) ? "1" : "0", 1);
     setenv("TEST_FAIL6_RULES", fail_rules ? "1" : "0", 1);
+    setenv("TEST_ROUTE_STATE",
+           blockfail ? "none"
+                     : (fail6 || fail_rules) ? "unreachable" : "dev",
+           1);
     char new_path[PATH_MAX * 2];
     snprintf(new_path, sizeof(new_path), "%s:%s", bin, getenv("PATH"));
     setenv("PATH", new_path, 1);
@@ -186,6 +198,26 @@ int main(int argc, char **argv) {
                                  "198.51.100.2", "fdfe:dcba:9876::2");
 
     expect_contains(name, "IP -6 route replace default dev bbtun0 table 100");
+    if (blockfail) {
+        /*
+         * The tunnel default was rejected, and the unreachable fallback was
+         * accepted with exit 0 but never reached the kernel. Table 100 then
+         * has no default route at all, so the policy lookup falls through to
+         * netd's physical IPv6 default. install_routes() must report failure.
+         */
+        if (routed) {
+            fprintf(stderr, "FAIL [blockfail]: install_routes accepted a "
+                            "silently missing IPv6 default route\n");
+            dump(g_calls);
+            return 1;
+        }
+        expect_contains(name,
+                        "IP -6 route replace unreachable default table 100");
+        expect_contains(name, "IP -6 route show default table 100");
+        expect_log(name, "IPv6 capture table has no usable default route");
+        puts("ipv6-failclose-test: ok");
+        return 0;
+    }
     if (fail_rules) {
         /*
          * Both the batch and the per-line fallback reject IPv6 policy rules:

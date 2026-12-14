@@ -90,6 +90,10 @@ cat > "$TMP/bin/ip" <<'EOF'
 printf 'ip %s\n' "$*" >> "$T2S_LOG"
 case " $* " in
   *" link show "*) echo "2: bbtun0: <UP> mtu 9000"; exit 0 ;;
+  *" -6 route show default table 100 "*)
+    echo "default dev bbtun0 table 100"
+    exit 0
+    ;;
   *" -batch "*)
     family=4
     case " $* " in *" -6 "*) family=6 ;; esac

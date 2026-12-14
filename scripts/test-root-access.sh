@@ -90,6 +90,14 @@ mkdir -p "$TMP/bin"
 cat > "$TMP/bin/ip" <<'EOF'
 #!/bin/sh
 printf 'ip %s\n' "$*" >> "$T2S_LOG"
+# Emulate the capture table's IPv6 default route so the fail-closed route
+# probe sees the same state the real helper just installed.
+case " $* " in
+  *" -6 route show default table 100 "*)
+    echo "default dev bbtun0 table 100"
+    exit 0
+    ;;
+esac
 # Expand -batch so assertions keep seeing the individual rule lines.
 case " $* " in
   *" -batch "*)

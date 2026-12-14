@@ -421,7 +421,7 @@ static void sleep_ms(long ms) {
     }
 }
 
-static int runv(const char *path, const char *const *args) {
+static int runv_to(int out_fd, const char *path, const char *const *args) {
     if (g_log) {
         fflush(g_log);
     }
@@ -431,7 +431,9 @@ static int runv(const char *path, const char *const *args) {
         return -1;
     }
     if (pid == 0) {
-        int out = g_log ? fileno(g_log) : open("/dev/null", O_WRONLY);
+        int out = out_fd >= 0 ? out_fd
+                              : g_log ? fileno(g_log)
+                                      : open("/dev/null", O_WRONLY);
         if (out >= 0) {
             dup2(out, STDOUT_FILENO);
             dup2(out, STDERR_FILENO);
@@ -451,6 +453,10 @@ static int runv(const char *path, const char *const *args) {
         return -1;
     }
     return WEXITSTATUS(status);
+}
+
+static int runv(const char *path, const char *const *args) {
+    return runv_to(-1, path, args);
 }
 
 static int run_ip(int family, const char *const *args) {
@@ -1856,6 +1862,56 @@ static void dump_routing_state(const char *uid) {
     run_ip(4, get_root);
 }
 
+/*
+ * `ip route show` exits 0 with empty output when the table exists but has no
+ * default route, and some builds accept `route replace` without installing
+ * it. Capture the listing so a missing IPv6 default (tunnel or unreachable)
+ * fails closed: without it the capture table lookup finds no route and the
+ * kernel continues to netd's physical IPv6 default.
+ */
+static bool ip_route_default_present(int family, const char *table,
+                                     const char *want) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/route-check.%d", g_work,
+             (int) getpid());
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        log_msg("cannot create route probe file: %s", strerror(errno));
+        return false;
+    }
+    const char *argv[8];
+    int n = 0;
+    argv[n++] = IP_PATH;
+    if (family == 6) {
+        argv[n++] = "-6";
+    }
+    argv[n++] = "route";
+    argv[n++] = "show";
+    argv[n++] = "default";
+    argv[n++] = "table";
+    argv[n++] = table;
+    argv[n] = NULL;
+    int code = runv_to(fd, IP_PATH, argv);
+    char buf[2048];
+    ssize_t len = -1;
+    if (lseek(fd, 0, SEEK_SET) >= 0) {
+        len = read(fd, buf, sizeof(buf) - 1);
+    }
+    close(fd);
+    unlink(path);
+    if (code != 0 || len <= 0) {
+        return false;
+    }
+    buf[len] = '\0';
+    if (strstr(buf, "default") == NULL) {
+        return false;
+    }
+    if (want != NULL && strstr(buf, want) == NULL) {
+        return false;
+    }
+    return true;
+}
+
 static bool install_capture_rules(int family) {
     if (g_access_range_count == 0) {
         log_msg("access control: no UIDs to capture (family=%d)", family);
@@ -1960,6 +2016,23 @@ static bool install_routes(const char *name, const char *ipv6,
     } else {
         log_msg("IPv6 capture rules not installed; refusing to start");
         capture_ok = false;
+    }
+    /*
+     * The policy rules select table 100, but if its default route was not
+     * actually installed (a rejected or silently dropped replace), the
+     * lookup finds no route in table 100 and the kernel continues to netd's
+     * physical IPv6 default. Verify the selected default matches the path we
+     * intended: the tunnel device, or unreachable for the black-hole.
+     */
+    if (g_access_range_count > 0) {
+        char want[64];
+        snprintf(want, sizeof(want), "dev %s", name);
+        if (!ip_route_default_present(6, TABLE,
+                                      v6_routed ? want : "unreachable")) {
+            log_msg("IPv6 capture table has no usable default route; "
+                    "refusing to start");
+            capture_ok = false;
+        }
     }
 
     /*

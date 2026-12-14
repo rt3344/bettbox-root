@@ -31,6 +31,7 @@ fi
 "$TMP/ipv6-failclose-test" fail
 "$TMP/ipv6-failclose-test" route
 "$TMP/ipv6-failclose-test" rules
+"$TMP/ipv6-failclose-test" blockfail
 
 SCRIPT=${TUN2SOCKS_SH:-}
 if [ -z "$SCRIPT" ]; then
@@ -56,6 +57,16 @@ cat > "$TMP/bin/ip" <<'EOF'
 printf 'IP %s\n' "$*" >> "$T2S_LOG"
 case " $* " in
   *" link show "*) echo "2: bbtun0: <UP> mtu 9000"; exit 0 ;;
+  *" -6 route show default table 100 "*)
+    if [ "${T2S_NO_V6_DEFAULT:-0}" != 1 ]; then
+      if [ "${T2S_FAIL_V6:-0}" = 1 ]; then
+        echo "unreachable default table 100"
+      else
+        echo "default dev bbtun0 table 100"
+      fi
+    fi
+    exit 0
+    ;;
 esac
 if [ "${T2S_FAIL_V6:-0}" = 1 ]; then
   case " $* " in
@@ -97,7 +108,7 @@ cat > "$TMP/work/access-ranges" <<'EOF'
 EOF
 
 run_up() {
-  local fail=$1
+  local fail=$1 no_default=${2:-0}
   : > "$TMP/log"
   : > "$TMP/work/root.log"
   rm -f "$TMP/work/root-t2s.ready"
@@ -110,8 +121,8 @@ run_up() {
     echo "BB_DNS6=''"
     echo "do_up bbtun0"
   } > "$TMP/case.sh"
-  T2S_LOG="$TMP/log" T2S_FAIL_V6="$fail" PATH="$TMP/bin:$PATH" \
-    sh "$TMP/case.sh"
+  T2S_LOG="$TMP/log" T2S_FAIL_V6="$fail" T2S_NO_V6_DEFAULT="$no_default" \
+    PATH="$TMP/bin:$PATH" sh "$TMP/case.sh"
 }
 
 has() {
@@ -187,6 +198,26 @@ fi
 has rules '^IP -6 rule add pref 8900 iif lo uidrange 10101-10101' "$TMP/log"
 grep -q 'cannot install IPv6 policy rules (uidrange)' "$TMP/work/root.status" || {
   echo "FAIL [rules]: missing root.status error" >&2
+  cat "$TMP/work/root.status" 2>/dev/null >&2
+  exit 1
+}
+
+# Tunnel default rejected and the unreachable fallback accepted with exit 0
+# but absent: table TABLE has no default, so the policy lookup continues to
+# netd's physical IPv6 default. do_up must fail before writing ready.
+if run_up 1 1; then
+  echo "FAIL [blockfail]: do_up accepted a missing IPv6 default route" >&2
+  cat "$TMP/log" >&2
+  exit 1
+fi
+[ ! -e "$TMP/work/root-t2s.ready" ] || {
+  echo "FAIL [blockfail]: ready file written after missing IPv6 default" >&2
+  exit 1
+}
+has blockfail '^IP -6 route replace unreachable default table 100$'
+has blockfail '^IP -6 route show default table 100$'
+grep -q 'cannot verify IPv6 black-hole route' "$TMP/work/root.status" || {
+  echo "FAIL [blockfail]: missing root.status error" >&2
   cat "$TMP/work/root.status" 2>/dev/null >&2
   exit 1
 }

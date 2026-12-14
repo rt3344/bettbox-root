@@ -1,0 +1,46 @@
+From 7fa2e748bcfd8cff15da71847097214fdcb37d20 Mon Sep 17 00:00:00 2001
+From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 20:24:14 +0000
+Subject: [PATCH] root: verify the IPv6 capture default route before writing
+ ready
+
+do_up ignored the exit status of the unreachable-default fallback and never checked whether either default route actually reached the kernel. If the tunnel route was rejected and the fallback was accepted but dropped, table 100 had no default at all: the policy rule lookup continued to netd's physical IPv6 default and captured UIDs leaked around the tunnel. Probe the table and require the tunnel device (routed) or unreachable default (black-hole).
+---
+ android/app/src/main/assets/root/tun2socks.sh | 21 +++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
+index 69505b0..ede2492 100644
+--- a/android/app/src/main/assets/root/tun2socks.sh
++++ b/android/app/src/main/assets/root/tun2socks.sh
+@@ -641,6 +641,27 @@ do_up() {
+     log "IPv6 black-holed"
+   fi
+ 
++  # Some `ip` builds accept `route replace` with exit 0 but never install the
++  # route. If table TABLE has no default, the policy rule lookup finds nothing
++  # there and the kernel continues to netd's physical IPv6 default. Verify the
++  # default the capture actually needs: the tunnel device when routed,
++  # unreachable for the black-hole. Skip when no UID is captured.
++  access_count=$(cat "$BB_WORK/access-prefs" 2>/dev/null)
++  case "$access_count" in
++    ''|*[!0-9]*) access_count=0 ;;
++  esac
++  if [ "$access_count" -gt 0 ]; then
++    if [ "$v6_routed" = 1 ]; then
++      ip -6 route show default table "$TABLE" 2>/dev/null |
++        grep -q "dev $BB_TUN" ||
++        fail "cannot verify IPv6 default route; refusing to start TUN2SOCKS"
++    else
++      ip -6 route show default table "$TABLE" 2>/dev/null |
++        grep -q '^unreachable default' ||
++        fail "cannot verify IPv6 black-hole route; refusing to start TUN2SOCKS"
++    fi
++  fi
++
+   install_dns_rules ||
+     fail "cannot verify DNS :53 redirect; refusing to start TUN2SOCKS"
+ 
+-- 
+2.56.1
+

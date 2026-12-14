@@ -17,7 +17,9 @@ Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游
   捕获路由安装失败时捕获表改用
   `unreachable default`，流量被丢弃而不是绕过隧道走物理网络；捕获 UID
   的 IPv6 `ip rule` 安装失败时 helper 同样拒绝启动，避免选中的应用落回
-  netd 的物理 IPv6 默认路由（root.81）；连接
+  netd 的物理 IPv6 默认路由（root.81）；捕获表里的 IPv6 默认路由也会向
+  内核复核（隧道设备或 `unreachable`），被静默丢弃时同样拒绝写 ready
+  （root.82）；连接
   列表的进程/应用图标也通过 root shell 读取 `/proc/net` 的 UID 映射还原。
   查找先按完整四元组匹配，再按源地址/端口兜底；TIME_WAIT 等 inode 0 的
   死行会被跳过，绑定 `0.0.0.0`/`::` 的 UDP（QUIC 常见）按本地端口归属。
@@ -30,7 +32,9 @@ Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游
   区间做 UDP/TCP `-C` 复核，并确认 DNS 链已挂进 OUTPUT，规则或挂接未真正
   进内核时拒绝启动，访问列表为空则只记录 fake-IP 不可用、不影响启动
   （root.79/root.80）；捕获 UID 的 IPv6 策略规则装不进内核时同样拒绝启动，
-  不再让 IPv6 流量回落到物理网络（root.81）。hev 同样用
+  不再让 IPv6 流量回落到物理网络（root.81）；捕获表的 IPv6 默认路由也会
+  用 `ip -6 route show` 复核，路由或 `unreachable` 兜底被静默丢弃时
+  `do_up` 直接失败（root.82）。hev 同样用
   `NETLINK_SOCK_DIAG` 解析原 socket 的 UID，以 `uid:<数字 UID>:<令牌>`
   认证，UID 与 PROCESS-NAME 规则可用。
 - **REDIRECT (ROOT)**（`rootModeType=redir`）：核心在本进程绑定 redir
@@ -111,7 +115,10 @@ DNAT 规则全都存在但链本身没挂上时，查询同样不会进入劫持
 TUN2SOCKS 都会拒绝启动而不是报告 fake-IP 已启用。root.81 把同样的
 fail-close 用在 IPv6 捕获策略上：捕获 UID 的 `ip -6 rule ... uidrange`
 安装失败时，TUN helper 不写 ready，TUN2SOCKS 的 `do_up` 直接失败，避免
-这些 UID 落回 netd 的物理 IPv6 默认路由而绕过隧道。
+这些 UID 落回 netd 的物理 IPv6 默认路由而绕过隧道。root.82 还复核
+捕获表的 IPv6 默认路由：`route replace` 返回成功但路由不在内核时，
+策略规则查表找不到路由会继续走 netd 的物理默认路由，两个后端现在都会
+在这种状态下拒绝启动。
 
 ### 热点 / USB 共享捕获（root.36）
 
