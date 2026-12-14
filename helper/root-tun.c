@@ -2243,23 +2243,53 @@ static bool install_redir_ipv6_guard(const char *uid) {
                                  NULL};
     const char *loop_return[] = {"-t", "filter", "-A", REDIR6_CHAIN, "-d",
                                  "::1/128", "-j", "RETURN", NULL};
-    const char *link_return[] = {"-t", "filter", "-A", REDIR6_CHAIN, "-d",
-                                 "fe80::/10", "-j", "RETURN", NULL};
-    const char *ula_return[] = {"-t", "filter", "-A", REDIR6_CHAIN, "-d",
-                                "fc00::/7", "-j", "RETURN", NULL};
-    const char *mcast_return[] = {"-t", "filter", "-A", REDIR6_CHAIN, "-d",
-                                  "ff00::/8", "-j", "RETURN", NULL};
     if (run_iptables(6, root_return) != 0 ||
-        run_iptables(6, loop_return) != 0 ||
-        run_iptables(6, link_return) != 0 ||
-        run_iptables(6, ula_return) != 0 ||
-        run_iptables(6, mcast_return) != 0) {
+        run_iptables(6, loop_return) != 0) {
         ok = false;
     }
+    const char *link_return[] = {"-A", REDIR6_CHAIN, "-d", "fe80::/10", "-j",
+                                 "RETURN", NULL};
+    const char *ula_return[] = {"-A", REDIR6_CHAIN, "-d", "fc00::/7", "-j",
+                                "RETURN", NULL};
+    const char *mcast_return[] = {"-A", REDIR6_CHAIN, "-d", "ff00::/8", "-j",
+                                  "RETURN", NULL};
     struct batch_file guard_batch;
     bool guard_batched = batch_open(&guard_batch, "iptables-guard");
     if (guard_batched) {
         fprintf(guard_batch.file, "*filter\n");
+    }
+    /*
+     * Reject captured apps' UDP/53 ahead of the LAN RETURNs. Android
+     * resolves through the router, which lives in fe80::/10 or fc00::/7: a
+     * RETURN installed first would let IPv6 DNS leave in plaintext whenever
+     * no IPv6 DNS DNAT exists (root.75 fixed the IPv4 QUIC and mangle
+     * chains the same way). Loopback is already above, so a query DNATed to
+     * ::1 is still allowed.
+     */
+    for (size_t i = 0; i < g_access_range_count; i++) {
+        char range[64];
+        snprintf(range, sizeof(range), "%llu-%llu",
+                 g_access_ranges[i].start, g_access_ranges[i].end);
+        const char *dns_reject[] = {"-A", REDIR6_CHAIN, "-p",
+                                    "udp", "--dport", "53", "-m", "owner",
+                                    "--uid-owner", range, "-j", "REJECT",
+                                    NULL};
+        if (guard_batched) {
+            batch_add(&guard_batch, dns_reject);
+        } else if (run_iptables(6, dns_reject) != 0) {
+            ok = false;
+        }
+    }
+    /* LAN services and LAN UDP/443 stay direct: the destination RETURNs
+     * precede the generic TCP and QUIC rejects. */
+    if (guard_batched) {
+        batch_add(&guard_batch, link_return);
+        batch_add(&guard_batch, ula_return);
+        batch_add(&guard_batch, mcast_return);
+    } else if (run_iptables(6, link_return) != 0 ||
+               run_iptables(6, ula_return) != 0 ||
+               run_iptables(6, mcast_return) != 0) {
+        ok = false;
     }
     for (size_t i = 0; i < g_access_range_count; i++) {
         char range[64];
@@ -2272,17 +2302,11 @@ static bool install_redir_ipv6_guard(const char *uid) {
                                      "-p", "udp", "--dport", "443", "-m",
                                      "owner", "--uid-owner", range, "-j",
                                      "REJECT", NULL};
-        const char *dns_reject[] = {"-A", REDIR6_CHAIN, "-p",
-                                    "udp", "--dport", "53", "-m", "owner",
-                                    "--uid-owner", range, "-j", "REJECT",
-                                    NULL};
         if (guard_batched) {
             batch_add(&guard_batch, tcp_reject);
             batch_add(&guard_batch, quic_reject);
-            batch_add(&guard_batch, dns_reject);
         } else if (run_iptables(6, tcp_reject) != 0 ||
-                   run_iptables(6, quic_reject) != 0 ||
-                   run_iptables(6, dns_reject) != 0) {
+                   run_iptables(6, quic_reject) != 0) {
             ok = false;
         }
     }
@@ -2338,10 +2362,12 @@ static bool install_redir_ipv6_guard(const char *uid) {
  * IPv6 UDP through hev, but IPv6 TCP would just time out. Reject it for the
  * captured UIDs so Happy Eyeballs falls back to IPv4, where REDIRECT owns
  * TCP. Loopback, link-local, ULA and multicast destinations are exempt so
- * direct LAN/IPv6 services keep working. Best-effort: a failure must not
- * prevent the IPv4/UDP capture from starting.
+ * direct LAN/IPv6 services keep working, except TCP :53 when the IPv6 DNS
+ * DNAT is unavailable: that must not fall back to the LAN resolver ahead of
+ * the rejection. Best-effort: a failure must not prevent the IPv4/UDP
+ * capture from starting.
  */
-static bool install_tproxy6_tcp_guard(const char *uid) {
+static bool install_tproxy6_tcp_guard(const char *uid, bool dns6_hijack) {
     bool ok = true;
 
     const char *create[] = {"-t", "filter", "-N", TPROXY6_GUARD, NULL};
@@ -2367,24 +2393,54 @@ static bool install_tproxy6_tcp_guard(const char *uid) {
                                  NULL};
     const char *loop_return[] = {"-t", "filter", "-A", TPROXY6_GUARD, "-d",
                                  "::1/128", "-j", "RETURN", NULL};
-    const char *link_return[] = {"-t", "filter", "-A", TPROXY6_GUARD, "-d",
-                                 "fe80::/10", "-j", "RETURN", NULL};
-    const char *ula_return[] = {"-t", "filter", "-A", TPROXY6_GUARD, "-d",
-                                "fc00::/7", "-j", "RETURN", NULL};
-    const char *mcast_return[] = {"-t", "filter", "-A", TPROXY6_GUARD, "-d",
-                                  "ff00::/8", "-j", "RETURN", NULL};
     if (run_iptables(6, root_return) != 0 ||
-        run_iptables(6, loop_return) != 0 ||
-        run_iptables(6, link_return) != 0 ||
-        run_iptables(6, ula_return) != 0 ||
-        run_iptables(6, mcast_return) != 0) {
+        run_iptables(6, loop_return) != 0) {
         ok = false;
     }
+    const char *link_return[] = {"-A", TPROXY6_GUARD, "-d", "fe80::/10", "-j",
+                                 "RETURN", NULL};
+    const char *ula_return[] = {"-A", TPROXY6_GUARD, "-d", "fc00::/7", "-j",
+                                "RETURN", NULL};
+    const char *mcast_return[] = {"-A", TPROXY6_GUARD, "-d", "ff00::/8", "-j",
+                                  "RETURN", NULL};
 
     struct batch_file batch;
     bool batched = batch_open(&batch, "iptables-tproxy6-guard");
     if (batched) {
         fprintf(batch.file, "*filter\n");
+    }
+    /*
+     * Without an IPv6 DNS DNAT, TCP :53 from a captured app to the router
+     * (a link-local/ULA destination) would hit the LAN RETURNs before the
+     * generic TCP reject and resolve in plaintext. Reject per-UID TCP :53
+     * ahead of the RETURNs; with the DNAT active the query is rewritten to
+     * ::1 and the loopback RETURN above already lets it through.
+     */
+    bool dns6_reject = !dns6_hijack && g_access_range_count > 0;
+    if (dns6_reject) {
+        for (size_t i = 0; i < g_access_range_count; i++) {
+            char range[64];
+            snprintf(range, sizeof(range), "%llu-%llu",
+                     g_access_ranges[i].start, g_access_ranges[i].end);
+            const char *dns_reject[] = {"-A", TPROXY6_GUARD, "-p", "tcp",
+                                        "--dport", "53", "-m", "owner",
+                                        "--uid-owner", range, "-j", "REJECT",
+                                        NULL};
+            if (batched) {
+                batch_add(&batch, dns_reject);
+            } else if (run_iptables(6, dns_reject) != 0) {
+                ok = false;
+            }
+        }
+    }
+    if (batched) {
+        batch_add(&batch, link_return);
+        batch_add(&batch, ula_return);
+        batch_add(&batch, mcast_return);
+    } else if (run_iptables(6, link_return) != 0 ||
+               run_iptables(6, ula_return) != 0 ||
+               run_iptables(6, mcast_return) != 0) {
+        ok = false;
     }
     for (size_t i = 0; i < g_access_range_count; i++) {
         char range[64];
@@ -2417,6 +2473,17 @@ static bool install_tproxy6_tcp_guard(const char *uid) {
                                       "--uid-owner", first_range, "-j",
                                       "REJECT", NULL};
         verify_ok = verify_ok && run_iptables(6, check_reject) == 0;
+        if (dns6_reject) {
+            const char *check_dns[] = {"-t", "filter", "-C", TPROXY6_GUARD,
+                                       "-p", "tcp", "--dport", "53", "-m",
+                                       "owner", "--uid-owner", first_range,
+                                       "-j", "REJECT", NULL};
+            if (run_iptables(6, check_dns) != 0) {
+                log_msg("IPv6 DNS reject guard incomplete; refusing to let "
+                        "TCP :53 bypass the LAN RETURN");
+                verify_ok = false;
+            }
+        }
     }
     if (!verify_ok) {
         ok = false;
@@ -3349,7 +3416,8 @@ static bool install_tproxy_rules(const char *uid, const char *port,
      * it is not (no ip6tables nat), mark :53 ahead of the LAN RETURNs: hev
      * then proxies the query like any other UDP flow instead of letting a
      * query to the router (a LAN destination) leave directly. The v6 TCP
-     * guard below rejects TCP/53 for captured UIDs either way. */
+     * guard below rejects TCP/53 for captured UIDs ahead of the LAN RETURNs
+     * when this DNAT is unavailable. */
     if (dns6_hijack) {
         const char *dns_udp6[] = {"-t", "mangle", "-A", TPROXY_CHAIN, "-p",
                                   "udp", "--dport", "53", "-j", "RETURN",
@@ -3427,7 +3495,7 @@ static bool install_tproxy_rules(const char *uid, const char *port,
      * it so dual-stack clients retry over IPv4. Without this guard, IPv6 TCP
      * is not marked and connects directly: the app still works, but outside
      * the proxy and without appearing in the connections page. */
-    if (!install_tproxy6_tcp_guard(uid)) {
+    if (!install_tproxy6_tcp_guard(uid, dns6_hijack)) {
         if (g_access_range_count > 0) {
             log_msg("IPv6 TCP guard incomplete; refusing to let IPv6 TCP "
                     "bypass the tunnel");

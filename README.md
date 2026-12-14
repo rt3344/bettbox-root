@@ -88,7 +88,10 @@ fake-IP 与域名规则不受影响（root.74 修正顺序）。核心 DNS 监�
 TCP，TPROXY 与 tether 则先于 LAN RETURN 把查询交给透明监听（root.75）。
 这些 DNS 回退规则（TPROXY 的 MARK 与 tether 的 TPROXY）还会通过内核 `-C`
 校验：iptables 返回成功但规则没有真正装进内核时后端拒绝启动，不会被 LAN
-RETURN 静默放行（root.76）。
+RETURN 静默放行（root.76）。IPv6 的两个 filter guard 同样把 DNS 失效保护
+放在 LAN RETURN 之前：`BETTBOX_REDIR6` 先按 UID REJECT UDP/53；TPROXY 在
+缺少 IPv6 DNS DNAT 时先 REJECT 按 UID 的 TCP/53（并用 `-C` 校验），再放行
+`fe80::/10` 与 `fc00::/7`（root.77）。
 
 ### 热点 / USB 共享捕获（root.36）
 

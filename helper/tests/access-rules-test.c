@@ -55,6 +55,11 @@ int main(int argc, char **argv) {
                   strcmp(mode, "tethersilentdns") == 0;
     const char *dns = no_dns ? "" : "127.0.0.1:15353";
     const char *dns6 = no_dns ? "" : "[::1]:15353";
+    if (strcmp(mode, "tproxy6nodns") == 0 ||
+        strcmp(mode, "tproxy6dnssilent") == 0) {
+        /* The IPv4 DNS relay exists, but there is no IPv6 relay. */
+        dns6 = "";
+    }
 
     char work[] = "/tmp/bettbox-access-XXXXXX";
     if (mkdtemp(work) == NULL) {
@@ -113,6 +118,9 @@ int main(int argc, char **argv) {
         strcmp(mode, "tetherdns6silent") == 0) {
         setenv("T2S_SILENT_TETHER_DNS", "1", 1);
     }
+    if (strcmp(mode, "tproxy6dnssilent") == 0) {
+        setenv("T2S_SILENT_TPROXY6_DNS", "1", 1);
+    }
     /*
      * redirquicfail: the filter chain that rejects UDP/443 cannot be created.
      * tproxy6guardfail: the IPv6 TCP reject chain cannot be created. Both
@@ -129,10 +137,13 @@ int main(int argc, char **argv) {
      * this host has a global IPv6 address, so install_redir_rules() must
      * refuse to start. redir6guardfail4 is the same failure on an IPv4-only
      * host: no IPv6 address exists, so the guard is best-effort and the IPv4
-     * redirect may start.
+     * redirect may start. redir6ok installs the guard successfully with IPv6
+     * present so the rule order can be asserted.
      */
-    bool redir6_present = strcmp(mode, "redir6guardfail") == 0 ||
-                          strcmp(mode, "redir6partial6") == 0;
+    bool redir6_fail_present = strcmp(mode, "redir6guardfail") == 0 ||
+                               strcmp(mode, "redir6partial6") == 0;
+    bool redir6_ok = strcmp(mode, "redir6ok") == 0;
+    bool redir6_present = redir6_fail_present || redir6_ok;
     bool redir6_absent = strcmp(mode, "redir6guardfail4") == 0 ||
                          strcmp(mode, "redir6partial") == 0;
     bool redir6_partial = strcmp(mode, "redir6partial") == 0 ||
@@ -171,9 +182,14 @@ int main(int argc, char **argv) {
          * best-effort and the IPv4 redirect must still start.
          */
         bool rc = install_redir_rules("7892", "10123", dns, true);
-        if (redir6_present && rc) {
+        if (redir6_fail_present && rc) {
             fprintf(stderr, "install_redir_rules accepted an incomplete "
                     "IPv6 guard while IPv6 is present\n");
+            return 1;
+        }
+        if (redir6_ok && !rc) {
+            fprintf(stderr, "install_redir_rules failed with a complete "
+                    "IPv6 guard\n");
             return 1;
         }
         if (redir6_absent && !rc) {
@@ -195,6 +211,24 @@ int main(int argc, char **argv) {
         if (rc) {
             fprintf(stderr, "install_tproxy_rules accepted a silently "
                     "missing DNS fallback MARK\n");
+            return 1;
+        }
+    } else if (strcmp(mode, "tproxy6nodns") == 0 ||
+               strcmp(mode, "tproxy6dnssilent") == 0) {
+        /*
+         * IPv4 has a DNS relay, IPv6 does not. Captured apps' TCP/53 to the
+         * router must be rejected ahead of the IPv6 LAN RETURNs, and a
+         * silently dropped reject must fail the kernel -C probe.
+         */
+        bool rc = install_tproxy_rules("10123", "7895", dns, dns6, true);
+        if (strcmp(mode, "tproxy6nodns") == 0 && !rc) {
+            fprintf(stderr, "install_tproxy_rules failed without an IPv6 "
+                    "DNS listener\n");
+            return 1;
+        }
+        if (strcmp(mode, "tproxy6dnssilent") == 0 && rc) {
+            fprintf(stderr, "install_tproxy_rules accepted a silently "
+                    "missing IPv6 DNS reject\n");
             return 1;
         }
     } else if (strcmp(mode, "tetherdnsdown") == 0) {

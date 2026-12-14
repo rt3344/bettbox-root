@@ -151,6 +151,13 @@ if [ -n "$T2S_SILENT_TETHER_DNS" ]; then
     *" -A BETTBOX_TETHER "*" --dport 53 -j TPROXY "*) exit 0 ;;
   esac
 fi
+# Accept the IPv6-only DNS reject in the TPROXY TCP guard with exit 0 but do
+# not record it: the kernel -C probe must catch the silent drop.
+if [ -n "$T2S_SILENT_TPROXY6_DNS" ] && [ "$name" = "ip6tables" ]; then
+  case " $* " in
+    *" -A BETTBOX_TPROXY6 -p tcp --dport 53 "*" -j REJECT "*) exit 0 ;;
+  esac
+fi
 printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
 # Answer every -C probe from the -A lines that were actually accepted: that is
 # how the tests distinguish "rule added" from "exit 0 but dropped/unavailable".
@@ -158,6 +165,9 @@ printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
 case " $* " in
   *" -C "*)
     probe=$(printf '%s' "$*" | sed 's/ -C / -A /')
+    if grep -Fqx -- "$name $probe" "$T2S_LOG"; then exit 0; fi
+    # A chain hooked with `-I <builtin> 1` is still present for `-C <builtin>`.
+    probe=$(printf '%s' "$*" | sed 's/ -C / -I /; s/ -j / 1 -j /')
     if grep -Fqx -- "$name $probe" "$T2S_LOG"; then exit 0; fi
     exit 1
     ;;
@@ -223,6 +233,11 @@ while IFS= read -r line; do
           *" BETTBOX_TETHER "*" --dport 53 -j TPROXY "*) continue ;;
         esac
       fi
+      if [ -n "$T2S_SILENT_TPROXY6_DNS" ]; then
+        case " $line " in
+          *BETTBOX_TPROXY6*"--dport 53"*" -j REJECT "*) continue ;;
+        esac
+      fi
       printf '%s -w 2 -t %s %s\n' "$name" "$table" "$line" >> "$T2S_LOG"
       ;;
   esac
@@ -275,6 +290,10 @@ has allow "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p tcp --dport 53 -j RETUR
 has allow "ip6tables -w 2 -t filter -N BETTBOX_TPROXY6"
 has allow "ip6tables -w 2 -t filter -A OUTPUT -j BETTBOX_TPROXY6"
 has allow "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp -m owner --uid-owner 10101-10101 -j REJECT"
+# With the IPv6 DNS DNAT active, the generic TCP reject is enough; the
+# DNS-specific fallback must not be installed (the DNAT maps :53 to ::1,
+# which the loopback RETURN allows).
+has_not_fragment allow "BETTBOX_TPROXY6 -p tcp --dport 53"
 has allow "iptables -w 2 -t mangle -N BETTBOX_TPROXY_PRE"
 has allow "iptables -w 2 -t mangle -I PREROUTING 1 -j BETTBOX_TPROXY_PRE"
 has allow "iptables -w 2 -t mangle -A BETTBOX_TPROXY_PRE -p tcp -m mark --mark 0x4b42/0xffff -j TPROXY --on-port 7895 --tproxy-mark 0x4b42/0xffff"
@@ -394,6 +413,14 @@ has nonat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owne
 before nonat "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -j RETURN" "iptables -w 2 -t mangle -A BETTBOX_TPROXY -d 192.168.0.0/16 -j RETURN"
 before nonat "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -p udp --dport 53 -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42" "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY -d ::1/128 -j RETURN"
 has nonat "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 127.0.0.1:15353"
+# Without the IPv6 DNS DNAT, captured TCP/53 must be rejected ahead of the
+# link-local/ULA RETURNs; the generic TCP reject stays after them so direct
+# LAN services still work.
+has nonat "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+has nonat "ip6tables -w 2 -t filter -C BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+before nonat "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -d fe80::/10 -j RETURN"
+before nonat "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -d fc00::/7 -j RETURN"
+before nonat "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -d fe80::/10 -j RETURN" "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp -m owner --uid-owner 10101-10101 -j REJECT"
 
 # ------------------------------------------- core DNS listener unavailable
 # waitForDnsListen() timed out, so the app passes empty DNS strings. Neither
@@ -512,6 +539,22 @@ err_has redir6guardfail4 "IPv6 guard unavailable; no global IPv6 address"
 err_not_has redir6guardfail4 "refusing to start REDIRECT"
 has redir6guardfail4 "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
 
+# ----------------------------------- IPv6 guard installed with IPv6 present
+# A complete guard on a host that does have IPv6: the IPv4 redirect starts,
+# and captured apps' UDP/53 must be rejected ahead of the fe80::/10 and
+# fc00::/7 LAN RETURNs. Otherwise IPv6 DNS to the router leaves in plaintext
+# when no IPv6 DNS DNAT exists. The generic TCP and QUIC rejects stay after
+# the RETURNs so direct LAN services and LAN UDP/443 still bypass.
+run_mode redir6ok
+err_not_has redir6ok "refusing to start REDIRECT"
+err_not_has redir6ok "IPv6 guard unavailable"
+has redir6ok "ip6tables -w 2 -t filter -A OUTPUT -j BETTBOX_REDIR6"
+has redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+has redir6ok "ip6tables -w 2 -t filter -C BETTBOX_REDIR6 -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+before redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -d fe80::/10 -j RETURN"
+before redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p udp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -d fc00::/7 -j RETURN"
+before redir6ok "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -d fe80::/10 -j RETURN" "ip6tables -w 2 -t filter -A BETTBOX_REDIR6 -p tcp -m owner --uid-owner 10101-10101 -j REJECT"
+
 # ----------------------------- IPv6 guard half installed on an IPv4-only host
 # The hook and exemptions are accepted but the REJECT rules are silently
 # dropped. The guard fails its -C checks; without IPv6 the IPv4 redirect may
@@ -554,6 +597,27 @@ run_mode tproxy6guardfail
 err_has tproxy6guardfail "IPv6 TCP guard incomplete; refusing to let IPv6 TCP bypass the tunnel"
 has tproxy6guardfail "iptables -w 2 -t mangle -A BETTBOX_TPROXY -p udp -m owner --uid-owner 10101-10101 -j MARK --set-mark 0x4b42"
 has_not_fragment tproxy6guardfail "ip6tables -w 2 -t filter -A OUTPUT -j BETTBOX_TPROXY6"
+
+# ------------------------------- no IPv6 DNS relay (TPROXY/hybrid)
+# IPv4 has a DNS relay, IPv6 does not. Captured apps' TCP/53 fallback to the
+# router is a LAN destination, so the DNS-specific reject must precede the
+# link-local/ULA RETURNs; the generic TCP reject stays after them.
+run_mode tproxy6nodns
+has tproxy6nodns "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+has tproxy6nodns "ip6tables -w 2 -t filter -C BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+before tproxy6nodns "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -d fe80::/10 -j RETURN"
+before tproxy6nodns "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT" "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -d fc00::/7 -j RETURN"
+before tproxy6nodns "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -d fe80::/10 -j RETURN" "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp -m owner --uid-owner 10101-10101 -j REJECT"
+
+# ---------------------- IPv6 DNS reject silently dropped (TPROXY/hybrid)
+# The DNS-specific reject is accepted with exit 0 but never reaches the
+# kernel. The -C probe must catch it and refuse the backend; otherwise the
+# LAN RETURN would let captured apps resolve over TCP in plaintext.
+run_mode tproxy6dnssilent
+err_has tproxy6dnssilent "IPv6 DNS reject guard incomplete; refusing to let TCP :53 bypass the LAN RETURN"
+err_has tproxy6dnssilent "IPv6 TCP guard incomplete; refusing to let IPv6 TCP bypass the tunnel"
+has tproxy6dnssilent "ip6tables -w 2 -t filter -C BETTBOX_TPROXY6 -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j REJECT"
+has_not_fragment tproxy6dnssilent "ip6tables -w 2 -t filter -A BETTBOX_TPROXY6 -p tcp --dport 53"
 
 # ---------------------------------- DNAT accepted but not installed (TETHER)
 # The tether mangle chain returns :53 before TPROXY because the nat DNAT is
