@@ -2269,6 +2269,60 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.66 — REDIRECT DNS DNAT 缺失时把 IPv4 DNS 留在 TPROXY 内（2026-12-14）
+
+`install_redir_rules()` 在核心 DNS 监听不可用时只记录
+`DNS listen address unusable, DNS is not redirected` 就继续启动——它必须
+先把 TCP REDIRECT 装好。随后 `install_tproxy_rules()` 仍然无条件向 IPv4
+mangle 链追加 `-p udp/tcp --dport 53 -j RETURN`（位于按 UID 的 MARK
+规则之前），默认 REDIRECT 链已经做过 :53 DNAT。两者叠加的结果是：核心
+DNS 监听尚未就绪（`waitForDnsListen()` 超时、传入空串）或 DNAT 规则安装
+失败时，选中应用的 IPv4 DNS 查询既不进 TPROXY、也没有 DNAT，直接走物理
+网络——没有 fake-IP，查询内容对运营商可见。root.65 已为 IPv6 加了同样的
+闸门，IPv4 仍会泄漏。
+
+实现：
+
+- `helper/root-tun.c`：`install_redir_rules()` 记录本次是否真的装好了
+  按 UID 的 :53 DNAT（监听可用、捕获区间非空、规则/批量写入成功），
+  失败时置 false；`install_backend_dns()` 新增 `dns4_hijack` 出参：
+  hybrid/TPROXY 读取 REDIRECT 链的结果，纯 TPROXY 还会检查
+  `BETTBOX_DNS`，两条链任一可用即视为已劫持。
+- `install_tproxy_rules()` 只有 `dns4_hijack` 为真时才追加 v4 的
+  UDP/TCP :53 `RETURN`。否则 :53 保持被 MARK，由 hev 当普通 UDP 代理
+  解析；TCP :53 仍由 REDIRECT 链接管。日志新增
+  `IPv4 DNS DNAT unavailable; UDP/53 stays in TPROXY`，规则日志的
+  `dns=` 也会区分 `v4tproxy` / `v6tproxy`。
+- `helper/tests/access-rules-test.c` + `scripts/test-root-access.sh`：
+  新增 `nodns` 模式（DNS 监听传空串），断言 v4/v6 的 :53 `RETURN`
+  都不存在、两个族的按 UID MARK 仍在、REDIRECT/TUN 链没有 DNS DNAT。
+  root.65 的 helper 对同一断言失败（回归证明）。
+- README 的 TPROXY/hybrid 段落补充 IPv4 的降级行为。
+
+验证（2026-12-14）：
+
+- `bash scripts/test-root-access.sh`、`bash scripts/test-root-dns6.sh`、
+  `bash scripts/test-root-ipv6-failclose.sh` 等全部主机回归通过；把 helper
+  临时换回 root.65 后 `test-root-access.sh` 的 `nodns` 断言失败
+  （`unexpected fragment: iptables -w 2 -t mangle -A BETTBOX_TPROXY
+  -p udp --dport 53 -j RETURN`）。
+- CI run `49295488873`（head `20d1c8a`）全绿：build 用时 8m22s
+  （13:19:00 → 13:27:22 UTC），主机回归、Build、slim、TUN2SOCKS 回归与
+  发布全部成功。
+- 发布产物用 `scripts/verify-apk.sh` 复检：versionName
+  `1.20.4-root.66`，versionCode `2026120967`，native-code 仅
+  `arm64-v8a`，v2 签名，zipalign `-P 16 4` 通过，14 个库满足
+  16 KB ELF 对齐；APK 内 `libbettbox-root-tunfd.so` 的 sha256 为
+  `0f989136…17c4`，与 root.65 的 `a20058d4…13f9` 不同，确认打包的是
+  新 helper。
+- full: `Bettbox-1.20.4-root.66-arm64-v8a.apk`，49075186 字节，
+  sha256 `04013ea3d441a3fdd4611d973ff948d668e6625b23728b1283cde1e0e2754291`。
+- slim（安装用）: `Bettbox-1.20.4-root.66-arm64-v8a-slim.apk`，
+  49129217 字节，sha256 `88dee7ec…e3340`；v2+v3 签名，
+  `zipalign -c -P 16 4` 通过，体积低于 50 MiB 上限。
+- bot5 于 2026-12-14 13:28 UTC 分别发送 full 与 slim（两个独立文件，不能合并
+  成相册）。
+
 ## root.65 — 没有 ip6tables nat 时把 IPv6 DNS 留在 TPROXY 内（2026-12-14）
 
 `install_tproxy_rules()` 先在 v6 mangle 链里无条件追加

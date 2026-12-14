@@ -179,6 +179,22 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.66（2026-12-14），tag `root.66`：
+
+- TPROXY/hybrid 在核心 DNS 监听未就绪或 REDIRECT 链 :53 DNAT 安装失败时，
+  不再把 IPv4 UDP :53 `RETURN` 出捕获链：只有确认 DNAT 生效才放行，
+  否则让 :53 保持 MARK、由 hev 当普通 UDP 代理，避免 DNS 查询直连泄漏；
+  TCP :53 仍由 REDIRECT 链接管。纯 TPROXY 的 `BETTBOX_DNS` 与
+  REDIRECT 链任一可用即视为已劫持。
+- `test-root-access` 新增 `nodns` 场景（DNS 监听传空串），断言 v4/v6 的
+  :53 `RETURN` 都消失、两个族的 MARK 仍在、REDIRECT/TUN 链无 DNS DNAT；
+  root.65 helper 对同一测试失败。
+- full `Bettbox-1.20.4-root.66-arm64-v8a.apk`，49075186 B，sha256
+  `04013ea3d441a3fdd4611d973ff948d668e6625b23728b1283cde1e0e2754291`
+- slim `Bettbox-1.20.4-root.66-arm64-v8a-slim.apk`，49129217 B，sha256
+  `88dee7ec4ea4fb23e482184208126665bcb00d6c4fd1a7229752b662a72e3340`
+- versionCode `2026120967`，cert SHA-256 `857b5056…1278b9`
+
 root.65（2026-12-14），tag `root.65`：
 
 - TPROXY/hybrid 在缺少 ip6tables nat 表时不再把 IPv6 UDP :53 `RETURN`
