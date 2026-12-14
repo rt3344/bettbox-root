@@ -56,12 +56,40 @@ EOF
 cat > "$TMP/bin/iptables" <<'EOF'
 #!/bin/sh
 printf 'IPT4 %s\n' "$*" >> "$T2S_LOG"
+case " $* " in
+  *" -S "*)
+    chain=""
+    prev=""
+    for arg; do
+      [ "$prev" = "-S" ] && chain=$arg
+      prev=$arg
+    done
+    [ -n "$chain" ] || exit 1
+    grep -F -- "IRULE4 -A $chain " "$T2S_LOG" 2>/dev/null | sed 's/^IRULE4 //'
+    grep -F -- "IPT4 -w 2 -t nat -A $chain " "$T2S_LOG" 2>/dev/null |
+      sed 's/^IPT4 -w 2 -t nat //'
+    ;;
+esac
 exit 0
 EOF
 
 cat > "$TMP/bin/ip6tables" <<'EOF'
 #!/bin/sh
 printf 'IPT6 %s\n' "$*" >> "$T2S_LOG"
+case " $* " in
+  *" -S "*)
+    chain=""
+    prev=""
+    for arg; do
+      [ "$prev" = "-S" ] && chain=$arg
+      prev=$arg
+    done
+    [ -n "$chain" ] || exit 1
+    grep -F -- "IRULE6 -A $chain " "$T2S_LOG" 2>/dev/null | sed 's/^IRULE6 //'
+    grep -F -- "IPT6 -w 2 -t nat -A $chain " "$T2S_LOG" 2>/dev/null |
+      sed 's/^IPT6 -w 2 -t nat //'
+    ;;
+esac
 exit 0
 EOF
 
@@ -171,8 +199,8 @@ write_ranges
 run_action "install_dns_ranges 4 BETTBOX_T2S_DNS 127.0.0.1:15353"
 [ "$(count '^RESTORE4 ')" -eq 1 ] || fail "dns v4" "expected 1 restore4 call"
 [ "$(count '^IPT4 .* -j DNAT$')" -eq 0 ] || fail "dns v4" "used direct iptables -A calls"
-[ "$(count '^IPT4 .* -C BETTBOX_T2S_DNS ')" -eq 2 ] ||
-  fail "dns v4" "expected 2 kernel -C probes, got $(count '^IPT4 .* -C BETTBOX_T2S_DNS ')"
+[ "$(count '^IPT4 .* -S BETTBOX_T2S_DNS$')" -eq 1 ] ||
+  fail "dns v4" "expected 1 kernel -S listing, got $(count '^IPT4 .* -S BETTBOX_T2S_DNS$')"
 [ "$(count '^IRULE4 ')" -eq $((RANGES_COUNT * 2)) ] ||
   fail "dns v4" "expected $((RANGES_COUNT * 2)) rules, got $(count '^IRULE4 ')"
 has "dns v4" "IRULE4 -A BETTBOX_T2S_DNS -p udp --dport 53 -m owner --uid-owner 1023-1023 -j DNAT --to-destination 127.0.0.1:15353"
@@ -181,8 +209,8 @@ has "dns v4" "IRULE4 -A BETTBOX_T2S_DNS -p udp --dport 53 -m owner --uid-owner 1
 run_action "install_dns_ranges 6 BETTBOX_T2S_DNS6 [::1]:15353"
 [ "$(count '^RESTORE6 ')" -eq 1 ] || fail "dns v6" "expected 1 restore6 call"
 [ "$(count '^IPT6 .* -j DNAT$')" -eq 0 ] || fail "dns v6" "used direct ip6tables -A calls"
-[ "$(count '^IPT6 .* -C BETTBOX_T2S_DNS6 ')" -eq 2 ] ||
-  fail "dns v6" "expected 2 kernel -C probes, got $(count '^IPT6 .* -C BETTBOX_T2S_DNS6 ')"
+[ "$(count '^IPT6 .* -S BETTBOX_T2S_DNS6$')" -eq 1 ] ||
+  fail "dns v6" "expected 1 kernel -S listing, got $(count '^IPT6 .* -S BETTBOX_T2S_DNS6$')"
 [ "$(count '^IRULE6 ')" -eq $((RANGES_COUNT * 2)) ] ||
   fail "dns v6" "expected $((RANGES_COUNT * 2)) rules, got $(count '^IRULE6 ')"
 has "dns v6" "IRULE6 -A BETTBOX_T2S_DNS6 -p tcp --dport 53 -m owner --uid-owner 1000-1000 -j DNAT --to-destination [::1]:15353"

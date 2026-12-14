@@ -155,6 +155,13 @@ if [ -n "$T2S_SILENT_DNAT" ]; then
     *" -A "*" -j DNAT "*) exit 0 ;;
   esac
 fi
+# Drop only one captured range: a first-range-only probe still succeeds and
+# leaves the rest of the access list sending :53 to the physical network.
+if [ -n "${T2S_SILENT_DNAT_RANGE:-}" ]; then
+  case " $* " in
+    *" -A "*" --uid-owner $T2S_SILENT_DNAT_RANGE -j DNAT "*) exit 0 ;;
+  esac
+fi
 # Simulate the DNS chain being created and filled, but the OUTPUT hook being
 # accepted with exit 0 and never installed: the chain is unreachable.
 if [ -n "$T2S_SILENT_HOOK" ]; then
@@ -211,6 +218,22 @@ if [ -n "$T2S_SILENT_TPROXY6_DNS" ] && [ "$name" = "ip6tables" ]; then
   esac
 fi
 printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
+# Replay the chain's accepted rules for -S so the all-ranges DNS verification
+# sees exactly what reached this fake kernel.
+case " $* " in
+  *" -S "*)
+    chain=""
+    prev=""
+    for arg; do
+      [ "$prev" = "-S" ] && chain=$arg
+      prev=$arg
+    done
+    [ -n "$chain" ] || exit 1
+    grep -F -- "$name -w 2 -t nat -A $chain " "$T2S_LOG" 2>/dev/null |
+      sed "s/^$name -w 2 -t nat //"
+    exit 0
+    ;;
+esac
 # Answer every -C probe from the -A lines that were actually accepted: that is
 # how the tests distinguish "rule added" from "exit 0 but dropped/unavailable".
 # A missing rule still reports absent, so the builder adds its rule.
@@ -256,6 +279,11 @@ while IFS= read -r line; do
       if [ -n "$T2S_SILENT_DNAT" ]; then
         case "$line" in
           *" -j DNAT "*) continue ;;
+        esac
+      fi
+      if [ -n "${T2S_SILENT_DNAT_RANGE:-}" ]; then
+        case "$line" in
+          *" --uid-owner $T2S_SILENT_DNAT_RANGE -j DNAT "*) continue ;;
         esac
       fi
       # Simulate a filter chain that cannot be created or hooked: the batch
@@ -570,6 +598,16 @@ has redirsilentnat "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 443 -
 has redirsilentnat "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
 has_not_fragment redirsilentnat "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53"
 
+# Only the second captured range's DNAT is missing from the REDIRECT chain.
+# The old first-range -C probe passed and left 10103-10103 sending :53 to the
+# physical network; the chain listing must reject the setup.
+run_mode redirnatpartial
+err_has redirnatpartial "DNS DNAT rule verification failed (family=4 dns=127.0.0.1:15353 range=10103-10103"
+err_has redirnatpartial "DNS DNAT rule verification failed; :53 is not redirected"
+has redirnatpartial "iptables -w 2 -t nat -S BETTBOX_REDIR"
+has redirnatpartial "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 53 -m owner --uid-owner 10103-10103 -j REJECT"
+has_not_fragment redirnatpartial "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 10103-10103 -j DNAT"
+
 # ------------------------------- UDP/443 reject chain unavailable (REDIRECT)
 # Pure REDIRECT has no UDP proxy. Without the QUIC reject, browsers send QUIC
 # directly outside the tunnel: the page loads but never reaches the core.
@@ -707,17 +745,27 @@ has tethersilentnat "iptables -w 2 -t nat -I PREROUTING 1 -j BETTBOX_TETHER_DNS"
 # gone and captured apps' :53 to a LAN resolver left through the throw route
 # in plaintext. install_routes() must fail, so cmd_run() exits before writing
 # root-tun.ready and the supervisor falls back to another backend.
+# Only the second captured range's DNAT is missing. The old first-range probe
+# found 10101-10101 and trusted the whole chain; 10103-10103 then resolved
+# through the LAN throw route in plaintext. Every range must be verified.
+run_mode tunnatpartial
+err_has tunnatpartial "TUN IPv4 DNS hijack incomplete; refusing to start"
+err_has tunnatpartial "TUN IPv6 DNS hijack incomplete; refusing to start"
+has tunnatpartial "iptables -w 2 -t nat -S BETTBOX_TUN"
+has tunnatpartial "ip6tables -w 2 -t nat -S BETTBOX_TUN"
+has_not_fragment tunnatpartial "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10103-10103 -j DNAT"
+
 run_mode tunok
 err_not_has tunok "TUN IPv4 DNS hijack incomplete"
 err_not_has tunok "TUN IPv6 DNS hijack incomplete"
-has tunok "iptables -w 2 -t nat -C BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 198.51.100.2:53"
-has tunok "ip6tables -w 2 -t nat -C BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination [fdfe:dcba:9876::2]:53"
+has tunok "iptables -w 2 -t nat -S BETTBOX_TUN"
+has tunok "ip6tables -w 2 -t nat -S BETTBOX_TUN"
 
 run_mode tunsilentnat
 err_has tunsilentnat "TUN IPv4 DNS hijack incomplete; refusing to start"
 err_has tunsilentnat "TUN IPv6 DNS hijack incomplete; refusing to start"
-has tunsilentnat "iptables -w 2 -t nat -C BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 198.51.100.2:53"
-has tunsilentnat "ip6tables -w 2 -t nat -C BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination [fdfe:dcba:9876::2]:53"
+has tunsilentnat "iptables -w 2 -t nat -S BETTBOX_TUN"
+has tunsilentnat "ip6tables -w 2 -t nat -S BETTBOX_TUN"
 has_not_fragment tunsilentnat "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT"
 has_not_fragment tunsilentnat "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT"
 

@@ -39,7 +39,30 @@ esac
 if [ "$hook" = 1 ] && [ "${T2S_SILENT_HOOK:-0}" = 1 ]; then
   exit 0
 fi
+# Drop only one captured range, leaving the others in the kernel. A probe that
+# only checks the first range still passes and the dropped apps leak :53.
+if [ -n "${T2S_SILENT_DNAT_RANGE:-}" ]; then
+  case " $* " in
+    *" -A "*" --uid-owner $T2S_SILENT_DNAT_RANGE -j DNAT "*) exit 0 ;;
+  esac
+fi
 printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
+# Replay the chain's accepted rules for -S so the all-ranges verification sees
+# exactly what reached this fake kernel.
+case " $* " in
+  *" -S "*)
+    chain=""
+    prev=""
+    for arg; do
+      [ "$prev" = "-S" ] && chain=$arg
+      prev=$arg
+    done
+    [ -n "$chain" ] || exit 1
+    grep -F -- "$name -w 2 -t nat -A $chain " "$T2S_LOG" 2>/dev/null |
+      sed "s/^$name -w 2 -t nat //"
+    exit 0
+    ;;
+esac
 # Answer -C probes from the rules the stubs actually accepted. A DNAT that
 # returned 0 but was never written (T2S_SILENT_DNAT) is reported absent,
 # which is what the kernel verification added in root.79 must catch.
@@ -73,6 +96,11 @@ while IFS= read -r line; do
     *)
       if [ "${T2S_SILENT_DNAT:-0}" = 1 ]; then
         case "$line" in *" -j DNAT "*) continue ;; esac
+      fi
+      if [ -n "${T2S_SILENT_DNAT_RANGE:-}" ]; then
+        case "$line" in
+          *" --uid-owner $T2S_SILENT_DNAT_RANGE -j DNAT "*) continue ;;
+        esac
       fi
       printf '%s -w 2 -t %s %s\n' "$prefix" "$table" "$line" >> "$T2S_LOG"
       ;;
@@ -226,6 +254,31 @@ assert_has "down removes both" '^iptables .* -D OUTPUT -j BETTBOX_T2S_DNS$'
 assert_has "down removes both" '^ip6tables .* -D OUTPUT -j BETTBOX_T2S_DNS6$'
 assert_has "down removes both" '^ip6tables .* -X BETTBOX_T2S_DNS6$'
 
+# Only the second captured range's DNAT is missing. The old first-range probe
+# found 10101-10101 and reported fake-IP enabled; 10103-10103 then resolved
+# through the LAN throw route in plaintext. Every requested range must be
+# verified in the kernel.
+set_ranges "10101-10101
+10103-10103"
+if T2S_SILENT_DNAT_RANGE=10103-10103 \
+    run_case "partial silent dnats" "127.0.0.1:15353" "[::1]:15353"; then
+  echo "FAIL [partial silent dnats]: install_dns_rules accepted a range missing from the kernel" >&2
+  cat "$TMP/log" >&2
+  exit 1
+fi
+assert_has "partial silent dnats" '^iptables .* -S BETTBOX_T2S_DNS$'
+assert_has "partial silent dnats" '^ip6tables .* -S BETTBOX_T2S_DNS6$'
+grep -q 'cannot verify DNS :53 redirect' "$TMP/work/root.log" || {
+  echo "FAIL [partial silent dnats]: missing IPv4 verification error" >&2
+  cat "$TMP/work/root.log" >&2
+  exit 1
+}
+grep -q 'cannot verify IPv6 DNS :53 redirect' "$TMP/work/root.log" || {
+  echo "FAIL [partial silent dnats]: missing IPv6 verification error" >&2
+  cat "$TMP/work/root.log" >&2
+  exit 1
+}
+
 # A DNAT accepted with exit 0 but never written must fail install_dns_rules.
 set_ranges "10101-10101"
 if run_case "silent dnats" "127.0.0.1:15353" "[::1]:15353" install_dns_rules 1; then
@@ -233,8 +286,8 @@ if run_case "silent dnats" "127.0.0.1:15353" "[::1]:15353" install_dns_rules 1; 
   cat "$TMP/log" >&2
   exit 1
 fi
-assert_has "silent dnats" '^iptables .* -C BETTBOX_T2S_DNS .* --uid-owner 10101-10101 -j DNAT --to-destination 127\.0\.0\.1:15353$'
-assert_has "silent dnats" '^ip6tables .* -C BETTBOX_T2S_DNS6 .* --uid-owner 10101-10101 -j DNAT --to-destination \[::1\]:15353$'
+assert_has "silent dnats" '^iptables .* -S BETTBOX_T2S_DNS$'
+assert_has "silent dnats" '^ip6tables .* -S BETTBOX_T2S_DNS6$'
 grep -q 'cannot verify DNS :53 redirect' "$TMP/work/root.log" || {
   echo "FAIL [silent dnats]: missing IPv4 verification error" >&2
   cat "$TMP/work/root.log" >&2

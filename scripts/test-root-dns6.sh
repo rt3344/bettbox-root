@@ -15,6 +15,21 @@ cat > "$TMP/bin/stub-iptables" <<'EOF'
 #!/bin/sh
 name=$(basename "$0")
 printf '%s %s\n' "$name" "$*" >> "$T2S_LOG"
+# Replay accepted rules for -S so the all-ranges DNS verification sees them.
+case " $* " in
+  *" -S "*)
+    chain=""
+    prev=""
+    for arg; do
+      [ "$prev" = "-S" ] && chain=$arg
+      prev=$arg
+    done
+    [ -n "$chain" ] || exit 1
+    grep -F -- "$name -w 2 -t nat -A $chain " "$T2S_LOG" 2>/dev/null |
+      sed "s/^$name -w 2 -t nat //"
+    exit 0
+    ;;
+esac
 # Ordinary -C probes are "not present" so the builder adds its hook. DNS DNAT
 # probes are answered from the -A lines that were actually accepted, so the
 # kernel-verification path in install_dns_chain() can be exercised here too.

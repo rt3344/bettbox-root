@@ -137,11 +137,39 @@ int main(void) {
     write_script(path,
                  "#!/bin/sh\n"
                  "printf 'IPT %s\\n' \"$*\" >> \"$FAKE_LOG\"\n"
+                 "case \" $* \" in\n"
+                 "  *\" -S \"*)\n"
+                 "    chain=\"\"\n"
+                 "    prev=\"\"\n"
+                 "    for arg; do\n"
+                 "      [ \"$prev\" = \"-S\" ] && chain=$arg\n"
+                 "      prev=$arg\n"
+                 "    done\n"
+                 "    [ -n \"$chain\" ] || exit 1\n"
+                 "    grep -F -- \"-A $chain \" \"$FAKE_LOG\" 2>/dev/null\n"
+                 "    grep -F -- \"IPT -w 2 -t nat -A $chain \" \"$FAKE_LOG\" "
+                 "2>/dev/null | sed 's/^IPT -w 2 -t nat //'\n"
+                 "    ;;\n"
+                 "esac\n"
                  "exit 0\n");
     snprintf(path, sizeof(path), "%s/ip6tables", bin);
     write_script(path,
                  "#!/bin/sh\n"
                  "printf 'IPT6 %s\\n' \"$*\" >> \"$FAKE_LOG\"\n"
+                 "case \" $* \" in\n"
+                 "  *\" -S \"*)\n"
+                 "    chain=\"\"\n"
+                 "    prev=\"\"\n"
+                 "    for arg; do\n"
+                 "      [ \"$prev\" = \"-S\" ] && chain=$arg\n"
+                 "      prev=$arg\n"
+                 "    done\n"
+                 "    [ -n \"$chain\" ] || exit 1\n"
+                 "    grep -F -- \"-A $chain \" \"$FAKE_LOG\" 2>/dev/null\n"
+                 "    grep -F -- \"IPT6 -w 2 -t nat -A $chain \" \"$FAKE_LOG\" "
+                 "2>/dev/null | sed 's/^IPT6 -w 2 -t nat //'\n"
+                 "    ;;\n"
+                 "esac\n"
                  "exit 0\n");
     snprintf(path, sizeof(path), "%s/iptables-restore", bin);
     write_script(path,

@@ -1712,6 +1712,108 @@ static bool wait_for_go(int timeout_ms) {
     return false;
 }
 
+/*
+ * Verify every per-UID DNAT with a single `iptables -S` listing. Probing one
+ * range with -C is not enough: the per-rule fallback used when
+ * iptables-restore is missing applies rules one at a time, so a later range
+ * can be accepted with exit 0 and never reach the kernel while the first
+ * range still answers -C. Each requested range must appear once for UDP and
+ * once for TCP in the chain's real rules.
+ */
+static bool dns_dnat_ranges_present(int family, const char *chain,
+                                    const char *dns) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/dns-rules.%d", g_work, (int) getpid());
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        log_msg("cannot create DNS rule probe file: %s", strerror(errno));
+        return false;
+    }
+    const char *argv[12];
+    int n = 0;
+    argv[n++] = iptables_path(family);
+    argv[n++] = "-w";
+    argv[n++] = "2";
+    argv[n++] = "-t";
+    argv[n++] = "nat";
+    argv[n++] = "-S";
+    argv[n++] = chain;
+    argv[n] = NULL;
+    int code = runv_to(fd, argv[0], argv);
+    close(fd);
+
+    char want[160];
+    snprintf(want, sizeof(want), "-j DNAT --to-destination %s", dns);
+    int proto[MAX_ACCESS_RANGES];
+    memset(proto, 0, sizeof(proto));
+    bool listed = false;
+    if (code == 0) {
+        FILE *file = fopen(path, "r");
+        if (file != NULL) {
+            listed = true;
+            char line[1024];
+            while (fgets(line, sizeof(line), file) != NULL) {
+                if (strstr(line, want) == NULL) {
+                    continue;
+                }
+                const char *owner = strstr(line, "--uid-owner ");
+                if (owner == NULL) {
+                    continue;
+                }
+                owner += strlen("--uid-owner ");
+                char value[64];
+                size_t len = 0;
+                while (owner[len] != '\0' && owner[len] != ' ' &&
+                       owner[len] != '\t' && owner[len] != '\n' &&
+                       len + 1 < sizeof(value)) {
+                    value[len] = owner[len];
+                    len++;
+                }
+                value[len] = '\0';
+                int bit = strstr(line, " -p udp ") != NULL
+                              ? 1
+                              : (strstr(line, " -p tcp ") != NULL ? 2 : 0);
+                if (bit == 0) {
+                    continue;
+                }
+                for (size_t i = 0; i < g_access_range_count; i++) {
+                    char range[64];
+                    snprintf(range, sizeof(range), "%llu-%llu",
+                             g_access_ranges[i].start,
+                             g_access_ranges[i].end);
+                    if (strcmp(value, range) == 0) {
+                        proto[i] |= bit;
+                        break;
+                    }
+                }
+            }
+            fclose(file);
+        }
+    }
+    unlink(path);
+    if (code != 0) {
+        log_msg("cannot list DNS nat chain (family=%d chain=%s)", family,
+                chain);
+        return false;
+    }
+    if (!listed) {
+        log_msg("cannot read DNS rule listing (family=%d chain=%s)", family,
+                chain);
+        return false;
+    }
+    for (size_t i = 0; i < g_access_range_count; i++) {
+        if (proto[i] != 3) {
+            log_msg("DNS DNAT rule verification failed "
+                    "(family=%d dns=%s range=%llu-%llu udp=%d tcp=%d)",
+                    family, dns, g_access_ranges[i].start,
+                    g_access_ranges[i].end, !!(proto[i] & 1),
+                    !!(proto[i] & 2));
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool install_dns_chain(int family, const char *uid,
                               const char *listen) {
     /*
@@ -1807,29 +1909,14 @@ static bool install_dns_chain(int family, const char *uid,
     }
     /*
      * Some iptables builds accept a DNAT rule and report success while the
-     * rule never reaches the kernel. Ask the kernel for the first captured
-     * range; the batch is transactional, so a missing first rule means the
-     * DNS DNAT as a whole is not in place. Without this probe a silently
-     * dropped DNAT would keep the caller's dns*_hijack true and return :53
-     * to the physical network, where the query leaves in plaintext.
+     * rule never reaches the kernel. Batching normally makes the DNAT
+     * transactional, but the per-rule fallback can lose a single range;
+     * probing only the first range leaves later captured apps sending :53
+     * to the physical network in plaintext. Verifying the chain listing
+     * covers every requested range without one process per rule.
      */
-    if (ok) {
-        char first_range[64];
-        first_access_range(first_range, sizeof(first_range));
-        const char *check_udp[] = {"-t", "nat", "-C", CHAIN_NAME, "-p", "udp",
-                                   "--dport", "53", "-m", "owner",
-                                   "--uid-owner", first_range, "-j", "DNAT",
-                                   "--to-destination", dns, NULL};
-        const char *check_tcp[] = {"-t", "nat", "-C", CHAIN_NAME, "-p", "tcp",
-                                   "--dport", "53", "-m", "owner",
-                                   "--uid-owner", first_range, "-j", "DNAT",
-                                   "--to-destination", dns, NULL};
-        if (run_iptables(family, check_udp) != 0 ||
-            run_iptables(family, check_tcp) != 0) {
-            log_msg("DNS DNAT rule verification failed (family=%d dns=%s)",
-                    family, dns);
-            ok = false;
-        }
+    if (ok && !dns_dnat_ranges_present(family, CHAIN_NAME, dns)) {
+        ok = false;
     }
     if (ok) {
         log_msg("dns chain installed (family=%d dns=%s ranges=%zu)", family,
@@ -2830,27 +2917,14 @@ static bool install_redir_rules(const char *port, const char *uid,
      * Exit codes are not proof. Some iptables builds accept a DNAT rule and
      * report success while the rule never reaches the kernel; the TCP
      * verification at the end of this function exists for the same reason.
-     * Probe the first captured range: the batch is transactional, so if its
-     * DNS DNAT is missing the whole hijack is absent. Only then may
-     * dns_installed stay true; otherwise the filter-chain reject below (or
-     * the TPROXY fallback) keeps :53 out of the physical network.
+     * Verify every captured range in one chain listing: a first-range probe
+     * would miss a later range dropped by the per-rule fallback. Only then
+     * may dns_installed stay true; otherwise the filter-chain reject below
+     * (or the TPROXY fallback) keeps :53 out of the physical network.
      */
-    if (dns_installed) {
-        char first_range[64];
-        first_access_range(first_range, sizeof(first_range));
-        const char *check_dns_udp[] = {
-            "-t", "nat", "-C", REDIR_CHAIN, "-p", "udp", "--dport", "53",
-            "-m", "owner", "--uid-owner", first_range, "-j", "DNAT",
-            "--to-destination", dns, NULL};
-        const char *check_dns_tcp[] = {
-            "-t", "nat", "-C", REDIR_CHAIN, "-p", "tcp", "--dport", "53",
-            "-m", "owner", "--uid-owner", first_range, "-j", "DNAT",
-            "--to-destination", dns, NULL};
-        if (run_iptables(4, check_dns_udp) != 0 ||
-            run_iptables(4, check_dns_tcp) != 0) {
-            log_msg("DNS DNAT rule verification failed; :53 is not redirected");
-            dns_installed = false;
-        }
+    if (dns_installed && !dns_dnat_ranges_present(4, REDIR_CHAIN, dns)) {
+        log_msg("DNS DNAT rule verification failed; :53 is not redirected");
+        dns_installed = false;
     }
     g_redir_dns_installed = dns_installed;
 

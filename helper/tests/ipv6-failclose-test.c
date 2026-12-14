@@ -192,7 +192,22 @@ int main(int argc, char **argv) {
                      "#!/bin/sh\n"
                      "printf '%s %s\\n' \"$(basename \"$0\")\" \"$*\" "
                      ">> \"$TEST_LOG\"\n"
-                     "case \" $* \" in *\" -C \"*) exit 0 ;; esac\n"
+                     "case \" $* \" in\n"
+                     "  *\" -S \"*)\n"
+                     "    chain=\"\"\n"
+                     "    prev=\"\"\n"
+                     "    for arg; do\n"
+                     "      [ \"$prev\" = \"-S\" ] && chain=$arg\n"
+                     "      prev=$arg\n"
+                     "    done\n"
+                     "    [ -n \"$chain\" ] || exit 1\n"
+                     "    name=$(basename \"$0\")\n"
+                     "    grep -F -- \"$name -w 2 -t nat -A $chain \" "
+                     "\"$TEST_LOG\" 2>/dev/null |\n"
+                     "      sed \"s/^$name -w 2 -t nat //\"\n"
+                     "    exit 0 ;;\n"
+                     "  *\" -C \"*) exit 0 ;;\n"
+                     "esac\n"
                      "exit 0\n");
     }
 

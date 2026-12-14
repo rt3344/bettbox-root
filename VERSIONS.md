@@ -73,10 +73,11 @@
 | 0070 | `0070-root-t2s-ipv6-default-verify.patch` | root: verify the IPv6 capture default route before writing ready |
 | 0071 | `0071-root-t2s-ipv4-default-verify.patch` | root: verify the IPv4 capture default route before writing ready |
 | 0072 | `0072-root-t2s-rule-verify.patch` | root: verify the capture policy rules reached the kernel |
+| 0073 | `0073-root-t2s-dns-all-ranges.patch` | root: verify every captured DNS range reached the kernel |
 
 root.59 起补丁栈只保留 ROOT 捕获相关改动。root.72 按运营者反馈恢复了
 0044（订阅热重载顶部进度条）；其余 0046、0048–0062 仍从补丁栈删除，
-编号保留不复用，被删内容见下表「已移除的通用补丁」。新补丁从 0072 起
+编号保留不复用，被删内容见下表「已移除的通用补丁」。新补丁从 0073 起
 继续递增。
 
 ## 已移除的通用补丁（root.59）

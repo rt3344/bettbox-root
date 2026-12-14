@@ -114,6 +114,15 @@ int main(int argc, char **argv) {
     if (silent_dnat) {
         setenv("T2S_SILENT_DNAT", "1", 1);
     }
+    /*
+     * tunnatpartial: only the second captured range is dropped. The
+     * single-range probe used before root.85 still found the first rule and
+     * reported success while apps in 10103-10103 sent :53 in plaintext.
+     */
+    if (strcmp(mode, "tunnatpartial") == 0 ||
+        strcmp(mode, "redirnatpartial") == 0) {
+        setenv("T2S_SILENT_DNAT_RANGE", "10103-10103", 1);
+    }
     bool silent_hook = strcmp(mode, "tunnohook") == 0;
     if (silent_hook) {
         setenv("T2S_SILENT_HOOK", "1", 1);
@@ -187,6 +196,7 @@ int main(int argc, char **argv) {
 
     if (strcmp(mode, "redirnodns") == 0 ||
         strcmp(mode, "redirsilentnat") == 0 ||
+        strcmp(mode, "redirnatpartial") == 0 ||
         strcmp(mode, "redirquicfail") == 0 ||
         redir6_present || redir6_absent) {
         /*
@@ -293,6 +303,7 @@ int main(int argc, char **argv) {
             return 1;
         }
     } else if (strcmp(mode, "tunsilentnat") == 0 ||
+               strcmp(mode, "tunnatpartial") == 0 ||
                strcmp(mode, "tunnohook") == 0 ||
                strcmp(mode, "tunblock4") == 0 ||
                strcmp(mode, "tunok") == 0) {
@@ -311,6 +322,11 @@ int main(int argc, char **argv) {
              strcmp(mode, "tunnohook") == 0) && rc) {
             fprintf(stderr, "install_routes accepted a silently missing "
                     "DNS DNAT or chain hook\n");
+            return 1;
+        }
+        if (strcmp(mode, "tunnatpartial") == 0 && rc) {
+            fprintf(stderr, "install_routes accepted a partially missing "
+                    "DNS DNAT\n");
             return 1;
         }
         if (strcmp(mode, "tunblock4") == 0 && rc) {
