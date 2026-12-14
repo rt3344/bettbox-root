@@ -210,6 +210,13 @@ if [ "$name" = "ip6tables" ] && [ -n "${T2S_SILENT_REJECT_RANGE6:-}" ]; then
     *" -A "*" --uid-owner $T2S_SILENT_REJECT_RANGE6 -j REJECT "*) exit 0 ;;
   esac
 fi
+# Drop only one captured range's TCP REDIRECT: the first-range probe still
+# succeeds while that range's TCP leaves the device unproxied.
+if [ "$name" = "iptables" ] && [ -n "${T2S_SILENT_REDIRECT_RANGE:-}" ]; then
+  case " $* " in
+    *" -A "*" -p tcp "*" --uid-owner $T2S_SILENT_REDIRECT_RANGE -j REDIRECT "*) exit 0 ;;
+  esac
+fi
 # Accept the DNS fallback MARK / tether fallback TPROXY rules with exit 0
 # but never record them: the kernel -C probes must catch the silent drop.
 if [ -n "$T2S_SILENT_DNS_MARK" ]; then
@@ -330,6 +337,11 @@ while IFS= read -r line; do
       if [ "$name" = "ip6tables" ] && [ -n "${T2S_SILENT_REJECT_RANGE6:-}" ]; then
         case " $line " in
           *" --uid-owner $T2S_SILENT_REJECT_RANGE6 -j REJECT "*) continue ;;
+        esac
+      fi
+      if [ "$name" = "iptables" ] && [ -n "${T2S_SILENT_REDIRECT_RANGE:-}" ]; then
+        case " $line " in
+          *" -p tcp "*" --uid-owner $T2S_SILENT_REDIRECT_RANGE -j REDIRECT "*) continue ;;
         esac
       fi
       if [ -n "$T2S_SILENT_DNS_MARK" ]; then
@@ -632,6 +644,15 @@ has redirnatpartial "iptables -w 2 -t nat -S BETTBOX_REDIR"
 has redirnatpartial "iptables -w 2 -t filter -A BETTBOX_QUIC -p udp --dport 53 -m owner --uid-owner 10103-10103 -j REJECT"
 has_not_fragment redirnatpartial "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 10103-10103 -j DNAT"
 
+# Only the second captured range's TCP REDIRECT is missing from the nat
+# chain. The old first-range -C probe passed and that app's TCP left the
+# device directly, unproxied; the chain listing must reject the setup.
+run_mode redirtcprange
+err_has redirtcprange "TCP REDIRECT rule verification failed (family=4 port=7892 range=10103-10103"
+err_has redirtcprange "REDIRECT rule verification failed"
+has redirtcprange "iptables -w 2 -t nat -S BETTBOX_REDIR"
+has_not_fragment redirtcprange "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10103-10103 -j REDIRECT --to-ports 7892"
+
 # ------------------------------- UDP/443 reject chain unavailable (REDIRECT)
 # Pure REDIRECT has no UDP proxy. Without the QUIC reject, browsers send QUIC
 # directly outside the tunnel: the page loads but never reaches the core.
@@ -711,7 +732,7 @@ err_has redir6partial "IPv6 guard unavailable; no global IPv6 address"
 err_not_has redir6partial "refusing to start REDIRECT"
 has redir6partial "ip6tables -w 2 -t filter -D OUTPUT -j BETTBOX_REDIR6"
 has redir6partial "ip6tables -w 2 -t filter -X BETTBOX_REDIR6"
-before redir6partial "ip6tables -w 2 -t filter -D OUTPUT -j BETTBOX_REDIR6" "iptables -w 2 -t nat -C BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+before redir6partial "ip6tables -w 2 -t filter -D OUTPUT -j BETTBOX_REDIR6" "iptables -w 2 -t nat -C BETTBOX_REDIR -m owner --uid-owner 10123 -j RETURN"
 has redir6partial "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
 
 # ----------------------------- IPv6 guard half installed while IPv6 is present
@@ -721,7 +742,7 @@ run_mode redir6partial6
 err_has redir6partial6 "IPv6 guard incomplete; refusing to start REDIRECT while IPv6 is present"
 has redir6partial6 "ip6tables -w 2 -t filter -D OUTPUT -j BETTBOX_REDIR6"
 has redir6partial6 "ip6tables -w 2 -t filter -X BETTBOX_REDIR6"
-before redir6partial6 "ip6tables -w 2 -t filter -D OUTPUT -j BETTBOX_REDIR6" "iptables -w 2 -t nat -C BETTBOX_REDIR -p tcp -m owner --uid-owner 10101-10101 -j REDIRECT --to-ports 7892"
+before redir6partial6 "ip6tables -w 2 -t filter -D OUTPUT -j BETTBOX_REDIR6" "iptables -w 2 -t nat -C BETTBOX_REDIR -m owner --uid-owner 10123 -j RETURN"
 
 # ------------------ one range's IPv6 rejects silently dropped (REDIR6)
 # Only 10103-10103's REJECT rules are missing from the IPv6 guard. The old

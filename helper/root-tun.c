@@ -1935,6 +1935,103 @@ static bool reject_ranges_present(int family, const char *table,
     return true;
 }
 
+/*
+ * Verify every captured UID range's TCP REDIRECT rule with a single
+ * `iptables -S` listing. The first-range -C probe had the same gap as the
+ * DNS and reject probes: the per-rule fallback installs one range at a
+ * time, so a later range accepted with exit 0 and silently dropped still
+ * let that app's TCP leave the device directly, unproxied.
+ */
+static bool tcp_redirect_ranges_present(int family, const char *table,
+                                        const char *chain,
+                                        const char *port) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/redirect-rules.%d", g_work,
+             (int) getpid());
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        log_msg("cannot create TCP redirect probe file: %s", strerror(errno));
+        return false;
+    }
+    const char *argv[12];
+    int n = 0;
+    argv[n++] = iptables_path(family);
+    argv[n++] = "-w";
+    argv[n++] = "2";
+    argv[n++] = "-t";
+    argv[n++] = table;
+    argv[n++] = "-S";
+    argv[n++] = chain;
+    argv[n] = NULL;
+    int code = runv_to(fd, argv[0], argv);
+    close(fd);
+
+    char want[160];
+    snprintf(want, sizeof(want), "-j REDIRECT --to-ports %s", port);
+    bool present[MAX_ACCESS_RANGES];
+    memset(present, 0, sizeof(present));
+    bool listed = false;
+    if (code == 0) {
+        FILE *file = fopen(path, "r");
+        if (file != NULL) {
+            listed = true;
+            char line[1024];
+            while (fgets(line, sizeof(line), file) != NULL) {
+                if (strstr(line, want) == NULL ||
+                    strstr(line, " -p tcp ") == NULL) {
+                    continue;
+                }
+                const char *owner = strstr(line, "--uid-owner ");
+                if (owner == NULL) {
+                    continue;
+                }
+                owner += strlen("--uid-owner ");
+                char value[64];
+                size_t len = 0;
+                while (owner[len] != '\0' && owner[len] != ' ' &&
+                       owner[len] != '\t' && owner[len] != '\n' &&
+                       len + 1 < sizeof(value)) {
+                    value[len] = owner[len];
+                    len++;
+                }
+                value[len] = '\0';
+                for (size_t i = 0; i < g_access_range_count; i++) {
+                    char range[64];
+                    snprintf(range, sizeof(range), "%llu-%llu",
+                             g_access_ranges[i].start,
+                             g_access_ranges[i].end);
+                    if (strcmp(value, range) == 0) {
+                        present[i] = true;
+                        break;
+                    }
+                }
+            }
+            fclose(file);
+        }
+    }
+    unlink(path);
+    if (code != 0) {
+        log_msg("cannot list TCP redirect chain (family=%d chain=%s)",
+                family, chain);
+        return false;
+    }
+    if (!listed) {
+        log_msg("cannot read TCP redirect rule listing (family=%d chain=%s)",
+                family, chain);
+        return false;
+    }
+    for (size_t i = 0; i < g_access_range_count; i++) {
+        if (!present[i]) {
+            log_msg("TCP REDIRECT rule verification failed "
+                    "(family=%d port=%s range=%llu-%llu)",
+                    family, port, g_access_ranges[i].start,
+                    g_access_ranges[i].end);
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool install_dns_chain(int family, const char *uid,
                               const char *listen) {
     /*
@@ -3191,16 +3288,11 @@ static bool install_redir_rules(const char *port, const char *uid,
                                 REDIR_CHAIN, NULL};
     const char *check_app[] = {"-t", "nat", "-C", REDIR_CHAIN, "-m", "owner",
                                "--uid-owner", uid, "-j", "RETURN", NULL};
-    char first_range[64];
-    bool has_range = first_access_range(first_range, sizeof(first_range));
     bool verify_ok = run_iptables(4, check_hook) == 0 &&
                      run_iptables(4, check_app) == 0;
-    if (has_range) {
-        const char *check_tcp[] = {"-t", "nat", "-C", REDIR_CHAIN, "-p", "tcp",
-                                   "-m", "owner", "--uid-owner", first_range,
-                                   "-j", "REDIRECT", "--to-ports", port,
-                                   NULL};
-        verify_ok = verify_ok && run_iptables(4, check_tcp) == 0;
+    if (g_access_range_count > 0) {
+        verify_ok = verify_ok &&
+                    tcp_redirect_ranges_present(4, "nat", REDIR_CHAIN, port);
     }
     if (!verify_ok) {
         log_msg("REDIRECT rule verification failed");

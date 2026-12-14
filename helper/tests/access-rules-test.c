@@ -185,6 +185,14 @@ int main(int argc, char **argv) {
     if (strcmp(mode, "redir6rejectrange") == 0) {
         setenv("T2S_SILENT_REJECT_RANGE6", "10103-10103", 1);
     }
+    /*
+     * redirtcprange drops only the second captured range's TCP REDIRECT in
+     * the nat chain. The old first-range -C probe still found the first rule
+     * and approved the backend while 10103-10103's TCP left unproxied.
+     */
+    if (strcmp(mode, "redirtcprange") == 0) {
+        setenv("T2S_SILENT_REDIRECT_RANGE", "10103-10103", 1);
+    }
     if (redir6_partial) {
         /* Accept the REJECT -A lines with exit 0 but never install them, so
          * the guard fails its kernel -C verification after the hook is up. */
@@ -213,6 +221,7 @@ int main(int argc, char **argv) {
         strcmp(mode, "redirnatpartial") == 0 ||
         strcmp(mode, "redirquicfail") == 0 ||
         strcmp(mode, "redirquicrange") == 0 ||
+        strcmp(mode, "redirtcprange") == 0 ||
         redir6_present || redir6_absent) {
         /*
          * cmd_redir() calls install_redir_rules() with quic_guard=true and
@@ -231,6 +240,11 @@ int main(int argc, char **argv) {
         if (strcmp(mode, "redirquicrange") == 0 && rc) {
             fprintf(stderr, "install_redir_rules accepted a partially missing "
                     "QUIC reject\n");
+            return 1;
+        }
+        if (strcmp(mode, "redirtcprange") == 0 && rc) {
+            fprintf(stderr, "install_redir_rules accepted a partially missing "
+                    "TCP redirect\n");
             return 1;
         }
         if (redir6_fail_present && rc) {
