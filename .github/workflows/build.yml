@@ -143,7 +143,6 @@ jobs:
           bash scripts/test-hev-tunnel.sh
           bash scripts/test-hev-tproxy-shape.sh
           bash scripts/test-root-dns6.sh
-          bash scripts/test-root-ipv6-failclose.sh
           bash scripts/test-rule-batching.sh
           bash scripts/test-stale-listener.sh
           bash scripts/test-tether-sysctl.sh
@@ -201,6 +200,9 @@ jobs:
 
       - name: TUN2SOCKS rule batching regression
         run: bash scripts/test-tun2socks-batch.sh
+
+      - name: TUN(ROOT)/TUN2SOCKS IPv6 fail-close regression
+        run: bash scripts/test-root-ipv6-failclose.sh
 
       - name: Root access-control regression
         run: bash scripts/test-root-access.sh

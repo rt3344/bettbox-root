@@ -10,6 +10,8 @@
 #
 # The helper half compiles the real root-tun.c against a stub `ip`; the script
 # half extracts the real tun2socks.sh functions and runs do_up with stubs.
+# The script half needs the patched WORK tree, so CI runs this test after
+# scripts/build.sh; the helper half does not depend on it.
 # Neither root nor a device is needed.
 set -euo pipefail
 
