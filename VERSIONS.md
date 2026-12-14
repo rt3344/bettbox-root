@@ -190,6 +190,24 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.88（2026-12-14），tag `root.88`：
+
+- TPROXY 在 DNS DNAT 不可用时安装的兜底 MARK 不再只探测第一个捕获区间：
+  逐条回退会为每个区间单独调用 iptables；后一个区间的 MARK 被以 0 接受却
+  静默丢弃时，首个区间的探测仍然通过，该区间应用的 :53 会先命中 LAN
+  RETURN，走物理网络明文发出。现在用一次 `iptables -t mangle -S
+  BETTBOX_TPROXY` 读取链，要求每个区间都有 `-p udp --dport 53 ...
+  -j MARK --set-mark 0x4b42`，缺失时点名区间并拒绝启动；IPv4 与 IPv6
+  兜底 MARK 都覆盖。
+- 新增 `tproxydnsrange` 场景主机回归；root.87 helper 在新断言上失败；
+  iptables stub 支持按区间静默丢弃 MARK。
+- full `Bettbox-1.20.4-root.88-arm64-v8a.apk`，49083302 B，sha256
+  `f749b1951db0e9fc98670e9222a7e576871457f6a3b5a4f5128c4bdde39f53a5`
+- slim `Bettbox-1.20.4-root.88-arm64-v8a-slim.apk`，49137409 B，sha256
+  `4a18fba93cf9ad13d45fab4c30d66c3b57b6af8327ca16eb55817940efe11e98`
+- versionCode `2026120989`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-14 22:32:46 / 22:32:52 UTC 分别发送 full 与 slim。
+
 root.87（2026-12-14），tag `root.87`：
 
 - nat 链 `BETTBOX_REDIR` 的 TCP REDIRECT 不再只探测第一个捕获区间：

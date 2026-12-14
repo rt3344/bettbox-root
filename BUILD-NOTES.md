@@ -2269,6 +2269,43 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.88 — TPROXY 兜底 DNS 的每个捕获区间都要 MARK（2026-12-14）
+
+root.87 复核了 nat 链的 TCP REDIRECT，但 TPROXY 在 DNS DNAT 不可用时安装的
+兜底 MARK 仍只用 `-C` 探测第一个捕获区间。逐条回退会为每个区间单独调用
+iptables；后一个区间的 MARK 被以 0 接受却静默丢弃时，首个区间的探测仍然
+通过，该区间应用的 :53 会先命中随后的 LAN RETURN，走物理网络明文发出。
+
+实现：
+
+- `helper/root-tun.c`：新增 `dns_mark_ranges_present()`，用一次
+  `iptables -w 2 -t mangle -S BETTBOX_TPROXY` 读取链，要求每个捕获区间
+  都有 `-p udp --dport 53 ... --uid-owner <range> -j MARK --set-mark 0x4b42`；
+  缺失时点名区间并让 `install_dns_fallback_marks()` 返回 false。
+- IPv4 与 IPv6 兜底 MARK 都走同一复核；失败日志
+  `fallback DNS MARK verification failed` 后 `install_tproxy_rules()`
+  拒绝启动该后端，由监督者回退 TUN2SOCKS。
+- 测试：`test-root-access.sh` 新增 `tproxydnsrange`（只丢第二个区间的
+  MARK），iptables / iptables-restore stub 支持按区间静默丢弃该规则。
+
+验证（2026-12-14）：
+
+- 红测：root.87 helper（`878e067`）上 `tproxydnsrange` 失败
+  （`install_tproxy_rules accepted a silently missing DNS fallback MARK`）；
+  root.88 上通过，日志点名 `range=10103-10103`。root.87 的
+  `tproxysilentdns` 继续通过（断言改为链列表）。
+- 全量 11 项主机回归全部通过；修改的测试脚本 shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过（sha256 `7d8c7d00611766df7f00aa85c2e6f9af4c6ca75cd3c87e589417f5c9b3799596`）。
+- CI run `49407817765`（head `c02ccb8`）全绿：check job `22:22:33 → 22:22:37 UTC`；
+  build job `22:22:39 → 22:31:47（9m08s）`。
+- 产物复检：full `49083302` B，sha256 `f749b1951db0e9fc98670e9222a7e576871457f6a3b5a4f5128c4bdde39f53a5`；
+  slim `49137409` B，sha256 `4a18fba93cf9ad13d45fab4c30d66c3b57b6af8327ca16eb55817940efe11e98`；versionName
+  `1.20.4-root.88`，versionCode `2026120989`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `2f7e68411edd45d41ec500fb9d3ddb9c83e31a85f92e06bd3543430bffd9c549`。
+- bot5 于 `22:32:46 / 22:32:52 UTC` 分别发送 full 与 slim。
+
 ## root.87 — TCP REDIRECT 的每个捕获区间都要在内核里（2026-12-14）
 
 root.86 复核了 filter 链里的 QUIC 与 IPv6 拒绝规则，但 nat 链的
