@@ -310,6 +310,45 @@ static bool uid_owner_matches(const char *value, unsigned long long start,
 }
 
 /*
+ * Match `option value` as two whole tokens in an `iptables -S` line.
+ *
+ * iptables does not preserve the order the options were given in and may
+ * fill in defaults. HyperOS lists
+ * `-j TPROXY --on-port 7896 --tproxy-mark ...` as
+ * `-j TPROXY --on-port 7896 --on-ip 0.0.0.0 --tproxy-mark ...`, and
+ * `-i ap+ -d 127.0.0.0/8 -j DROP` as `-d 127.0.0.0/8 -i ap+ -j DROP`.
+ * Verifiers that looked for a fixed substring reported installed rules as
+ * missing, so TPROXY and tether refused to start.
+ */
+static bool rule_arg_matches(const char *line, const char *option,
+                             const char *value) {
+    size_t option_len = strlen(option);
+    size_t value_len = strlen(value);
+    const char *p = line;
+    while ((p = strstr(p, option)) != NULL) {
+        bool starts_token = p == line || p[-1] == ' ' || p[-1] == '\t';
+        bool ends_option = p[option_len] == ' ' || p[option_len] == '\t';
+        if (starts_token && ends_option) {
+            const char *v = p + option_len;
+            while (*v == ' ' || *v == '\t') {
+                v++;
+            }
+            if (*v != '\0') {
+                bool ends_value =
+                    v[value_len] == '\0' || v[value_len] == ' ' ||
+                    v[value_len] == '\t' || v[value_len] == '\r' ||
+                    v[value_len] == '\n';
+                if (strncmp(v, value, value_len) == 0 && ends_value) {
+                    return true;
+                }
+            }
+        }
+        p += option_len;
+    }
+    return false;
+}
+
+/*
  * Load the access-control files written by RootPlugin.kt. Missing
  * access-ranges means an older build: keep the historical two-range split
  * around the app UID. An existing but empty file is meaningful (allow mode
@@ -3926,10 +3965,6 @@ static bool tproxy_pre_rules_present(int family, const char *port,
         unlink(path);
         return false;
     }
-    char want[192];
-    snprintf(want, sizeof(want),
-             " -m mark --mark %s -j TPROXY --on-port %s --tproxy-mark %s",
-             mark, port, mark);
     unsigned seen = 0;
     FILE *file = fopen(path, "r");
     if (file == NULL) {
@@ -3939,7 +3974,11 @@ static bool tproxy_pre_rules_present(int family, const char *port,
     }
     char line[1024];
     while (fgets(line, sizeof(line), file) != NULL) {
-        if (strstr(line, want) == NULL) {
+        if (!rule_arg_matches(line, "-m", "mark") ||
+            !rule_arg_matches(line, "--mark", mark) ||
+            !rule_arg_matches(line, "-j", "TPROXY") ||
+            !rule_arg_matches(line, "--on-port", port) ||
+            !rule_arg_matches(line, "--tproxy-mark", mark)) {
             continue;
         }
         if (strstr(line, " -p tcp ") != NULL) {
@@ -4637,7 +4676,6 @@ static bool tether_dns_guard_rules_present(const char *dest,
     snprintf(to, sizeof(to), " -j DNAT --to-destination %s", dest);
     char accept[128];
     snprintf(accept, sizeof(accept), " --dport %s -j ACCEPT", port);
-    char drop[] = " -d 127.0.0.0/8 -j DROP";
     char subnet[96];
     snprintf(subnet, sizeof(subnet), " -d %s ", cidr);
 
@@ -4688,7 +4726,8 @@ static bool tether_dns_guard_rules_present(const char *dest,
         if (index == (size_t) -1) {
             continue;
         }
-        if (strstr(line, drop) != NULL) {
+        if (rule_arg_matches(line, "-d", "127.0.0.0/8") &&
+            rule_arg_matches(line, "-j", "DROP")) {
             seen_input[index] |= GUARD_INPUT_DROP;
             continue;
         }
@@ -4848,9 +4887,6 @@ static bool tether_mangle_rules_present(int family, const char *chain,
                            sizeof(path))) {
         return false;
     }
-    char want[192];
-    snprintf(want, sizeof(want), "-j TPROXY --on-port %s --tproxy-mark %s",
-             port, mark);
     size_t pattern_count =
         sizeof(g_tether_patterns) / sizeof(g_tether_patterns[0]);
     unsigned seen[sizeof(g_tether_patterns) / sizeof(g_tether_patterns[0])];
@@ -4873,19 +4909,21 @@ static bool tether_mangle_rules_present(int family, const char *chain,
         if (!udp && !tcp) {
             continue;
         }
+        bool tproxy_target = rule_arg_matches(line, "-j", "TPROXY") &&
+                             rule_arg_matches(line, "--on-port", port) &&
+                             rule_arg_matches(line, "--tproxy-mark", mark);
         if (strstr(line, " --dport 53 ") != NULL) {
             if (dns_hijack) {
-                if (strstr(line, " -j RETURN") == NULL) {
+                if (!rule_arg_matches(line, "-j", "RETURN")) {
                     continue;
                 }
-            } else if (strstr(line, want) == NULL) {
+            } else if (!tproxy_target) {
                 continue;
             }
             seen[index] |= udp ? TETHER_RULE_DNS_UDP
                                : TETHER_RULE_DNS_TCP;
         } else {
-            if (strstr(line, " --dport ") != NULL ||
-                strstr(line, want) == NULL) {
+            if (strstr(line, " --dport ") != NULL || !tproxy_target) {
                 continue;
             }
             seen[index] |= udp ? TETHER_RULE_UDP : TETHER_RULE_TCP;

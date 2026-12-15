@@ -387,7 +387,9 @@ case " $* " in
     [ -n "$chain" ] || exit 1
     grep -F -- "$name -w 2 -t $table -A $chain " "$T2S_LOG" 2>/dev/null |
       sed "s/^$name -w 2 -t $table //" |
-      sed -E 's/--uid-owner ([0-9]+)-\1([[:space:]]|$)/--uid-owner \1\2/g'
+      sed -E 's/--uid-owner ([0-9]+)-\1([[:space:]]|$)/--uid-owner \1\2/g' |
+      sed -E 's/ -j TPROXY --on-port ([^ ]+) --tproxy-mark / -j TPROXY --on-port \1 --on-ip 0.0.0.0 --tproxy-mark /' |
+      sed -E 's/ -i ([^ ]+) -d 127\.0\.0\.0\/8 -j DROP/ -d 127.0.0.0\/8 -i \1 -j DROP/'
     exit 0
     ;;
 esac
