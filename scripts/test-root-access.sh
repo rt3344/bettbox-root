@@ -386,7 +386,8 @@ case " $* " in
     done
     [ -n "$chain" ] || exit 1
     grep -F -- "$name -w 2 -t $table -A $chain " "$T2S_LOG" 2>/dev/null |
-      sed "s/^$name -w 2 -t $table //"
+      sed "s/^$name -w 2 -t $table //" |
+      sed -E 's/--uid-owner ([0-9]+)-\1([[:space:]]|$)/--uid-owner \1\2/g'
     exit 0
     ;;
 esac

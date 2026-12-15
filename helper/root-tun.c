@@ -278,6 +278,38 @@ static bool parse_access_range(const char *line, struct uid_range *out) {
 }
 
 /*
+ * Match an `--uid-owner` value from `iptables -S` against a requested range.
+ *
+ * iptables stores a single UID as min == max and prints it back as one
+ * number: `--uid-owner 10003-10003` is listed as `--uid-owner 10003`. The
+ * verifiers used to compare the listed text with the `start-end` form, so
+ * every per-UID check failed on a real kernel even though the rules were
+ * installed. Parse the value and compare numerically instead.
+ */
+static bool uid_owner_matches(const char *value, unsigned long long start,
+                              unsigned long long end) {
+    char *next = NULL;
+    errno = 0;
+    unsigned long long low = strtoull(value, &next, 10);
+    if (errno != 0 || next == value) {
+        return false;
+    }
+    unsigned long long high = low;
+    if (*next == '-') {
+        const char *high_start = next + 1;
+        high = strtoull(high_start, &next, 10);
+        if (errno != 0 || next == high_start) {
+            return false;
+        }
+    }
+    if (*next != '\0' && *next != ' ' && *next != '\t' && *next != '\r' &&
+        *next != '\n') {
+        return false;
+    }
+    return low == start && high == end;
+}
+
+/*
  * Load the access-control files written by RootPlugin.kt. Missing
  * access-ranges means an older build: keep the historical two-range split
  * around the app UID. An existing but empty file is meaningful (allow mode
@@ -1768,11 +1800,8 @@ static bool dns_dnat_ranges_present(int family, const char *chain,
                     continue;
                 }
                 for (size_t i = 0; i < g_access_range_count; i++) {
-                    char range[64];
-                    snprintf(range, sizeof(range), "%llu-%llu",
-                             g_access_ranges[i].start,
-                             g_access_ranges[i].end);
-                    if (strcmp(value, range) == 0) {
+                    if (uid_owner_matches(value, g_access_ranges[i].start,
+                                          g_access_ranges[i].end)) {
                         proto[i] |= bit;
                         break;
                     }
@@ -1889,11 +1918,8 @@ static bool reject_ranges_present(int family, const char *table,
                     continue;
                 }
                 for (size_t i = 0; i < g_access_range_count; i++) {
-                    char range[64];
-                    snprintf(range, sizeof(range), "%llu-%llu",
-                             g_access_ranges[i].start,
-                             g_access_ranges[i].end);
-                    if (strcmp(value, range) == 0) {
+                    if (uid_owner_matches(value, g_access_ranges[i].start,
+                                          g_access_ranges[i].end)) {
                         seen[i] |= bit;
                         break;
                     }
@@ -1991,11 +2017,8 @@ static bool mark_ranges_present(int family, const char *chain, bool dns_only) {
                 }
                 value[len] = '\0';
                 for (size_t i = 0; i < g_access_range_count; i++) {
-                    char range[64];
-                    snprintf(range, sizeof(range), "%llu-%llu",
-                             g_access_ranges[i].start,
-                             g_access_ranges[i].end);
-                    if (strcmp(value, range) == 0) {
+                    if (uid_owner_matches(value, g_access_ranges[i].start,
+                                          g_access_ranges[i].end)) {
                         present[i] = true;
                         break;
                     }
@@ -2089,11 +2112,8 @@ static bool tcp_redirect_ranges_present(int family, const char *table,
                 }
                 value[len] = '\0';
                 for (size_t i = 0; i < g_access_range_count; i++) {
-                    char range[64];
-                    snprintf(range, sizeof(range), "%llu-%llu",
-                             g_access_ranges[i].start,
-                             g_access_ranges[i].end);
-                    if (strcmp(value, range) == 0) {
+                    if (uid_owner_matches(value, g_access_ranges[i].start,
+                                          g_access_ranges[i].end)) {
                         present[i] = true;
                         break;
                     }
