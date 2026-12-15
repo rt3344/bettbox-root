@@ -12,13 +12,15 @@ gets a commit and an annotated `root.N` tag; see `VERSIONS.md` for the version
 rules and patch index, and `history/` for the 28 pre-import source commits.
 `work/` and `dist/` are rebuildable and stay untracked.
 
-- Build location (2026-12-14, moved 2026-12-15): delivery APKs are built by
-  GitHub Actions in the public repo `Hi0721yep/bettbox-root`
+- Build location (2026-12-14; mirror rotated 2026-12-15): delivery APKs are
+  built by GitHub Actions in the public `bettbox-root` CI mirror
   (`.github/workflows/build.yml`). The original `Good-Day857` account was
   suspended by GitHub on 2026-12-15 and its repositories disappeared; the
-  build repo was recreated under `Hi0721yep` with the same workflow and the
-  same debug signing key (cert SHA-256 `857b5056…1278b9`, so in-place
-  upgrades keep working).
+  mirror was recreated as `Hi0721yep/bettbox-root` for the root.93 release,
+  then as `rt3344/bettbox-root` after the runner account rotated again. The
+  same debug signing key is used everywhere (cert SHA-256
+  `857b5056…1278b9`, so in-place upgrades keep working). Treat the
+  account-specific URL as transient; the durable source is this local repo.
   Public-repo runners are free, so the schedule does not consume private-repo
   minutes. Dispatch with `tag=v1.20.4` and `root_rev=<n>`; the run applies
   `patches/0001-…` to a clean upstream checkout, builds and verifies the full
@@ -2273,6 +2275,52 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   12:41:51 UTC 发送成功。两个 ~50 MiB APK 不能合并成相册
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
+
+## root.94 — TPROXY 策略路由的 rule 与 route 都要在内核里（2026-12-15）
+
+root.93 之后 tether 的 MAC 旁路已逐条复核，但 TPROXY 的策略路由仍只看
+`ip rule add` / `ip route add` 的退出码：两者都是 netlink 写，部分 `ip`
+构建会以 0 接受却从不落地。只有 rule 没有 route 时，被 MARK 的本地包会选中
+capture 表，却没有到 lo 的默认路由；只有 route 没有 rule 时，capture 表
+根本不会被选中。两种情况下 hev 都能启动并报告 ready，透明监听器却收不到
+任何包。
+
+实现：
+
+- 新增 `ip_rule_fwmark_present(family, pref, mark, table)`：读取
+  `ip rule show`，要求存在以 `<pref>:` 开头、包含 `fwmark <mark>` 且以
+  `lookup <table>` 结尾的规则；pref、mark、table 分开匹配，避免被别的
+  规则冒充。`line_has_lookup_table()` 增加 table 参数以复用。
+- 新增 `tproxy_policy_routing_present(family, pref, mark)`：同时要求
+  fwmark 规则和 `ip route show default table <table>` 里的
+  `local default dev lo`；缺失时点名 family 与 missing 掩码
+  （0x1=rule，0x2=route）。
+- `install_tproxy_rules()` 在 IPv4/IPv6 的 rule/route 安装后立即复核，
+  失败即返回 false，后端拒绝启动。
+- 测试：新增 `tproxyrule4/6`（静默丢 fwmark 规则）、`tproxyroute4/6`
+  （静默丢 lo 默认路由）；ip stub 的 `rule show` 只回报日志里实际记录
+  的 TPROXY 规则，`route show default table 1088` 支持按 family 静默
+  丢弃；root.93 helper 在四个新场景上全部误接受。
+
+验证（2026-12-15）：
+
+- 红测：root.93 helper（`708f91f`）上 `tproxyrule4/6` 与
+  `tproxyroute4/6` 都返回成功
+  （`install_tproxy_rules accepted a partially missing policy route`）；
+  root.94 上四个场景均拒绝并分别点名 `family=4/6 missing=0x1/0x2`。
+- 全量 11 项主机回归全部通过；修改的测试脚本 shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过（sha256 `c5f5935b13ff6b71e45a2ae643732cb653449e67cb524819ab88d1f214f9cb66`）。
+- 镜像仓因账号轮换由 `Hi0721yep/bettbox-root` 迁到
+  `rt3344/bettbox-root`；Workflow、签名 key 与产物名不变。
+- CI run `49585903601`（head `139e6cd`）全绿：check job `16:11:38–16:11:41 UTC`；
+  build job `16:11:44–16:26:18 UTC`。
+- 产物复检：full `49169070` B，sha256 `f21a1c2e4b79506d625c793afc4c5255dd912242c6e898b9326ed45dd58bfa18`；
+  slim `49219329` B，sha256 `86c85ccb1c694f9b77b153d310a8e06b8689509c55e182f4b0a61c4a4d4d31c3`；versionName
+  `1.20.4-root.94`，versionCode `2026120995`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `bf39ac7c0166b40a8aa12e7dbb37e6359948a1bd33e9f8c3f791287a15f2a74e`。
+- bot5 于 `16:29 UTC` 分别发送 full 与 slim。
 
 ## root.93 — tether 的每条 MAC 旁路规则都要在内核里（2026-12-15）
 

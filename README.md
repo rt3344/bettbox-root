@@ -376,7 +376,8 @@ TCP/UDP、IPv4/IPv6（含通配地址绑定与 IPv4-mapped）的
 
 ## 跟随上游更新
 
-交付构建由公开仓库 `Hi0721yep/bettbox-root` 的 GitHub Actions 执行。
+交付构建由公开的 `bettbox-root` CI 镜像仓（GitHub Actions）执行；账号轮换
+时镜像仓会迁移，当前地址见 `BUILD-NOTES.md` 的 Build location。
 公开仓库的托管 runner 不计私有仓库分钟数，因此保留每日 02:00 UTC 检查：
 
 - 取最新上游 release，沿用全局 `root.N` 编号（最近 `-rN` 加一）；

@@ -190,6 +190,25 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.94（2026-12-15），tag `root.94`：
+
+- TPROXY 的策略路由不再只信 `ip rule add` / `ip route add` 的退出码：
+  两者都是 netlink 写，部分 `ip` 构建会以 0 接受却从不落地。缺 rule 时
+  capture 表不会被选中，缺 route 时被 MARK 的包没有到 lo 的默认路由；
+  两种情况下 hev 都报告 ready，透明监听器收不到任何包。现在每个 family
+  安装后读 `ip rule show` 核对 pref + fwmark + lookup table，并读
+  `ip route show default table 1088` 要求 `local default dev lo`；缺失时
+  点名 family 与 missing 掩码（0x1=rule，0x2=route）并拒绝启动。
+- 新增 `tproxyrule4/6` / `tproxyroute4/6` 场景主机回归；root.93 helper
+  在四个新场景上全部误接受。
+- 镜像仓因账号轮换由 `Hi0721yep/bettbox-root` 迁到
+  `rt3344/bettbox-root`；Workflow、签名 key 与产物名不变。
+- full `Bettbox-1.20.4-root.94-arm64-v8a.apk`，49169070 B，sha256
+  `f21a1c2e4b79506d625c793afc4c5255dd912242c6e898b9326ed45dd58bfa18`
+- slim `Bettbox-1.20.4-root.94-arm64-v8a-slim.apk`，49219329 B，sha256
+  `86c85ccb1c694f9b77b153d310a8e06b8689509c55e182f4b0a61c4a4d4d31c3`
+- versionCode `2026120995`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-15 16:29 UTC 分别发送 full 与 slim。
 root.93（2026-12-15），tag `root.93`：
 
 - tether（热点/USB 共享）的 MAC 旁路不再只信 `add_tether_mac_bypass()`
