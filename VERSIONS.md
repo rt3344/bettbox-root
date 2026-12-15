@@ -192,6 +192,18 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.95（2026-12-15），tag `root.95`：
+
+- 热重载顶部进度条（0044）加最短可见时长 800 ms：从订阅选择弹窗
+  切换时，弹窗退场动画期间切换若已完成，进度条仍会显示到弹窗关闭
+  之后，不再一闪而过或完全看不到。
+- 新增 0074；干净 v1.20.4 树 `git am` 58 个补丁通过；helper 未改动。
+- full `Bettbox-1.20.4-root.95-arm64-v8a.apk`，49169162 B，sha256
+  `6eb446928ac90bf41c8ee9ee71934ccbf27e66ea86a377786196e5c6483c5a53`
+- slim `Bettbox-1.20.4-root.95-arm64-v8a-slim.apk`，49219329 B，sha256
+  `f910bc278cc7d3bc563e428c1f06f54c21552a27707e00fb62293bb0861ebfa4`
+- versionCode `2026120996`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-15 16:41:15 / 16:41:19 UTC 分别发送 full 与 slim。
 root.94（2026-12-15），tag `root.94`：
 
 - TPROXY 的策略路由不再只信 `ip rule add` / `ip route add` 的退出码：

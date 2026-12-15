@@ -2276,6 +2276,38 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.95 — 热重载进度条至少可见 800 ms（2026-12-15）
+
+root.72 恢复了订阅热重载的顶部 `LinearProgressIndicator`（0044），但
+进度条只在 `handleChangeProfile()` 的热重载分支里置位，切换一结束就
+收起。实际使用中订阅多从仪表盘的选择弹窗切换：点选后立刻
+`Navigator.pop()`，弹窗退场动画约 200–300 ms；如果配置应用很快
+（尤其内核未运行时 `_applyProfile()` 提前返回），加载态在弹窗还盖着
+顶部应用栏时就已结束，页面露出后什么也看不到，看起来和 root.59–root.71
+的静默切换一样。
+
+实现：
+
+- 新增 `patches/0074-root-hot-reload-bar-visible.patch`：热重载分支
+  进入时启动 `Stopwatch`，`finally` 里若加载态存在时间不足 800 ms，
+  先 `await Future.delayed` 补足再收起。等待是异步的，不阻塞 UI；
+  生命周期锁最多多持有 800 ms。
+- 未改热重载判定、切换路径和失败回滚；`hardRestart` 分支（桌面全量
+  重启）仍走原有的 `isRestartingCoreProvider` 重启 splash。
+
+验证（2026-12-15）：
+
+- 干净 v1.20.4 树 `git am` 全部 58 个补丁通过（0074 在 0073 之后）。
+- 全量 11 项主机回归全部通过；shellcheck 通过（helper 侧未改动）。
+- CI run `49590341552`（head `2b80fab`）全绿：check `16:31:40–16:31:44 UTC`；
+  build `16:31:47–16:40:35 UTC`。
+- 产物复检：full `49169162` B，sha256 `6eb446928ac90bf41c8ee9ee71934ccbf27e66ea86a377786196e5c6483c5a53`；slim `49219329` B，
+  sha256 `f910bc278cc7d3bc563e428c1f06f54c21552a27707e00fb62293bb0861ebfa4`；versionName `1.20.4-root.95`，versionCode
+  `2026120996`，cert `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、
+  14 个库 16 KB ELF 对齐、四个 helper PIE、slim 50 MiB 上限全部通过；
+  helper sha256 `bf39ac7c0166b40a8aa12e7dbb37e6359948a1bd33e9f8c3f791287a15f2a74e`。
+- bot5 于 `16:41:15 / 16:41:19 UTC` 分别发送 full 与 slim。
+
 ## root.94 — TPROXY 策略路由的 rule 与 route 都要在内核里（2026-12-15）
 
 root.93 之后 tether 的 MAC 旁路已逐条复核，但 TPROXY 的策略路由仍只看
