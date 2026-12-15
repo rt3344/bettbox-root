@@ -104,6 +104,19 @@ case " $* " in
     fi
     exit 0
     ;;
+  *" -6 route show default table 1088 "*)
+    # TPROXY policy route; a silently dropped add leaves it out of the table.
+    if [ "${T2S_SILENT_TPROXY_ROUTE:-}" != 6 ]; then
+      echo "local default dev lo table 1088"
+    fi
+    exit 0
+    ;;
+  *" route show default table 1088 "*)
+    if [ "${T2S_SILENT_TPROXY_ROUTE:-}" != 4 ]; then
+      echo "local default dev lo table 1088"
+    fi
+    exit 0
+    ;;
   *" -6 rule show "*)
     # Answer policy probes from the rules this stub actually accepted.
     n=$(grep -c '^ip -6 rule add .*uidrange .*lookup 100$' "$T2S_LOG" 2>/dev/null || true)
@@ -115,6 +128,10 @@ case " $* " in
       echo "890$i: from all iif lo uidrange 1-$i lookup 100"
       i=$((i + 1))
     done
+    if [ "${T2S_SILENT_TPROXY_RULE:-}" != 6 ] &&
+       grep -q '^ip -6 rule add pref 8831 fwmark 0x4b42/0xffff lookup 1088$' "$T2S_LOG" 2>/dev/null; then
+      echo "8831: from all fwmark 0x4b42/0xffff lookup 1088"
+    fi
     exit 0
     ;;
   *" rule show "*)
@@ -127,6 +144,10 @@ case " $* " in
       echo "890$i: from all iif lo uidrange 1-$i lookup 100"
       i=$((i + 1))
     done
+    if [ "${T2S_SILENT_TPROXY_RULE:-}" != 4 ] &&
+       grep -q '^ip rule add pref 8830 fwmark 0x4b42/0xffff lookup 1088$' "$T2S_LOG" 2>/dev/null; then
+      echo "8830: from all fwmark 0x4b42/0xffff lookup 1088"
+    fi
     exit 0
     ;;
 esac
@@ -789,6 +810,26 @@ run_mode tproxypre6tcp
 err_has tproxypre6tcp "TPROXY target verification failed (family=6 missing=0x1"
 has tproxypre6tcp "ip6tables -w 2 -t mangle -S BETTBOX_TPROXY_PRE"
 has_not_fragment tproxypre6tcp "ip6tables -w 2 -t mangle -A BETTBOX_TPROXY_PRE -p tcp -m mark --mark 0x4b42/0xffff -j TPROXY --on-port 7895 --tproxy-mark 0x4b42/0xffff"
+
+# ------------------- one half of the TPROXY policy routing silently dropped
+# `ip rule add` and `ip route add` can each return 0 without installing the
+# rule/route. Trusting the exit code starts hev even though marked packets
+# never reach the capture table (rule) or never leave it for lo (route).
+run_mode tproxyrule4
+err_has tproxyrule4 "TPROXY policy routing verification failed (family=4 missing=0x1"
+has tproxyrule4 "ip rule show"
+
+run_mode tproxyrule6
+err_has tproxyrule6 "TPROXY policy routing verification failed (family=6 missing=0x1"
+has tproxyrule6 "ip -6 rule show"
+
+run_mode tproxyroute4
+err_has tproxyroute4 "TPROXY policy routing verification failed (family=4 missing=0x2"
+has tproxyroute4 "ip route show default table 1088"
+
+run_mode tproxyroute6
+err_has tproxyroute6 "TPROXY policy routing verification failed (family=6 missing=0x2"
+has tproxyroute6 "ip -6 route show default table 1088"
 
 # ------------------------------- core DNS listener unavailable (TETHER)
 # Tether has no REDIRECT nat chain to fall back on. Without the DNS DNAT,

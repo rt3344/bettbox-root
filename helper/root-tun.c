@@ -2310,10 +2310,10 @@ static bool ip_route_default_present(int family, const char *table,
     return true;
 }
 
-/* True when the line ends with `lookup <TABLE>` (not `lookup 1000`). */
-static bool line_has_lookup_table(const char *line) {
+/* True when the line ends with `lookup <table>` (not `lookup 1000`). */
+static bool line_has_lookup_table(const char *line, const char *table) {
     char want[32];
-    snprintf(want, sizeof(want), "lookup %s", TABLE);
+    snprintf(want, sizeof(want), "lookup %s", table);
     size_t len = strlen(want);
     const char *p = line;
     while ((p = strstr(p, want)) != NULL) {
@@ -2325,6 +2325,99 @@ static bool line_has_lookup_table(const char *line) {
         p += len;
     }
     return false;
+}
+
+/*
+ * Read `ip rule show` and require the fwmark rule this backend installed.
+ * `ip rule add` is another netlink write that some builds accept with exit 0
+ * and never install; without the rule the capture table is never selected for
+ * marked packets and the transparent listener sees nothing. Match the
+ * preference prefix, the exact mark and the lookup table separately so a
+ * different rule cannot satisfy the probe.
+ */
+static bool ip_rule_fwmark_present(int family, const char *pref,
+                                   const char *mark, const char *table) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/tproxy-rule.%d", g_work,
+             (int) getpid());
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        log_msg("cannot create TPROXY rule probe file: %s", strerror(errno));
+        return false;
+    }
+    const char *argv[6];
+    int n = 0;
+    argv[n++] = IP_PATH;
+    if (family == 6) {
+        argv[n++] = "-6";
+    }
+    argv[n++] = "rule";
+    argv[n++] = "show";
+    argv[n] = NULL;
+    int code = runv_to(fd, IP_PATH, argv);
+    if (code != 0 || lseek(fd, 0, SEEK_SET) < 0) {
+        close(fd);
+        unlink(path);
+        return false;
+    }
+    FILE *file = fdopen(fd, "r");
+    if (file == NULL) {
+        close(fd);
+        unlink(path);
+        return false;
+    }
+    char prefix[32];
+    snprintf(prefix, sizeof(prefix), "%s:", pref);
+    bool found = false;
+    char line[512];
+    while (!found && fgets(line, sizeof(line), file) != NULL) {
+        const char *p = line;
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        if (strncmp(p, prefix, strlen(prefix)) != 0) {
+            continue;
+        }
+        if (strstr(line, "fwmark ") == NULL ||
+            strstr(line, mark) == NULL ||
+            !line_has_lookup_table(line, table)) {
+            continue;
+        }
+        found = true;
+    }
+    fclose(file);
+    unlink(path);
+    return found;
+}
+
+/*
+ * Verify both halves of the TPROXY policy routing from the kernel's view.
+ * `ip rule add` and `ip route add` can each return success while the netlink
+ * write is dropped: the rule alone leaves marked packets on netd's physical
+ * default, the route alone is never selected, and either way hev starts but
+ * no marked packet reaches the transparent listener.
+ */
+static bool tproxy_policy_routing_present(int family, const char *pref,
+                                          const char *mark) {
+    enum {
+        POLICY_RULE = 1u << 0,
+        POLICY_ROUTE = 1u << 1,
+        POLICY_ALL = POLICY_RULE | POLICY_ROUTE,
+    };
+    unsigned missing = POLICY_ALL;
+    if (ip_rule_fwmark_present(family, pref, mark, TPROXY_TABLE)) {
+        missing &= ~POLICY_RULE;
+    }
+    if (ip_route_default_present(family, TPROXY_TABLE,
+                                 "local default dev lo")) {
+        missing &= ~POLICY_ROUTE;
+    }
+    if (missing != 0) {
+        log_msg("TPROXY policy routing verification failed "
+                "(family=%d missing=0x%x)", family, missing);
+        return false;
+    }
+    return true;
 }
 
 /*
@@ -2368,7 +2461,7 @@ static int count_kernel_capture_rules(int family) {
     char line[512];
     while (fgets(line, sizeof(line), file) != NULL) {
         if (strstr(line, "uidrange") != NULL &&
-            line_has_lookup_table(line)) {
+            line_has_lookup_table(line, TABLE)) {
             count++;
         }
     }
@@ -4102,6 +4195,8 @@ static bool install_tproxy_rules(const char *uid, const char *port,
     if (run_ip(4, rule4) != 0 || run_ip(4, route4) != 0) {
         log_msg("cannot install IPv4 TPROXY policy routing");
         ok = false;
+    } else if (!tproxy_policy_routing_present(4, PREF_TPROXY4, mark)) {
+        ok = false;
     }
     const char *rule6[] = {"rule", "add", "pref", PREF_TPROXY6, "fwmark", mark,
                            "lookup", TPROXY_TABLE, NULL};
@@ -4109,6 +4204,8 @@ static bool install_tproxy_rules(const char *uid, const char *port,
                             "table", TPROXY_TABLE, NULL};
     if (run_ip(6, rule6) != 0 || run_ip(6, route6) != 0) {
         log_msg("cannot install IPv6 TPROXY policy routing");
+        ok = false;
+    } else if (!tproxy_policy_routing_present(6, PREF_TPROXY6, mark)) {
         ok = false;
     }
 

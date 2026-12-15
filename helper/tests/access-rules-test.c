@@ -172,6 +172,24 @@ int main(int argc, char **argv) {
     if (strcmp(mode, "tproxypre6tcp") == 0) {
         setenv("T2S_SILENT_TPROXY_PRE", "ip6tables:tcp", 1);
     }
+    /*
+     * tproxyrule4/6 and tproxyroute4/6 make one half of the TPROXY policy
+     * routing vanish from the kernel listing while the install command
+     * still exits 0. The old code trusted those exit codes, so marked
+     * packets never reached the capture table or were never routed to lo.
+     */
+    if (strcmp(mode, "tproxyrule4") == 0) {
+        setenv("T2S_SILENT_TPROXY_RULE", "4", 1);
+    }
+    if (strcmp(mode, "tproxyrule6") == 0) {
+        setenv("T2S_SILENT_TPROXY_RULE", "6", 1);
+    }
+    if (strcmp(mode, "tproxyroute4") == 0) {
+        setenv("T2S_SILENT_TPROXY_ROUTE", "4", 1);
+    }
+    if (strcmp(mode, "tproxyroute6") == 0) {
+        setenv("T2S_SILENT_TPROXY_ROUTE", "6", 1);
+    }
     if (strcmp(mode, "tethersilentdns") == 0 ||
         strcmp(mode, "tetherdns6silent") == 0) {
         setenv("T2S_SILENT_TETHER_DNS", "1", 1);
@@ -386,6 +404,17 @@ int main(int argc, char **argv) {
         if (rc) {
             fprintf(stderr, "install_tproxy_rules accepted a partially "
                     "missing TPROXY target\n");
+            return 1;
+        }
+    } else if (strcmp(mode, "tproxyrule4") == 0 ||
+               strcmp(mode, "tproxyrule6") == 0 ||
+               strcmp(mode, "tproxyroute4") == 0 ||
+               strcmp(mode, "tproxyroute6") == 0) {
+        /* One half of the TPROXY policy routing is silently dropped. */
+        bool rc = install_tproxy_rules("10123", "7895", dns, dns6, true);
+        if (rc) {
+            fprintf(stderr, "install_tproxy_rules accepted a partially "
+                    "missing policy route\n");
             return 1;
         }
     } else if (strcmp(mode, "tproxy6nodns") == 0 ||
