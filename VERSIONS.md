@@ -190,6 +190,25 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.93（2026-12-15），tag `root.93`：
+
+- tether（热点/USB 共享）的 MAC 旁路不再只信 `add_tether_mac_bypass()`
+  的写入数量：它忽略 iptables 退出码，也从不回读链。旁路 RETURN 被以 0
+  接受却静默丢弃时语义反转——allow 模式把未列出的客户端送进代理，deny
+  模式代理本应旁路的客户端。现在每个 family 的 mangle 链与 DNS nat 链各
+  一次 `iptables -S` 读完整链：allow 模式要求否定 RETURN 覆盖每个 MAC，
+  deny 模式要求每个 MAC 都有独立且未否定的 RETURN；缺失时点名 family、
+  chain 与 MAC 并拒绝启动。
+- 新增 `tethermacdeny` / `tethermacallow` 场景主机回归；root.92 helper 在
+  新断言上失败；iptables stub 支持按模式与 MAC 静默丢弃旁路规则。
+- 构建仓迁移：`Good-Day857` 账号被 GitHub 封禁后，公开仓重建为
+  `Hi0721yep/bettbox-root`，沿用同一个 debug 签名 key（cert 不变）。
+- full `Bettbox-1.20.4-root.93-arm64-v8a.apk`，49085082 B，sha256
+  `51bdb8f8d28296107dbbfd0ea95bd7fb6a3764d8500bffe5dbbbe89dd0c05d4c`
+- slim `Bettbox-1.20.4-root.93-arm64-v8a-slim.apk`，49137409 B，sha256
+  `6950b1ed1526ad9c82a001e283244d65c87a8ac3b7b5a5ee4f3818e7ea4b273a`
+- versionCode `2026120994`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-15 16:09 UTC 分别发送 full 与 slim。
 root.92（2026-12-14），tag `root.92`：
 
 - TPROXY 的 PREROUTING 目标链不再只探测 IPv4 TCP 与 IPv6 UDP：IPv4 UDP

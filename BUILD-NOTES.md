@@ -12,8 +12,13 @@ gets a commit and an annotated `root.N` tag; see `VERSIONS.md` for the version
 rules and patch index, and `history/` for the 28 pre-import source commits.
 `work/` and `dist/` are rebuildable and stay untracked.
 
-- Build location (2026-12-14): delivery APKs are built by GitHub Actions in
-  the public repo `Good-Day857/bettbox-root` (`.github/workflows/build.yml`).
+- Build location (2026-12-14, moved 2026-12-15): delivery APKs are built by
+  GitHub Actions in the public repo `Hi0721yep/bettbox-root`
+  (`.github/workflows/build.yml`). The original `Good-Day857` account was
+  suspended by GitHub on 2026-12-15 and its repositories disappeared; the
+  build repo was recreated under `Hi0721yep` with the same workflow and the
+  same debug signing key (cert SHA-256 `857b5056…1278b9`, so in-place
+  upgrades keep working).
   Public-repo runners are free, so the schedule does not consume private-repo
   minutes. Dispatch with `tag=v1.20.4` and `root_rev=<n>`; the run applies
   `patches/0001-…` to a clean upstream checkout, builds and verifies the full
@@ -2268,6 +2273,52 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   12:41:51 UTC 发送成功。两个 ~50 MiB APK 不能合并成相册
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
+
+## root.93 — tether 的每条 MAC 旁路规则都要在内核里（2026-12-15）
+
+root.92 之后 TPROXY 目标已逐协议复核，但 tether（热点/USB 共享）的 MAC
+旁路仍只看 `add_tether_mac_bypass()` 写了多少条：它忽略 iptables 退出码，
+也从不回读链。MAC 旁路 RETURN 被以 0 接受却静默丢弃时没有任何告警，
+allow/deny 语义会静默反转：allow 模式下未列出的客户端本应直连却进了代理，
+deny 模式下被列出、本应旁路的客户端反而被代理。DNS 的 nat 链也有一份
+MAC 旁路，缺口相同。
+
+实现：
+
+- 新增 `tether_mac_rules_present(family, table, chain, mode, list)`：用
+  一次 `iptables -t <table> -S <chain>` 读取整链，按模式核对：
+  allow 模式要求存在一条对每个 MAC 都带
+  `! --mac-source <mac>` 的 RETURN；deny 模式要求每个 MAC 都有一条
+  独立的 `--mac-source <mac> -j RETURN`，且该行不能带 `!` 否定；
+  缺失时点名 family、chain 与 missing MAC。
+- `install_tether_family()` 在 mangle 链、`install_tether_dns_guard()` 在
+  nat DNS 链安装 MAC 旁路后立即复核，失败即返回 false，后端拒绝启动。
+- 把 DNS guard 已有的 `list_tether_chain()` 前移复用：一次整链列举对所有
+  模式都权威，逐规则 `-C` 会漏掉逐规则静默丢弃且每条一次内核往返。
+- 测试：新增 `tethermacdeny`（丢 deny 模式的单条 MAC RETURN）、
+  `tethermacallow`（丢 allow 模式的否定 RETURN）；iptables stub 支持按
+  模式与 MAC 静默丢弃；root.92 helper 在新断言上失败。
+
+验证（2026-12-15）：
+
+- 红测：root.92 helper（`1fe871f`）上 `tethermacdeny` 与 `tethermacallow`
+  均失败（`install_tether_rules accepted a silently missing MAC bypass`）；
+  root.93 上通过，deny 日志点名 `missing=02:00:00:00:00:02`，allow 日志
+  点名 `mode=allow`。
+- 全量 11 项主机回归全部通过；修改的测试脚本 shellcheck 通过。
+- Android NDK 30 交叉编译 helper 通过（sha256 `b2997ed55015617dee4aec0af96dc3d9d4476b9048ef25ac5d445d96350ab928`）。
+- 构建仓迁移：`Good-Day857` 账号于当日被 GitHub 封禁，按 R3912 先例在
+  `Hi0721yep/bettbox-root` 重建公开仓并恢复四个签名 secrets（同一个
+  debug keystore，cert 不变）；本节起 CI run 均指新仓。
+- CI run `49582255898`（head `708f91f`）全绿：check job `15:55:19–15:55:23 UTC`；
+  build job `15:55:26–16:08:04 UTC`。
+- 产物复检：full `49085082` B，sha256 `51bdb8f8d28296107dbbfd0ea95bd7fb6a3764d8500bffe5dbbbe89dd0c05d4c`；
+  slim `49137409` B，sha256 `6950b1ed1526ad9c82a001e283244d65c87a8ac3b7b5a5ee4f3818e7ea4b273a`；versionName
+  `1.20.4-root.93`，versionCode `2026120994`，cert
+  `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过。helper sha256
+  `9dd3ee230faf01ef9b58598a858e8c8197c8549aabfb7c1b783e83fbe482d51e`。
+- bot5 于 `16:09 UTC` 分别发送 full 与 slim。
 
 ## root.92 — PREROUTING TPROXY 目标的每个协议都要在内核里（2026-12-14）
 
