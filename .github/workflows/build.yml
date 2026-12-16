@@ -149,9 +149,12 @@ jobs:
           channel: stable
           cache: true
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
-          go-version: '1.24.x'
+          # Upstream v1.20.5-pre2 builds with Go 1.26 (MetaCubeX Go build);
+          # setup.dart sets GOEXPERIMENT=nogreenteagc, unknown to Go 1.24.
+          go-download-base-url: 'https://github.com/MetaCubeX/go/releases/download/build'
+          go-version: '1.26'
           cache: false
 
       - name: Host UID/token regression tests
