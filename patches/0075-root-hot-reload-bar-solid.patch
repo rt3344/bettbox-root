@@ -1,0 +1,118 @@
+From 9ccead91bbc26cd9cfff33a5770f3b7eba9790f2 Mon Sep 17 00:00:00 2001
+From: BettboxRoot <bettbox-root@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 05:02:52 +0000
+Subject: [PATCH] root: paint a solid hot-reload bar when animations are off
+
+---
+ lib/controller.dart          |  8 +++++++-
+ lib/manager/app_manager.dart |  6 ++++--
+ lib/state.dart               |  6 ++++++
+ lib/widgets/scaffold.dart    | 14 +++++++++++---
+ 4 files changed, 28 insertions(+), 6 deletions(-)
+
+diff --git a/lib/controller.dart b/lib/controller.dart
+index ea36927..3f34a7f 100644
+--- a/lib/controller.dart
++++ b/lib/controller.dart
+@@ -1476,9 +1476,11 @@ class AppController {
+         }
+       } else {
+         final prevProfileId = _ref.read(currentProfileIdProvider);
++        commonPrint.info('[app/HotReload] start profile=$prevProfileId');
+         // Hot reload keeps the core running, so the switch is silent (there
+         // is no restart splash). Show the same top linear progress bar the
+         // other core operations use so the user can see it is working.
++        globalState.hotReloading.value = true;
+         _ref.read(loadingProvider.notifier).value = true;
+         final loadingWatch = Stopwatch()..start();
+         try {
+@@ -1500,12 +1502,16 @@ class AppController {
+           // a fast switch can complete behind the closing sheet and the bar
+           // disappears before it is ever visible. Keep the loading state up
+           // for a minimum time so every hot reload gives visible feedback.
+-          const minVisible = Duration(milliseconds: 800);
++          const minVisible = Duration(milliseconds: 1200);
+           final remaining = minVisible - loadingWatch.elapsed;
+           if (remaining > Duration.zero) {
+             await Future<void>.delayed(remaining);
+           }
+           _ref.read(loadingProvider.notifier).value = false;
++          globalState.hotReloading.value = false;
++          commonPrint.info(
++            '[app/HotReload] done elapsed=${loadingWatch.elapsedMilliseconds}ms',
++          );
+         }
+       }
+       _ref.read(logsProvider.notifier).clearCoreLogs();
+diff --git a/lib/manager/app_manager.dart b/lib/manager/app_manager.dart
+index 0ebd644..9908834 100644
+--- a/lib/manager/app_manager.dart
++++ b/lib/manager/app_manager.dart
+@@ -487,11 +487,13 @@ class AppSidebarContainer extends ConsumerWidget {
+                 curve: _sidebarAnimCurve,
+                 height: isCollapsed ? _headerHeight : 0,
+               ),
+-              const Expanded(
++              Expanded(
+                 child: RepaintBoundary(
+                   child: RotatedBox(
+                     quarterTurns: 1,
+-                    child: LinearProgressIndicator(),
++                    child: LinearProgressIndicator(
++                      value: globalState.hotReloading.value ? 1 : null,
++                    ),
+                   ),
+                 ),
+               ),
+diff --git a/lib/state.dart b/lib/state.dart
+index 4344c42..4137418 100644
+--- a/lib/state.dart
++++ b/lib/state.dart
+@@ -73,6 +73,12 @@ class GlobalState {
+   final navigatorKey = GlobalKey<NavigatorState>();
+   final backgroundMode = ValueNotifier<bool>(false);
+   final animationEnabled = ValueNotifier<bool>(true);
++  /// Drives a solid top progress bar while a profile hot reload is running.
++  ///
++  /// The indeterminate [LinearProgressIndicator] paints a zero-width segment
++  /// when system animations are disabled, which looks like no progress bar at
++  /// all. The hot reload path renders a determinate bar instead.
++  final hotReloading = ValueNotifier<bool>(false);
+   AppController? _appController;
+   bool? _isAndroidTV;
+   int _taskLoopToken = 0;
+diff --git a/lib/widgets/scaffold.dart b/lib/widgets/scaffold.dart
+index df8bbda..8042b29 100644
+--- a/lib/widgets/scaffold.dart
++++ b/lib/widgets/scaffold.dart
+@@ -6,6 +6,7 @@ import 'dart:async';
+ import 'package:bett_box/models/models.dart';
+ import 'package:bett_box/providers/app.dart';
+ import 'package:bett_box/providers/config.dart';
++import 'package:bett_box/state.dart';
+ import 'package:bett_box/widgets/fade_box.dart';
+ import 'package:bett_box/widgets/pop_scope.dart';
+ import 'package:bett_box/widgets/wallpaper.dart';
+@@ -301,9 +302,16 @@ class CommonScaffoldState extends State<CommonScaffold> {
+       builder: (_, ref, _) {
+         final loading = ref.watch(loadingProvider);
+         final isMobileView = ref.watch(isMobileViewProvider);
+-        return loading && isMobileView
+-            ? const LinearProgressIndicator()
+-            : Container();
++        if (!loading || !isMobileView) {
++          return Container();
++        }
++        // Indeterminate indicators depend on the animation ticker. On ROMs
++        // with system animations disabled they can paint a zero-width segment
++        // and look like no bar at all, so hot reloads use a full determinate
++        // bar for the whole minimum-visible window.
++        return globalState.hotReloading.value
++            ? const LinearProgressIndicator(value: 1, minHeight: 6)
++            : const LinearProgressIndicator();
+       },
+     );
+   }
+-- 
+2.56.1
+
