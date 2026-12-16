@@ -1,4 +1,4 @@
-From 69134833a68228957ceaf8e0c3d2f4044e06cb26 Mon Sep 17 00:00:00 2001
+From 335f924848240558cfd88b7f0840d8f4e07c6b4a Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 19:37:46 +0000
 Subject: [PATCH] root: serialize backends and fix hev hooks
@@ -363,7 +363,7 @@ index 70087bd8..6b10e469 100644
  
      private fun captureOutput(child: java.lang.Process, output: StringBuilder) {
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 5149c941..e4be3228 100644
+index 5e23897a..a61098c8 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -755,8 +755,8 @@ data object VpnPlugin {

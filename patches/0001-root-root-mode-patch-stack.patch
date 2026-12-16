@@ -1,4 +1,4 @@
-From eb0bf36eae05ac4e94161b1187361d887b38dbe5 Mon Sep 17 00:00:00 2001
+From 79f03113c6836ba04484918d69950ba3ba170624 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 16:24:36 +0000
 Subject: [PATCH] root: ROOT mode patch stack (TUN(ROOT) + TUN2SOCKS +
@@ -1097,7 +1097,7 @@ index 00000000..ba8fe533
 +    }
 +}
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 02979f96..b9ac4f7e 100644
+index 02979f96..1cdf8c14 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -249,10 +249,11 @@ data object VpnPlugin {
@@ -1175,7 +1175,7 @@ index 02979f96..b9ac4f7e 100644
 +                if (notifyOnFailure) {
 +                    ServicePlugin.notifyVpnStartFailed()
 +                }
-+                return
++                return false
 +            }
 +        }
 +
@@ -1221,7 +1221,7 @@ index 02979f96..b9ac4f7e 100644
 +                if (notifyOnFailure) {
 +                    ServicePlugin.notifyVpnStartFailed()
 +                }
-+                return
++                return false
 +            }
 +        }
 +

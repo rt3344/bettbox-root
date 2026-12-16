@@ -1,4 +1,4 @@
-From 75fc37fd30159f8cdbaf9408d23f152ace652307 Mon Sep 17 00:00:00 2001
+From 35307b0913bb9954dc551f3f37514386b583fafd Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 05:35:27 +0000
 Subject: [PATCH] root: keep cold start on the selected backend
@@ -36,7 +36,7 @@ index e10b933e..5beca8e1 100644
       * Backends to try after the live capture exited, in order.
       *
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index a8f15d28..f252c01e 100644
+index abea0696..4374e2d9 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -926,6 +926,7 @@ data object VpnPlugin {

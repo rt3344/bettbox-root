@@ -1,4 +1,4 @@
-From 27965baf0689bdf5a1253d1698d2cd8ad6eeb838 Mon Sep 17 00:00:00 2001
+From a296b58f54d6938c33f44c6a088fcfd329e378f8 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 19:15:15 +0000
 Subject: [PATCH] root: recover from a dead capture helper
@@ -74,7 +74,7 @@ index 2affd741..7132f5b1 100644
      fun takeTunFd(): Int = tunFd
  
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 3601570f..89fccaf8 100644
+index 4010243d..a7cbe182 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -77,6 +77,27 @@ data object VpnPlugin {

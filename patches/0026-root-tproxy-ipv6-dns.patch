@@ -1,4 +1,4 @@
-From d9d1ed71a7ca93caffa667c68fd6d0c8d701d60e Mon Sep 17 00:00:00 2001
+From ffac0a86bd19aaa56aff498bec7165b56004f025 Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@bettbox.local>
 Date: Sun, 13 Dec 2026 03:53:50 +0000
 Subject: [PATCH] root: hijack IPv6 DNS in TPROXY and hybrid

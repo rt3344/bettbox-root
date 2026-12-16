@@ -1,4 +1,4 @@
-From 1003ce28232e623c3ca988ee092a8d4c4c9c7c1b Mon Sep 17 00:00:00 2001
+From 7461a8d8533f822afa31f667e35567e6b6f9f137 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 11:10:16 +0000
 Subject: [PATCH] root: add tether client scan for MAC filter

@@ -1,4 +1,4 @@
-From 32de2138824f7204803cf3db88f3f815cc155fdc Mon Sep 17 00:00:00 2001
+From 1a8edde77bbd5dc1fddc0e32753f3ef29d0e759d Mon Sep 17 00:00:00 2001
 From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 11:53:32 +0000
 Subject: [PATCH] root: black-hole IPv6 in TUN2SOCKS when capture routing fails

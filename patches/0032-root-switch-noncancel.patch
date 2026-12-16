@@ -1,4 +1,4 @@
-From 02106845408e159be022e519cd215ebd47fa2b2c Mon Sep 17 00:00:00 2001
+From 6445fbf841049ee8651d16405980e9370b296e7f Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 07:55:34 +0000
 Subject: [PATCH] root: finish automatic backend swap when a network update
@@ -9,7 +9,7 @@ Subject: [PATCH] root: finish automatic backend swap when a network update
  1 file changed, 15 insertions(+), 4 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index cff0fc30..e921e7a0 100644
+index d2bd56da..4f37f960 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -40,6 +40,7 @@ import kotlinx.coroutines.CoroutineScope

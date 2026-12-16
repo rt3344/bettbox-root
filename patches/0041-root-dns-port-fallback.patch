@@ -1,4 +1,4 @@
-From 83dbb6f439054442d59d75e1ef8c956da5c4c00a Mon Sep 17 00:00:00 2001
+From 8134db04de6c66bdf4ac0a378e3858ab62b98041 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 15:12:50 +0000
 Subject: [PATCH] root: bind DNS listeners synchronously and fall back when

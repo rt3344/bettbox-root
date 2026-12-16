@@ -1,4 +1,4 @@
-From 08cb7b86727b7776726173519239eae3928dba09 Mon Sep 17 00:00:00 2001
+From 7e5f09a834b2797e89acdbb669d49956c9d2bbd3 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 12:22:08 +0000
 Subject: [PATCH] root: batch TUN2SOCKS rule installation

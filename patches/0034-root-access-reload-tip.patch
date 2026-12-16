@@ -1,4 +1,4 @@
-From 8c5cf6f2f0d47165483898bcc09861908aa55f9f Mon Sep 17 00:00:00 2001
+From b31b6b9b95b0189ccd6d8568a6ca226f6770ace6 Mon Sep 17 00:00:00 2001
 From: Bettbox ROOT <root@bettbox.local>
 Date: Sun, 13 Dec 2026 09:40:50 +0000
 Subject: [PATCH] root: suppress restart tip after access-control reload

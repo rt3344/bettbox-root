@@ -1,4 +1,4 @@
-From 0d6e5d301ff84bc61cf78d95ff9c87e81720150a Mon Sep 17 00:00:00 2001
+From 8e086a724b1a38c9608fa957e7aa58267849e07e Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 06:00:25 +0000
 Subject: [PATCH] root: block IPv6 bypass in REDIRECT mode

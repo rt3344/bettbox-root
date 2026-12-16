@@ -1,4 +1,4 @@
-From ebe2adf9ace73811978f96e74aac9e1802262467 Mon Sep 17 00:00:00 2001
+From 25fb9247cf946edec44fdc27d20feb4641bbbad0 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 10:33:11 +0000
 Subject: [PATCH] root: proxy hotspot and USB tethering clients
@@ -331,7 +331,7 @@ index b74c1ef9..dfcf497c 100644
          stopTun2Socks(workDir, blocking)
          stopRedirCapture(workDir, blocking)
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index e921e7a0..91a82aee 100644
+index 4f37f960..e5fe5c30 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -1015,6 +1015,18 @@ data object VpnPlugin {

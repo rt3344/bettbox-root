@@ -1,4 +1,4 @@
-From b450f84b04928e3ccd2934ad3c79393091ac9811 Mon Sep 17 00:00:00 2001
+From b65d774c782f2c016f043f7effaa7e71494906fd Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 02:39:20 +0000
 Subject: [PATCH] root: make TUN2SOCKS rule setup observable and resilient
@@ -475,7 +475,7 @@ index 6b10e469..0fe634f4 100644
          File(workDir, "root-tun.log").readLines().takeLast(6).joinToString(" | ")
      }.getOrDefault("")
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index e4be3228..b8bc8680 100644
+index a61098c8..a48952bc 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -720,28 +720,32 @@ data object VpnPlugin {

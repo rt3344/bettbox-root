@@ -1,4 +1,4 @@
-From 70afdb36b1bb210e1ce084f6e0c564320a02e2c9 Mon Sep 17 00:00:00 2001
+From 07910162d96b7e7ed58845c4302cd14c2788de7b Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 07:10:23 +0000
 Subject: [PATCH] root: fix TUN2SOCKS uid range check under mksh

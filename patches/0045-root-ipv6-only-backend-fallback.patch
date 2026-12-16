@@ -1,4 +1,4 @@
-From 37d404b6091abe620b5e19de44824848bf83a064 Mon Sep 17 00:00:00 2001
+From d2212f16d2b4e1d6aac5f57ae679f01275563828 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 18:15:32 +0000
 Subject: [PATCH] root: fall back to TUN2SOCKS on IPv6-only networks
@@ -75,7 +75,7 @@ index e6b22523..eb1a67d1 100644
          } else {
              backend
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 21a55738..3601570f 100644
+index 197eca6f..4010243d 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -519,14 +519,16 @@ data object VpnPlugin {

@@ -1,4 +1,4 @@
-From b31d41fd86f183a979f433528938c08c4ba47d6c Mon Sep 17 00:00:00 2001
+From 352ddc0861e42d4005a48d78a08adc7dcaed2f13 Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@localhost>
 Date: Sat, 12 Dec 2026 08:38:41 +0000
 Subject: [PATCH] root: cover hostless FCM detection in tests

@@ -1,4 +1,4 @@
-From e90aed528a24fd98170b57a5c4c96b097f784ad6 Mon Sep 17 00:00:00 2001
+From 099ef6275e4c9131644e1bb0528571074290ce93 Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@bettbox.local>
 Date: Sat, 12 Dec 2026 11:04:40 +0000
 Subject: [PATCH] root: authenticate BPF2SOCKS UID claims with a per-run token

@@ -1,4 +1,4 @@
-From f4115c5be458d8e85a26fd52e3b42e075fb850a7 Mon Sep 17 00:00:00 2001
+From 64916a3e0e38e49649c4e5809c6c135bf8900760 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 03:14:43 +0000
 Subject: [PATCH] root: hot-swap capture backend without restarting the core
@@ -36,7 +36,7 @@ index 7d3e4e61..6a0df7be 100644
              "requestSmartAutoStopCheck" -> {
                  VpnPlugin.requestSmartAutoStopCheck()
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index b8bc8680..be0642c0 100644
+index a48952bc..d674f192 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -43,6 +43,9 @@ import java.util.Collections

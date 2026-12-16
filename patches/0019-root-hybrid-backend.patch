@@ -1,4 +1,4 @@
-From ab2c460a16f787d02e36735d39cadfd5372e325a Mon Sep 17 00:00:00 2001
+From 4b416549d34bb221b287c56001c4307bbc89a9fc Mon Sep 17 00:00:00 2001
 From: bettbox <bettbox@local>
 Date: Sat, 12 Dec 2026 09:32:36 +0000
 Subject: [PATCH] root: add REDIRECT+TPROXY hybrid capture backend
@@ -315,7 +315,7 @@ index ce6df1bc..785ca3f6 100644
          running = false
      }
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 846a4c20..594d33b0 100644
+index 69472800..8651fe96 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -965,11 +965,12 @@ data object VpnPlugin {

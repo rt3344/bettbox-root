@@ -1,4 +1,4 @@
-From 6918ff93f69d3def7e03e49e010907c4d06f863e Mon Sep 17 00:00:00 2001
+From a43f3d85d1a7a9f7dcd5c1b836f213be08774084 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 06:19:28 +0000
 Subject: [PATCH] root: apply access-control changes without restarting the
@@ -127,7 +127,7 @@ index 6a0df7be..2ac36ef7 100644
              "requestSmartAutoStopCheck" -> {
                  VpnPlugin.requestSmartAutoStopCheck()
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 041ffb94..7b8d9bbc 100644
+index 6a3a4b42..8aa8395b 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -28,6 +28,7 @@ import com.appshub.bettbox.extensions.awaitResult
@@ -166,7 +166,7 @@ index 041ffb94..7b8d9bbc 100644
                  ServicePlugin.appError("VpnPlugin", "Start root capture failed")
 @@ -796,6 +800,14 @@ data object VpnPlugin {
                  }
-                 return
+                 return false
              }
 +            // Remember the backend that actually captured. Keeping the
 +            // requested but unavailable preference here would send UID

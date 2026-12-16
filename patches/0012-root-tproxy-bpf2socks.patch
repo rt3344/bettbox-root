@@ -1,4 +1,4 @@
-From a7b9821bedabd1f44f7d56ed6bf7ad7ad2831629 Mon Sep 17 00:00:00 2001
+From a9851f61da3db00f53021657fc5632cb989a370a Mon Sep 17 00:00:00 2001
 From: Bettbox root build <root@bettbox.local>
 Date: Sat, 12 Dec 2026 07:59:15 +0000
 Subject: [PATCH] root: add TPROXY and BPF2SOCKS capture backends
@@ -529,7 +529,7 @@ index 841c6e9f..65a4a993 100644
  object RootUidResolver {
      private const val TAG = "RootUidResolver"
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index be0642c0..c357217c 100644
+index d674f192..8cdad5eb 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -774,8 +774,10 @@ data object VpnPlugin {

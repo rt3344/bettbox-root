@@ -1,4 +1,4 @@
-From ce505223f892b8fd6dcdb6c3dd7130c2b76b65db Mon Sep 17 00:00:00 2001
+From edfef56a6126a60692108d704135e47bb4de2545 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 16:30:54 +0000
 Subject: [PATCH] root: keep the hot-reload progress bar visible

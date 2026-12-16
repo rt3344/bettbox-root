@@ -1,4 +1,4 @@
-From e82e22935bed21d9665324d9c2a31c4c3d382459 Mon Sep 17 00:00:00 2001
+From cd76a3c092c6ce4ec24d13f0259af9387faebc47 Mon Sep 17 00:00:00 2001
 From: Bettbox ROOT <root@bettbox.local>
 Date: Sat, 12 Dec 2026 03:59:25 +0000
 Subject: [PATCH] root: detect TUN2SOCKS interface without sysfs

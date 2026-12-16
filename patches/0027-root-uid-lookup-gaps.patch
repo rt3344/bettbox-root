@@ -1,4 +1,4 @@
-From 97722274502154c8036f580d574cf35c8d045bbd Mon Sep 17 00:00:00 2001
+From 4000adb47b65bcbf4515ef4bf6c9459ded7cfa24 Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@bettbox.local>
 Date: Sun, 13 Dec 2026 04:10:54 +0000
 Subject: [PATCH] root: close process lookup gaps in TUN and REDIRECT
@@ -475,7 +475,7 @@ index 009bde00..404057a4 100644
 -    private val WHITESPACE = Regex("\\s+")
  }
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 1dd84ac3..041ffb94 100644
+index 7a57aa25..6a3a4b42 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -944,7 +944,7 @@ data object VpnPlugin {

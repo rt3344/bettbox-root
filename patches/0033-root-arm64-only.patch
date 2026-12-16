@@ -1,4 +1,4 @@
-From 133d3f88906b2ccd3b8a716dfc7dd80a2e508d91 Mon Sep 17 00:00:00 2001
+From 27ae531d3b1c817b3e3c0854cf4125ce788f0981 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 08:58:01 +0000
 Subject: [PATCH] root: package only arm64-v8a

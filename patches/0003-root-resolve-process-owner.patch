@@ -1,4 +1,4 @@
-From 90d8adf15fd37bef7ed31ae40b97a8abbc6fe878 Mon Sep 17 00:00:00 2001
+From 2044ed36902ce007066aef4db37191d5649393e6 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 18:23:16 +0000
 Subject: [PATCH] root: resolve process owner for root capture
@@ -271,7 +271,7 @@ index 00000000..841c6e9f
 +    private val WHITESPACE = Regex("\\s+")
 +}
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index b9ac4f7e..5149c941 100644
+index 1cdf8c14..5e23897a 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -763,6 +763,12 @@ data object VpnPlugin {

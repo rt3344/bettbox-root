@@ -1,4 +1,4 @@
-From 77684d3eca02d848be56fc537343b067c4e1a0b2 Mon Sep 17 00:00:00 2001
+From 4802f9e4b1b8c4df74f636329f936d8eaef58399 Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@localhost>
 Date: Sat, 12 Dec 2026 09:04:41 +0000
 Subject: [PATCH] root: dump TUN routing and default network changes
@@ -53,7 +53,7 @@ index 028159db..ce6df1bc 100644
          lifecycle.withLock { stopInternal(blocking = true) }
      }
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index c357217c..846a4c20 100644
+index 8cdad5eb..69472800 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -79,6 +79,7 @@ data object VpnPlugin {

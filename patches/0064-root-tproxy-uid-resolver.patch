@@ -1,4 +1,4 @@
-From 281e378a26fdf66f31bed819f23a81338cae8998 Mon Sep 17 00:00:00 2001
+From d1964ac8d13d910457ced34bd24888130c9df2e5 Mon Sep 17 00:00:00 2001
 From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 09:40:41 +0000
 Subject: [PATCH] root: keep TPROXY per-app attribution after a live rebuild
@@ -85,7 +85,7 @@ index 404057a4..29620409 100644
  object RootUidResolver {
      private const val TAG = "RootUidResolver"
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 79386b4f..a8f15d28 100644
+index 44ae8418..abea0696 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -1078,8 +1078,9 @@ data object VpnPlugin {

@@ -1,4 +1,4 @@
-From 733ccf3b321ce85a4d9c47717c00bca3c6e2dcfc Mon Sep 17 00:00:00 2001
+From 5facfe46505406023f70860b8a1eedda747fd334 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 05:02:52 +0000
 Subject: [PATCH] root: paint a solid hot-reload bar when animations are off

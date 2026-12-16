@@ -1,4 +1,4 @@
-From 5065030f43939a744b41ed41d12c4d0f61bdb94f Mon Sep 17 00:00:00 2001
+From a9705018390e0389e239b71ea93b21819296efc5 Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@bettbox.local>
 Date: Sun, 13 Dec 2026 02:50:50 +0000
 Subject: [PATCH] root: attribute TUN2SOCKS sessions to the originating app
@@ -85,7 +85,7 @@ index 65a4a993..009bde00 100644
  object RootUidResolver {
      private const val TAG = "RootUidResolver"
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index a3f26eef..1dd84ac3 100644
+index 0816311d..7a57aa25 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -809,10 +809,11 @@ data object VpnPlugin {

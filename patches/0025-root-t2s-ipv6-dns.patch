@@ -1,4 +1,4 @@
-From b421b959c8f4a14d8fbec3aa36dacae053fb308a Mon Sep 17 00:00:00 2001
+From a00dc498682a40076675814fef83ee585beb9353 Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@bettbox.local>
 Date: Sun, 13 Dec 2026 03:24:51 +0000
 Subject: [PATCH] root: hijack IPv6 DNS in TUN2SOCKS

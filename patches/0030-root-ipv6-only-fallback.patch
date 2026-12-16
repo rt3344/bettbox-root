@@ -1,4 +1,4 @@
-From fccf71e6a46747bbc9de34c30a2525fd855fdafc Mon Sep 17 00:00:00 2001
+From 32647be88f1702753ecd4972516a0238e3da74d5 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 06:32:44 +0000
 Subject: [PATCH] root: fall back from REDIRECT on IPv6-only networks
@@ -42,7 +42,7 @@ index bc937d26..55d74aaa 100644
          val reload: Boolean,
          val backend: String,
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 7b8d9bbc..a8e3f21e 100644
+index 8aa8395b..e0fb1384 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -50,6 +50,7 @@ import kotlinx.coroutines.sync.withLock

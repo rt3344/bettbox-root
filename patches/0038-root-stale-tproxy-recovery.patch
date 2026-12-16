@@ -1,4 +1,4 @@
-From e8137eb61cd2861ba986abfae99175bf75710f18 Mon Sep 17 00:00:00 2001
+From 39bf5c5006c530316e42def8aaa2834f5a4b7c1d Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 11:29:42 +0000
 Subject: [PATCH] root: reap stale TPROXY listeners before binding

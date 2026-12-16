@@ -1,4 +1,4 @@
-From f4f328cfc75c21e3358f3e2304ff51fbab06fd20 Mon Sep 17 00:00:00 2001
+From 64a3bba24e952aa98c949361293cd8c751f9c2c3 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 15:02:21 +0000
 Subject: [PATCH] root: use built-in option sheet for tether filter mode
