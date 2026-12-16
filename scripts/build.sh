@@ -8,7 +8,9 @@
 # to the upstream checkout.
 #
 # Environment:
-#   TAG                  upstream tag, e.g. v1.20.4 (default: latest release)
+#   TAG                  upstream tag, e.g. v1.20.4 or v1.20.5-pre2
+#                        (default: newest upstream release, including
+#                        prereleases)
 #   WORK                 scratch directory (default: <repo>/work)
 #   DIST                 output directory (default: <repo>/dist)
 #   FLUTTER              flutter executable (default: flutter on PATH)
@@ -44,16 +46,26 @@ resolve_tag() {
     return
   fi
   local tag
-  tag=$(gh api repos/appshubcc/Bettbox/releases/latest --jq .tag_name 2>/dev/null || true)
+  # Follow the newest published release, stable or prerelease. The
+  # /releases/latest endpoint omits prereleases.
+  tag=$(gh api 'repos/appshubcc/Bettbox/releases?per_page=50' \
+    --jq '[.[] | select(.draft | not) | select(.published_at != null)] | sort_by(.published_at) | reverse | .[0].tag_name' \
+    2>/dev/null || true)
   if [ -z "$tag" ]; then
-    tag=$(curl -fsSL --max-time 20 https://api.github.com/repos/appshubcc/Bettbox/releases/latest \
-      | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
+    tag=$(curl -fsSL --max-time 20 \
+      'https://api.github.com/repos/appshubcc/Bettbox/releases?per_page=50' \
+      | python3 -c 'import json, sys
+releases = [r for r in json.load(sys.stdin)
+            if not r.get("draft") and r.get("published_at")]
+releases.sort(key=lambda r: r["published_at"], reverse=True)
+print(releases[0]["tag_name"] if releases else "")' 2>/dev/null || true)
   fi
   [ -n "$tag" ] || { echo "cannot resolve latest upstream tag" >&2; exit 1; }
   printf '%s' "$tag"
 }
 
 TAG=$(resolve_tag)
+VERSION=${TAG#v}
 SRC=$WORK/Bettbox-$TAG
 mkdir -p "$WORK" "$DIST"
 
@@ -139,7 +151,7 @@ fi
 "$DART" run build_runner build --delete-conflicting-outputs
 "$DART" run intl_utils:generate
 
-CORE_VERSION=${CORE_VERSION:-${TAG#v}}
+CORE_VERSION=${CORE_VERSION:-$VERSION}
 export CORE_VERSION
 ROOT_REV=${ROOT_REV:-1}
 case "$ROOT_REV" in
@@ -152,7 +164,12 @@ export BETTBOX_ROOT_REV="$ROOT_REV"
 # afterEvaluate with every ABI Flutter supports, which re-adds the v7a/x86_64
 # plugin libraries that have no matching engine. This property makes the
 # plugin leave the filter from patches/0033 in place.
+#
+# Pass the release tag's version as the build name. Upstream keeps the same
+# pubspec version (1.20.5+...) for prerelease tags, so relying on pubspec
+# would label v1.20.5-pre2 as 1.20.5 and collide with the final release.
 "$FLUTTER" build apk --release --target-platform android-arm64 --no-pub \
+  --build-name="$VERSION" \
   --android-project-arg=disable-abi-filtering=true
 
 # Android 15 can run with 16 KB pages; a library linked with the 4 KB default
@@ -168,8 +185,6 @@ export BETTBOX_ROOT_REV="$ROOT_REV"
 "$REPO_DIR/scripts/verify-apk.sh" \
   build/app/outputs/flutter-apk/app-release.apk
 
-VERSION=$(awk '/^version:/{print $2}' pubspec.yaml | cut -d+ -f1)
-[ -n "$VERSION" ] || VERSION=${TAG#v}
 APK_NAME=Bettbox-${VERSION}-root.${ROOT_REV}-arm64-v8a.apk
 cp build/app/outputs/flutter-apk/app-release.apk "$DIST/$APK_NAME"
 (cd "$DIST" && sha256sum "$APK_NAME" > "$APK_NAME.sha256")

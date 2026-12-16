@@ -1,4 +1,4 @@
-From ec61f8f40d4647a53960cdabb4c8207aa7853c6d Mon Sep 17 00:00:00 2001
+From 02106845408e159be022e519cd215ebd47fa2b2c Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 07:55:34 +0000
 Subject: [PATCH] root: finish automatic backend swap when a network update
@@ -9,10 +9,10 @@ Subject: [PATCH] root: finish automatic backend swap when a network update
  1 file changed, 15 insertions(+), 4 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index de0c221..b826e95 100644
+index cff0fc30..e921e7a0 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -37,6 +37,7 @@ import kotlinx.coroutines.CoroutineScope
+@@ -40,6 +40,7 @@ import kotlinx.coroutines.CoroutineScope
  import kotlinx.coroutines.SupervisorJob
  import kotlinx.coroutines.Dispatchers
  import kotlinx.coroutines.Job
@@ -20,7 +20,7 @@ index de0c221..b826e95 100644
  import java.util.Collections
  import kotlinx.coroutines.delay
  import kotlinx.coroutines.isActive
-@@ -513,10 +514,20 @@ data object VpnPlugin {
+@@ -549,10 +550,20 @@ data object VpnPlugin {
              // switchRootBackend re-checks the address families under the
              // switch lock, so IPv4 appearing in the meantime leaves REDIRECT
              // untouched instead of swapping needlessly.

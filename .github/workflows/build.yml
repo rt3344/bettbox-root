@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Upstream tag (empty = latest release)'
+        description: 'Upstream tag (empty = latest release, including prereleases)'
         required: false
         type: string
       root_rev:
@@ -32,6 +32,7 @@ jobs:
       version: ${{ steps.upstream.outputs.version }}
       root_rev: ${{ steps.upstream.outputs.root_rev }}
       release_tag: ${{ steps.upstream.outputs.release_tag }}
+      prerelease: ${{ steps.upstream.outputs.prerelease }}
       build: ${{ steps.check.outputs.build }}
     steps:
       - name: Resolve upstream tag
@@ -43,10 +44,22 @@ jobs:
           INPUT_ROOT_REV: ${{ inputs.root_rev }}
         run: |
           tag="${INPUT_TAG:-}"
+          prerelease=false
           if [ -z "$tag" ]; then
-            tag=$(gh api repos/appshubcc/Bettbox/releases/latest --jq .tag_name)
+            # Follow the newest published upstream release, stable or
+            # prerelease. /releases/latest omits prereleases, so pick the most
+            # recently published non-draft release from the list instead.
+            latest=$(gh api 'repos/appshubcc/Bettbox/releases?per_page=50' \
+              --jq '[.[] | select(.draft | not) | select(.published_at != null)] | sort_by(.published_at) | reverse | .[0] | "\(.tag_name)\t\(.prerelease)"')
+            tag=${latest%%$'\t'*}
+            prerelease=${latest#*$'\t'}
+          else
+            # A manually requested tag may be an upstream prerelease too.
+            prerelease=$(gh api "repos/appshubcc/Bettbox/releases/tags/${tag}" \
+              --jq '.prerelease' 2>/dev/null || echo false)
           fi
           [ -n "$tag" ] || { echo "cannot resolve upstream tag" >&2; exit 1; }
+          [ "$prerelease" = "true" ] || prerelease=false
           root_rev="${INPUT_ROOT_REV:-}"
           if [ -z "$root_rev" ]; then
             # The trailing root.N is the patch-stack revision. An upstream
@@ -71,6 +84,7 @@ jobs:
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           echo "root_rev=$root_rev" >> "$GITHUB_OUTPUT"
           echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
       - name: Check whether this upstream tag was already built
         id: check
@@ -226,12 +240,16 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
           ROOT_REV: ${{ needs.check.outputs.root_rev }}
           RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
+          PRERELEASE: ${{ needs.check.outputs.prerelease }}
         run: |
           {
             echo "自动跟随上游 Bettbox ${TAG} 构建的 ROOT 变体。"
             echo
             echo "- 包名: com.appshub.bettbox.root，可与官方版共存"
             echo "- 版本: ${VERSION}-root.${ROOT_REV}（versionCode = 上游 + ${ROOT_REV}）"
+            if [ "$PRERELEASE" = "true" ]; then
+              echo "- 上游 ${TAG} 为预发行版本（pre-release）"
+            fi
             echo "- 默认不启用 ROOT，仍走系统 VpnService"
             echo "- 开启后可选: TUN(ROOT)（默认）/ TUN2SOCKS / REDIRECT / TPROXY /"
             echo "  REDIRECT+TPROXY / BPF2SOCKS；运行中可热切换"
@@ -242,6 +260,10 @@ jobs:
             echo
             echo "构建补丁与已知限制见仓库根目录 README 与 VERSIONS.md。"
           } > release-notes.md
+          prerelease_flag=()
+          if [ "$PRERELEASE" = "true" ]; then
+            prerelease_flag=(--prerelease)
+          fi
           gh release create "$RELEASE_TAG" dist/*.apk dist/*.sha256 \
             --title "ROOT ${VERSION}-root.${ROOT_REV} (TUN(ROOT))" \
-            --notes-file release-notes.md
+            --notes-file release-notes.md "${prerelease_flag[@]}"

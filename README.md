@@ -1,8 +1,8 @@
 # BettboxRoot
 
 Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游源码，只有
-补丁、hev helper 二进制、构建脚本与 CI。每次构建按上游正式 release tag
-现拉源码、打补丁、出包。
+补丁、hev helper 二进制、构建脚本与 CI。每次构建按上游 release tag
+（包含预发行版本）现拉源码、打补丁、出包。
 
 当前实现六个后端：
 
@@ -275,7 +275,7 @@ mixed 监听保持不动，只换 root helper / TUN / iptables 规则。因此
 ## 目录
 
 ```
-patches/                 补丁栈（基于上游 v1.20.4 / 5ddc7f0）
+patches/                 补丁栈（当前基线上游 v1.20.5-pre2 / 0574c713）
 helper/root-tun.c        root helper 源码（TUN fd 交接 + REDIRECT/TPROXY/hybrid 规则，构建时用 NDK 编译）
 vendor/arm64-v8a/        hev 与 bpf2socks CLI（来源见 NOTICE.md）
 vendor/patches/          bpf2socks（GPL-3.0）与 hev TPROXY/TUNNEL（MIT）的 UID/令牌认证补丁
@@ -317,17 +317,20 @@ export ANDROID_NDK=/path/to/android-sdk/ndk/28.2.13676358
 # NDK 27 默认按 4 KB 页链接，16 KB 页设备会拒绝执行 helper（root.32 回归）。
 # 确需混用时设 ALLOW_NDK_MISMATCH=1，构建末尾的 16 KB 对齐门禁仍会执行。
 
-# 构建指定上游版本
+# 构建指定上游版本（正式版或预发行版）
 TAG=v1.20.4 scripts/build.sh
+TAG=v1.20.5-pre2 scripts/build.sh
 
 # 补丁栈变更才递增 root.N；只跟随上游版本时保持补丁版本不变
 TAG=v1.20.4 ROOT_REV=59 scripts/build.sh
 
-# 或跟随最新 release
+# 或跟随最新 release（包含预发行版本）
 scripts/build.sh
 ```
 
-产物在 `dist/Bettbox-<version>-root.<ROOT_REV>-arm64-v8a.apk`。
+产物在 `dist/Bettbox-<version>-root.<ROOT_REV>-arm64-v8a.apk`，其中
+`<version>` 来自上游 tag（例如预发行版 `1.20.5-pre2-root.97`），不按
+pubspec 里的版本号截断。
 
 `build.sh` 依赖补丁 `0033-root-arm64-only.patch` 里的 `abiFilters =
 arm64-v8a`：Flutter 的 `--target-platform` 只决定引擎，插件自带的
@@ -381,8 +384,12 @@ TCP/UDP、IPv4/IPv6（含通配地址绑定与 IPv4-mapped）的
 公开仓库的托管 runner 不计私有仓库分钟数，因此 CI 每 30 分钟检查一次上游
 release；发现新版本就自动构建并发布更新：
 
-- 取最新上游 release，只改前面的上游版本号；后面的 `root.N` 是补丁版本，
+- 取最新发布的上游 release（按 `published_at` 排序，包含预发行版本
+  pre-release），只改前面的上游版本号；后面的 `root.N` 是补丁版本，
   跟随上游更新时保持不变（补丁栈变更才手动递增 `root_rev`）；
+- 上游为预发行版本时，GitHub release 同样以 `--prerelease` 发布，APK
+  versionName 与文件名保留 tag 里的预发行后缀（例如
+  `1.20.5-pre2-root.97`）；
 - 已构建过的上游 tag（`root-<tag>` 或 `root-<tag>-rN`）跳过；
 - 也可以手动 `workflow_dispatch` 指定 `tag` 与 `root_rev` 重发。
 
@@ -392,7 +399,7 @@ release；发现新版本就自动构建并发布更新：
 ```bash
 # 在维护用的 Bettbox 克隆里重放补丁栈
 git format-patch --binary --no-signature -o ../BettboxRoot/patches \
-  5ddc7f0..HEAD -- . \
+  0574c713..HEAD -- . \
   ':(exclude)android/app/src/main/jniLibs/**' \
   ':(exclude)lib/models/generated/**' \
   ':(exclude)lib/l10n/intl/**' \
@@ -400,7 +407,7 @@ git format-patch --binary --no-signature -o ../BettboxRoot/patches \
   ':(exclude)scripts/**'
 ```
 
-并把 `upstream-base` 更新为新的基线提交。
+并在 `VERSIONS.md` 里把上游基线提交更新为新的基线。
 
 ## CI secrets
 

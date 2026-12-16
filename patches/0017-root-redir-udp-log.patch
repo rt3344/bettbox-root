@@ -1,4 +1,4 @@
-From 437f38f323f0374c4f8ee8ac4936433a9c8fa618 Mon Sep 17 00:00:00 2001
+From 0ada5efb823e3a287840cba59440801fd4a78eb8 Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@localhost>
 Date: Sat, 12 Dec 2026 09:04:41 +0000
 Subject: [PATCH] root: stop reporting expected redir UDP EPERM as a failure
@@ -8,7 +8,7 @@ Subject: [PATCH] root: stop reporting expected redir UDP EPERM as a failure
  1 file changed, 9 insertions(+), 3 deletions(-)
 
 diff --git a/core/Clash.Meta/listener/listener.go b/core/Clash.Meta/listener/listener.go
-index 3a0a8aa..6175eb3 100644
+index 3a0a8aad..6175eb32 100644
 --- a/core/Clash.Meta/listener/listener.go
 +++ b/core/Clash.Meta/listener/listener.go
 @@ -235,9 +235,15 @@ func ReCreateRedir(port int, tunnel C.Tunnel) {

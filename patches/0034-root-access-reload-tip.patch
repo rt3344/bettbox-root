@@ -1,4 +1,4 @@
-From 5abbb1bc4ef126f25bc026174237c65deec29e7b Mon Sep 17 00:00:00 2001
+From 8c5cf6f2f0d47165483898bcc09861908aa55f9f Mon Sep 17 00:00:00 2001
 From: Bettbox ROOT <root@bettbox.local>
 Date: Sun, 13 Dec 2026 09:40:50 +0000
 Subject: [PATCH] root: suppress restart tip after access-control reload
@@ -8,7 +8,7 @@ Subject: [PATCH] root: suppress restart tip after access-control reload
  1 file changed, 10 insertions(+), 1 deletion(-)
 
 diff --git a/lib/manager/vpn_manager.dart b/lib/manager/vpn_manager.dart
-index af5a696..3902c89 100644
+index af5a6963..3902c89e 100644
 --- a/lib/manager/vpn_manager.dart
 +++ b/lib/manager/vpn_manager.dart
 @@ -60,11 +60,20 @@ class _VpnContainerState extends ConsumerState<VpnManager> {

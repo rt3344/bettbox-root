@@ -1,4 +1,4 @@
-From d620e8d6e9cd25ad4bb333c55aa866f211393422 Mon Sep 17 00:00:00 2001
+From 77684d3eca02d848be56fc537343b067c4e1a0b2 Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@localhost>
 Date: Sat, 12 Dec 2026 09:04:41 +0000
 Subject: [PATCH] root: dump TUN routing and default network changes
@@ -9,7 +9,7 @@ Subject: [PATCH] root: dump TUN routing and default network changes
  2 files changed, 75 insertions(+), 1 deletion(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
-index 028159d..ce6df1b 100644
+index 028159db..ce6df1bc 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -231,6 +231,7 @@ object RootPlugin {
@@ -53,10 +53,10 @@ index 028159d..ce6df1b 100644
          lifecycle.withLock { stopInternal(blocking = true) }
      }
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index bbf350b..9eeb79a 100644
+index c357217c..846a4c20 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -76,6 +76,7 @@ data object VpnPlugin {
+@@ -79,6 +79,7 @@ data object VpnPlugin {
  
      private var defaultNetwork: Network? = null
      private var defaultNetworkTracked = false
@@ -64,7 +64,7 @@ index bbf350b..9eeb79a 100644
      @Volatile
      private var defaultNetworkChangedAt = 0L
      @Volatile
-@@ -352,7 +353,14 @@ data object VpnPlugin {
+@@ -388,7 +389,14 @@ data object VpnPlugin {
          }
  
          override fun onLost(network: Network) {
@@ -80,7 +80,7 @@ index bbf350b..9eeb79a 100644
          }
      }
  
-@@ -413,10 +421,37 @@ data object VpnPlugin {
+@@ -449,10 +457,37 @@ data object VpnPlugin {
          if (!changed) return
  
          defaultNetworkChangedAt = SystemClock.elapsedRealtime()
@@ -118,8 +118,8 @@ index bbf350b..9eeb79a 100644
      fun handleQuickResponse() {
          if (GlobalState.currentRunState != RunState.START) return
          if (defaultNetworkChangedAt <= maxOf(tunStartedAt, quickResponseAt)) return
-@@ -727,6 +762,14 @@ data object VpnPlugin {
-             return
+@@ -799,6 +834,14 @@ data object VpnPlugin {
+             return false
          }
  
 +        if (currentOptions.rootMode) {
@@ -133,7 +133,7 @@ index bbf350b..9eeb79a 100644
          if (currentOptions.rootMode && RootPlugin.isTunMode()) {
              val rootReady = try {
                  RootPlugin.activate()
-@@ -924,6 +967,11 @@ data object VpnPlugin {
+@@ -997,6 +1040,11 @@ data object VpnPlugin {
              RootPlugin.stop()
              return false
          }

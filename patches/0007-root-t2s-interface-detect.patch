@@ -1,4 +1,4 @@
-From c26c5d08e29299548a1bf42f98b96e6972bf4a01 Mon Sep 17 00:00:00 2001
+From e82e22935bed21d9665324d9c2a31c4c3d382459 Mon Sep 17 00:00:00 2001
 From: Bettbox ROOT <root@bettbox.local>
 Date: Sat, 12 Dec 2026 03:59:25 +0000
 Subject: [PATCH] root: detect TUN2SOCKS interface without sysfs
@@ -19,7 +19,7 @@ iface= field in the TUN2SOCKS diagnostic.
  1 file changed, 23 insertions(+), 2 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
-index 0fe634f..a35fa4e 100644
+index 0fe634f4..a35fa4e7 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.Mutex

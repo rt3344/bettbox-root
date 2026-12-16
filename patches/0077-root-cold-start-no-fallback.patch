@@ -1,15 +1,15 @@
-From 6c281971200bdab3e6f9018d05a586cc204736ad Mon Sep 17 00:00:00 2001
+From 75fc37fd30159f8cdbaf9408d23f152ace652307 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 05:35:27 +0000
 Subject: [PATCH] root: keep cold start on the selected backend
 
 ---
  .../bettbox/plugins/RootCapturePolicy.kt      | 16 +++++++++
- .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 36 ++++++++++++++-----
- 2 files changed, 43 insertions(+), 9 deletions(-)
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 34 ++++++++++++++-----
+ 2 files changed, 42 insertions(+), 8 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
-index e10b933..5beca8e 100644
+index e10b933e..5beca8e1 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
 @@ -50,6 +50,22 @@ internal object RootCapturePolicy {
@@ -36,20 +36,18 @@ index e10b933..5beca8e 100644
       * Backends to try after the live capture exited, in order.
       *
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 5693e47..b5194ee 100644
+index a8f15d28..f252c01e 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -899,7 +899,8 @@ data object VpnPlugin {
-     private suspend fun performStartCore(
+@@ -926,6 +926,7 @@ data object VpnPlugin {
          currentOptions: VpnOptions,
          retry: Boolean,
--        notifyOnFailure: Boolean
-+        notifyOnFailure: Boolean,
+         notifyOnFailure: Boolean,
 +        allowFallback: Boolean = false,
-     ) {
+     ): Boolean {
          resumeCore()
          var fd: Int? = 0
-@@ -931,11 +932,11 @@ data object VpnPlugin {
+@@ -1003,11 +1004,11 @@ data object VpnPlugin {
          }
  
          if (currentOptions.rootMode) {
@@ -66,7 +64,7 @@ index 5693e47..b5194ee 100644
              val selectedBackend = RootCapturePolicy.effectiveBackend(
                  currentOptions.rootModeType,
                  null,
-@@ -955,7 +956,10 @@ data object VpnPlugin {
+@@ -1027,7 +1028,10 @@ data object VpnPlugin {
              }
              var rootStarted = false
              var effectiveBackend = preferred
@@ -78,7 +76,7 @@ index 5693e47..b5194ee 100644
                  if (index > 0) {
                      ServicePlugin.appWarn(
                          "VpnPlugin",
-@@ -978,7 +982,16 @@ data object VpnPlugin {
+@@ -1050,7 +1054,16 @@ data object VpnPlugin {
                  }
              }
              if (!rootStarted) {
@@ -96,7 +94,7 @@ index 5693e47..b5194ee 100644
                  GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
                  if (notifyOnFailure) {
                      ServicePlugin.notifyVpnStartFailed()
-@@ -1532,7 +1545,12 @@ data object VpnPlugin {
+@@ -1605,7 +1618,12 @@ data object VpnPlugin {
  
              (bettBoxService as? BettboxService)?.resetNotificationBuilder()
              (bettBoxService as? BettboxVpnService)?.resetNotificationBuilder()

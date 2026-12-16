@@ -1,4 +1,4 @@
-From be2e007d8c2345f67846a08def24e6978754ee10 Mon Sep 17 00:00:00 2001
+From 856ed313d2dbfe8a889c132dc6155a73df2e57da Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@localhost>
 Date: Sat, 12 Dec 2026 08:40:54 +0000
 Subject: [PATCH] root: detect FCM over 443 by sniffed SNI
@@ -9,11 +9,11 @@ Subject: [PATCH] root: detect FCM over 443 by sniffed SNI
  2 files changed, 42 insertions(+), 21 deletions(-)
 
 diff --git a/core/connections.go b/core/connections.go
-index 71ef05b..6649bfa 100644
+index b290cec3..3d0dec6e 100644
 --- a/core/connections.go
 +++ b/core/connections.go
-@@ -98,8 +98,12 @@ func handleGetConnections() string {
- 	return string(data)
+@@ -98,8 +98,12 @@ func handleGetConnections() json.RawMessage {
+ 	return data
  }
  
 +func isFcmHost(host string) bool {
@@ -39,7 +39,7 @@ index 71ef05b..6649bfa 100644
  	return false
  }
 diff --git a/core/connections_test.go b/core/connections_test.go
-index fd4065c..837005f 100644
+index fd4065cb..837005fc 100644
 --- a/core/connections_test.go
 +++ b/core/connections_test.go
 @@ -92,11 +92,14 @@ func TestSummarizeConnections(t *testing.T) {

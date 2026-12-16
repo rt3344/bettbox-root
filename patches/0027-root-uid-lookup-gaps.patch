@@ -1,4 +1,4 @@
-From 0a4633e6d3f044368dc181b3d3796d5e0ce119cf Mon Sep 17 00:00:00 2001
+From 97722274502154c8036f580d574cf35c8d045bbd Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@bettbox.local>
 Date: Sun, 13 Dec 2026 04:10:54 +0000
 Subject: [PATCH] root: close process lookup gaps in TUN and REDIRECT
@@ -29,7 +29,7 @@ regression in scripts/test-root-uid.sh.
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidProc.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidProc.kt
 new file mode 100644
-index 0000000..3fe9768
+index 00000000..3fe97687
 --- /dev/null
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidProc.kt
 @@ -0,0 +1,158 @@
@@ -192,7 +192,7 @@ index 0000000..3fe9768
 +    private val WHITESPACE = Regex("\\s+")
 +}
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
-index 009bde0..404057a 100644
+index 009bde00..404057a4 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
 @@ -7,11 +7,12 @@ import java.io.BufferedReader
@@ -475,10 +475,10 @@ index 009bde0..404057a 100644
 -    private val WHITESPACE = Regex("\\s+")
  }
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index ab6100a..c47366a 100644
+index 1dd84ac3..041ffb94 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -871,7 +871,7 @@ data object VpnPlugin {
+@@ -944,7 +944,7 @@ data object VpnPlugin {
          val rootCapture = options?.rootMode == true &&
              (rootType == "tun" || rootType == "redir" || rootType == "hybrid")
          val nextUid = when {
@@ -487,7 +487,7 @@ index ab6100a..c47366a 100644
              uid > 0 -> uid
              Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
                  connectivity?.getConnectionOwnerUid(protocol, source, target) ?: -1
-@@ -881,15 +881,28 @@ data object VpnPlugin {
+@@ -954,15 +954,28 @@ data object VpnPlugin {
          if (nextUid == -1) {
              return@runCatching ""
          }

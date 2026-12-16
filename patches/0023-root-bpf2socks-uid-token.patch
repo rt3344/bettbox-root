@@ -1,4 +1,4 @@
-From 12a10dc60b09d866c97130575e0024edbc04b18f Mon Sep 17 00:00:00 2001
+From e90aed528a24fd98170b57a5c4c96b097f784ad6 Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@bettbox.local>
 Date: Sat, 12 Dec 2026 11:04:40 +0000
 Subject: [PATCH] root: authenticate BPF2SOCKS UID claims with a per-run token
@@ -31,7 +31,7 @@ a token is published.
  create mode 100644 core/Clash.Meta/listener/socks/uid_token_test.go
 
 diff --git a/core/Clash.Meta/component/auth/auth.go b/core/Clash.Meta/component/auth/auth.go
-index 64a3ad4..b5ceb91 100644
+index 64a3ad49..b5ceb912 100644
 --- a/core/Clash.Meta/component/auth/auth.go
 +++ b/core/Clash.Meta/component/auth/auth.go
 @@ -73,3 +73,21 @@ func UidUser(user string) (uint32, bool) {
@@ -58,7 +58,7 @@ index 64a3ad4..b5ceb91 100644
 +}
 diff --git a/core/Clash.Meta/component/auth/uid_token_test.go b/core/Clash.Meta/component/auth/uid_token_test.go
 new file mode 100644
-index 0000000..c140e2a
+index 00000000..c140e2a9
 --- /dev/null
 +++ b/core/Clash.Meta/component/auth/uid_token_test.go
 @@ -0,0 +1,26 @@
@@ -89,7 +89,7 @@ index 0000000..c140e2a
 +	}
 +}
 diff --git a/core/Clash.Meta/listener/socks/tcp.go b/core/Clash.Meta/listener/socks/tcp.go
-index 6287bb7..d5edc69 100644
+index 6287bb76..d5edc69e 100644
 --- a/core/Clash.Meta/listener/socks/tcp.go
 +++ b/core/Clash.Meta/listener/socks/tcp.go
 @@ -173,22 +173,25 @@ func HandleSocks4(conn net.Conn, tunnel C.Tunnel, store auth.AuthStore, addition
@@ -136,7 +136,7 @@ index 6287bb7..d5edc69 100644
  		defer unregister()
 diff --git a/core/Clash.Meta/listener/socks/uid_token.go b/core/Clash.Meta/listener/socks/uid_token.go
 new file mode 100644
-index 0000000..43ba9c6
+index 00000000..43ba9c60
 --- /dev/null
 +++ b/core/Clash.Meta/listener/socks/uid_token.go
 @@ -0,0 +1,134 @@
@@ -276,7 +276,7 @@ index 0000000..43ba9c6
 +}
 diff --git a/core/Clash.Meta/listener/socks/uid_token_test.go b/core/Clash.Meta/listener/socks/uid_token_test.go
 new file mode 100644
-index 0000000..03d97b1
+index 00000000..03d97b18
 --- /dev/null
 +++ b/core/Clash.Meta/listener/socks/uid_token_test.go
 @@ -0,0 +1,129 @@

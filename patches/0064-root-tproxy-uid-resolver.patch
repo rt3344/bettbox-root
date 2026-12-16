@@ -1,8 +1,7 @@
-From f7c5c484c96f26fd0ee1afdd14620b51e74db895 Mon Sep 17 00:00:00 2001
+From 281e378a26fdf66f31bed819f23a81338cae8998 Mon Sep 17 00:00:00 2001
 From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 09:40:41 +0000
-Subject: [PATCH 49/49] root: keep TPROXY per-app attribution after a live
- rebuild
+Subject: [PATCH] root: keep TPROXY per-app attribution after a live rebuild
 
 TPROXY sends IPv4 TCP through the core REDIRECT listener, so the original
 client tuple reaches the core and the root /proc/net resolver can map it
@@ -23,7 +22,7 @@ working on the same backend.
  3 files changed, 43 insertions(+), 15 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
-index 2774274..e10b933 100644
+index 27742747..e10b933e 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
 @@ -33,6 +33,17 @@ internal object RootCapturePolicy {
@@ -65,7 +64,7 @@ index 2774274..e10b933 100644
       * Picks a backend that can carry the current default network.
       *
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
-index 404057a..2962040 100644
+index 404057a4..29620409 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
 @@ -37,10 +37,12 @@ import kotlin.concurrent.thread
@@ -86,11 +85,11 @@ index 404057a..2962040 100644
  object RootUidResolver {
      private const val TAG = "RootUidResolver"
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 8e4a964..5693e47 100644
+index 79386b4f..a8f15d28 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -1006,8 +1006,9 @@ data object VpnPlugin {
-         if (!canStart) return
+@@ -1078,8 +1078,9 @@ data object VpnPlugin {
+         if (!canStart) return false
  
          if (currentOptions.rootMode &&
 -            (RootPlugin.isTunMode() || RootPlugin.isRedirMode() ||
@@ -101,7 +100,7 @@ index 8e4a964..5693e47 100644
          ) {
              // Root TUN/REDIRECT/hybrid and the TPROXY IPv4 TCP side keep the
              // original client tuple, so the core can map it to a UID through
-@@ -1148,18 +1149,19 @@ data object VpnPlugin {
+@@ -1221,18 +1222,19 @@ data object VpnPlugin {
          uid: Int,
      ): String = runCatching {
          // In root capture this process is not the active VpnService, so
@@ -129,7 +128,7 @@ index 8e4a964..5693e47 100644
              Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
                  connectivity?.getConnectionOwnerUid(protocol, source, target) ?: -1
              }
-@@ -1390,7 +1392,7 @@ data object VpnPlugin {
+@@ -1463,7 +1465,7 @@ data object VpnPlugin {
              RootPlugin.stop()
              return false
          }

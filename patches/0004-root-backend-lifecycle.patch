@@ -1,4 +1,4 @@
-From a50743099915339cd74432865165a766ea32ed46 Mon Sep 17 00:00:00 2001
+From 69134833a68228957ceaf8e0c3d2f4044e06cb26 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 19:37:46 +0000
 Subject: [PATCH] root: serialize backends and fix hev hooks
@@ -32,7 +32,7 @@ file upload/download and FCM status failing in root.4.
  3 files changed, 141 insertions(+), 30 deletions(-)
 
 diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
-index 431d0a7..a439095 100644
+index 431d0a71..a439095e 100644
 --- a/android/app/src/main/assets/root/tun2socks.sh
 +++ b/android/app/src/main/assets/root/tun2socks.sh
 @@ -28,12 +28,16 @@ PREF_TUN6_HI=8813
@@ -184,7 +184,7 @@ index 431d0a7..a439095 100644
 +  ;;
  esac
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
-index 70087bd..6b10e46 100644
+index 70087bd8..6b10e469 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -6,8 +6,14 @@ import android.util.Log
@@ -363,10 +363,10 @@ index 70087bd..6b10e46 100644
  
      private fun captureOutput(child: java.lang.Process, output: StringBuilder) {
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index f311eab..f8cb640 100644
+index 5149c941..e4be3228 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -683,8 +683,8 @@ data object VpnPlugin {
+@@ -755,8 +755,8 @@ data object VpnPlugin {
  
          val canStart = GlobalState.runLock.withLock {
              if (GlobalState.currentRunState != RunState.START) {
@@ -377,7 +377,7 @@ index f311eab..f8cb640 100644
                  bettBoxService?.stop()
                  false
              } else true
-@@ -739,7 +739,7 @@ data object VpnPlugin {
+@@ -811,7 +811,7 @@ data object VpnPlugin {
              if (GlobalState.currentRunState != RunState.START) {
                  Core.stopTun()
                  RootUidResolver.stop()
@@ -386,7 +386,7 @@ index f311eab..f8cb640 100644
                  return@withLock false
              }
              scope.launch {
-@@ -854,7 +854,8 @@ data object VpnPlugin {
+@@ -927,7 +927,8 @@ data object VpnPlugin {
          if (options?.rootMode == true || RootPlugin.isRunning()) {
              // Teardown runs off the main thread; the watchdog in the helper
              // script also removes the routes if this process is killed.
@@ -396,7 +396,7 @@ index f311eab..f8cb640 100644
          }
          Core.stopTun()
          RootUidResolver.stop()
-@@ -909,7 +910,7 @@ data object VpnPlugin {
+@@ -982,7 +983,7 @@ data object VpnPlugin {
          suspendModule?.uninstall()
          suspendModule = null
          if (options?.rootMode == true || RootPlugin.isRunning()) {

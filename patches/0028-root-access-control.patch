@@ -1,4 +1,4 @@
-From aba8f28b55198e51944d026c2289b1a817f8d972 Mon Sep 17 00:00:00 2001
+From ef88988cd0f5df8e2145528e95de378bca3e998d Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 04:41:20 +0000
 Subject: [PATCH] root: honor per-app access control in every backend
@@ -13,7 +13,7 @@ Subject: [PATCH] root: honor per-app access control in every backend
  create mode 100644 android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootAccessRanges.kt
 
 diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
-index 6f869db..e3024c2 100644
+index 6f869db9..e3024c21 100644
 --- a/android/app/src/main/assets/root/tun2socks.sh
 +++ b/android/app/src/main/assets/root/tun2socks.sh
 @@ -29,7 +29,10 @@ PREF_TUN4=8810
@@ -247,7 +247,7 @@ index 6f869db..e3024c2 100644
    install_dns_rules
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootAccess.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootAccess.kt
 new file mode 100644
-index 0000000..abaf65d
+index 00000000..abaf65d9
 --- /dev/null
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootAccess.kt
 @@ -0,0 +1,117 @@
@@ -370,7 +370,7 @@ index 0000000..abaf65d
 +}
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootAccessRanges.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootAccessRanges.kt
 new file mode 100644
-index 0000000..1e02149
+index 00000000..1e02149d
 --- /dev/null
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootAccessRanges.kt
 @@ -0,0 +1,100 @@
@@ -475,7 +475,7 @@ index 0000000..1e02149
 +    fun format(range: LongRange): String = "${range.first}-${range.last}"
 +}
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
-index ee974d2..b74c1ef 100644
+index ee974d20..b74c1ef9 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -211,6 +211,21 @@ object RootPlugin {
@@ -500,3 +500,6 @@ index ee974d2..b74c1ef 100644
          return when (options.rootModeType ?: "tun2socks") {
              "tun" -> startTun(options)
              "redir" -> startRedir(options)
+-- 
+2.56.1
+

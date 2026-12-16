@@ -1,4 +1,4 @@
-From 96705299712dfe768da36164479ec4575e6eb047 Mon Sep 17 00:00:00 2001
+From ab2c460a16f787d02e36735d39cadfd5372e325a Mon Sep 17 00:00:00 2001
 From: bettbox <bettbox@local>
 Date: Sat, 12 Dec 2026 09:32:36 +0000
 Subject: [PATCH] root: add REDIRECT+TPROXY hybrid capture backend
@@ -11,7 +11,7 @@ Subject: [PATCH] root: add REDIRECT+TPROXY hybrid capture backend
  4 files changed, 221 insertions(+), 8 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
-index ce6df1b..785ca3f 100644
+index ce6df1bc..785ca3f6 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit
@@ -315,10 +315,10 @@ index ce6df1b..785ca3f 100644
          running = false
      }
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 9eeb79a..e6c3cc2 100644
+index 846a4c20..594d33b0 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -892,11 +892,12 @@ data object VpnPlugin {
+@@ -965,11 +965,12 @@ data object VpnPlugin {
       * while the proxy is running.
       *
       * The core keeps its config, fake-IP/DNS cache and mixed listener; only
@@ -337,10 +337,10 @@ index 9eeb79a..e6c3cc2 100644
      suspend fun switchRootBackend(newType: String): Boolean = backendSwitchLock.withLock {
          val current = options ?: return@withLock false
 diff --git a/lib/enum/enum.dart b/lib/enum/enum.dart
-index f35980f..7a81f75 100644
+index 1c4ae2a5..a7d23ff1 100644
 --- a/lib/enum/enum.dart
 +++ b/lib/enum/enum.dart
-@@ -113,7 +113,7 @@ enum TunDnsMode { disabled, native, hijack }
+@@ -115,7 +115,7 @@ enum TunDnsMode { disabled, native, hijack }
  
  /// Android root capture backends. Kept separate from [TunStack] because these
  /// describe how traffic reaches the core, not how the core parses packets.
@@ -350,7 +350,7 @@ index f35980f..7a81f75 100644
  enum ProfileSwitchMode { hotReload, fullRestart }
  
 diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
-index 18382b9..62d30de 100644
+index 3101c161..498df526 100644
 --- a/lib/views/config/network.dart
 +++ b/lib/views/config/network.dart
 @@ -98,6 +98,7 @@ class RootModeTypeItem extends ConsumerWidget {

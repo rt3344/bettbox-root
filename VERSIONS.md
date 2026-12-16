@@ -1,12 +1,16 @@
 # 版本记录
 
-上游基线：appshubcc/Bettbox v1.20.4（`5ddc7f0`），上游 versionCode
-`2026120901`。
+当前补丁基线：appshubcc/Bettbox v1.20.5-pre2（`0574c713`，预发行版），
+上游 versionCode `2026120901`。已验证的上一个正式基线为 v1.20.4
+（`5ddc7f0`），其 root.97 交付已发送。
 
 ## 规则
 
 - 每条交付对应 `root.N`（N 从 1 递增），APK versionName 为
-  `1.20.4-root.N`，versionCode 为上游 + N（root.33 实测 `2026120934`）。
+  `<上游版本>-root.N`（例如 `1.20.4-root.N`、`1.20.5-pre2-root.N`），
+  versionCode 为上游 + N（root.33 实测 `2026120934`）。跟随新上游版本
+  （包括预发行版）只改变前面的上游版本号，不递增 `root.N`；只有补丁栈
+  变更才递增 `root.N`。
 - 从 root.28 起每次交付：提交源码后打 annotated tag `root.N`，tag message
   记录 versionCode 与全量/slim 产物的 sha256。
 - `work/` 与 `dist/` 是可重建的构建缓存与产物，不进入 git。

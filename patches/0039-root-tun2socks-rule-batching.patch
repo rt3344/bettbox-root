@@ -1,4 +1,4 @@
-From 6d2212abe69cb5a9a14c7d7dfb3090c74fd32943 Mon Sep 17 00:00:00 2001
+From 08cb7b86727b7776726173519239eae3928dba09 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 12:22:08 +0000
 Subject: [PATCH] root: batch TUN2SOCKS rule installation
@@ -8,7 +8,7 @@ Subject: [PATCH] root: batch TUN2SOCKS rule installation
  1 file changed, 163 insertions(+), 6 deletions(-)
 
 diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
-index e3024c2..8b2db77 100644
+index e3024c21..8b2db77c 100644
 --- a/android/app/src/main/assets/root/tun2socks.sh
 +++ b/android/app/src/main/assets/root/tun2socks.sh
 @@ -47,6 +47,7 @@ BB_OWNER="${BB_OWNER:-}"
@@ -215,3 +215,6 @@ index e3024c2..8b2db77 100644
    while IFS= read -r range; do
      [ -n "$range" ] || continue
      case "$range" in
+-- 
+2.56.1
+

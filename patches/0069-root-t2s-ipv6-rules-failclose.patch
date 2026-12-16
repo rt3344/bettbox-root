@@ -1,4 +1,4 @@
-From 291cced881cb436b8295376b1f64c1d99721ca2d Mon Sep 17 00:00:00 2001
+From 683ab62a92b7b409d9182d9562d2aa15d65e615f Mon Sep 17 00:00:00 2001
 From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 20:11:20 +0000
 Subject: [PATCH] root: fail TUN2SOCKS when IPv6 policy rules cannot be
@@ -10,7 +10,7 @@ do_up installed the IPv6 capture route (or the unreachable black-hole) and then 
  1 file changed, 7 insertions(+), 2 deletions(-)
 
 diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
-index 793057d..69505b0 100644
+index 793057d2..69505b0d 100644
 --- a/android/app/src/main/assets/root/tun2socks.sh
 +++ b/android/app/src/main/assets/root/tun2socks.sh
 @@ -628,11 +628,16 @@ do_up() {

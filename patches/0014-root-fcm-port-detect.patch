@@ -1,4 +1,4 @@
-From c9dc103489a8eca95944d73c3738003de3d34d6b Mon Sep 17 00:00:00 2001
+From 0f36fe03ac9b9701a7c02a3e6621df50afcc4c6d Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@localhost>
 Date: Sat, 12 Dec 2026 08:31:42 +0000
 Subject: [PATCH] root: detect FCM by Google MCS ports without fake-IP
@@ -8,10 +8,10 @@ Subject: [PATCH] root: detect FCM by Google MCS ports without fake-IP
  1 file changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/core/connections.go b/core/connections.go
-index f6168d7..71ef05b 100644
+index 97b4cb8d..b290cec3 100644
 --- a/core/connections.go
 +++ b/core/connections.go
-@@ -101,8 +101,12 @@ func handleGetConnections() string {
+@@ -101,8 +101,12 @@ func handleGetConnections() json.RawMessage {
  func isFcmConnection(metadata *constant.Metadata) bool {
  	host := strings.ToLower(metadata.Host)
  	switch {

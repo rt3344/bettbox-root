@@ -1,7 +1,7 @@
-From ec13d99285fa27d6d4b3ed288aefe7d88ea0a73b Mon Sep 17 00:00:00 2001
+From bd457555fe3c0129ab39f9aacd4a7dbea40017fb Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 08:57:33 +0000
-Subject: [PATCH 48/48] root: restart a dead tether helper
+Subject: [PATCH] root: restart a dead tether helper
 
 The tether helper has its own process and rule scope, so it can exit while
 the phone's own capture and the UI stay healthy; every tethered client is
@@ -17,7 +17,7 @@ recovery, which recreates the tether helper as part of the restart.
  3 files changed, 80 insertions(+), 5 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
-index a8bad5c..2774274 100644
+index a8bad5c0..27742747 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
 @@ -142,4 +142,29 @@ internal object RootCapturePolicy {
@@ -51,7 +51,7 @@ index a8bad5c..2774274 100644
 +        sinceLastAttemptMs >= retryCooldownMs
  }
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
-index 7132f5b..c10fffa 100644
+index 7132f5b1..c10fffa3 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -312,6 +312,31 @@ object RootPlugin {
@@ -87,10 +87,10 @@ index 7132f5b..c10fffa 100644
          BettboxApplication.getAppContext()
              .getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index d389768..8e4a964 100644
+index 89fccaf8..79386b4f 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -576,19 +576,44 @@ data object VpnPlugin {
+@@ -612,19 +612,44 @@ data object VpnPlugin {
          rootWatchdogJob = scope.launch(Dispatchers.IO) {
              delay(ROOT_WATCHDOG_START_DELAY_MS)
              var aliveSince = 0L

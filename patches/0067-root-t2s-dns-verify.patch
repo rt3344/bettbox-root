@@ -1,4 +1,4 @@
-From c76df7a5ec309c0d67d280836e31f0968180e7bd Mon Sep 17 00:00:00 2001
+From 509eb09014d12e2495615a28904af21186993bb5 Mon Sep 17 00:00:00 2001
 From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 19:27:42 +0000
 Subject: [PATCH] root: fail TUN2SOCKS when the DNS :53 DNAT is not installed
@@ -9,7 +9,7 @@ install_dns_ranges() accepted a restore/-A success and do_up() wrote the ready f
  1 file changed, 75 insertions(+), 33 deletions(-)
 
 diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
-index 61fcd53..d232b16 100644
+index 61fcd537..d232b16e 100644
 --- a/android/app/src/main/assets/root/tun2socks.sh
 +++ b/android/app/src/main/assets/root/tun2socks.sh
 @@ -328,12 +328,17 @@ remove_dns_rules() {

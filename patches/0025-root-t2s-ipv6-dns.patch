@@ -1,4 +1,4 @@
-From b01d48d035c01ade573df8ccb24c03be251946c6 Mon Sep 17 00:00:00 2001
+From b421b959c8f4a14d8fbec3aa36dacae053fb308a Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@bettbox.local>
 Date: Sun, 13 Dec 2026 03:24:51 +0000
 Subject: [PATCH] root: hijack IPv6 DNS in TUN2SOCKS
@@ -24,7 +24,7 @@ leaves IPv6 DNS on the old path instead of black-holing it.
  create mode 100644 core/Clash.Meta/dns/relay_v6_test.go
 
 diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
-index e6f67d7..6f869db 100644
+index e6f67d7f..6f869db9 100644
 --- a/android/app/src/main/assets/root/tun2socks.sh
 +++ b/android/app/src/main/assets/root/tun2socks.sh
 @@ -6,7 +6,7 @@
@@ -195,7 +195,7 @@ index e6f67d7..6f869db 100644
    [ -x "$hev" ] || fail "hev helper is not executable: $hev"
    [ -n "$BB_UID" ] || fail "missing app uid"
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
-index 395b610..fcb0f17 100644
+index 395b610d..fcb0f178 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -365,8 +365,11 @@ object RootPlugin {
@@ -316,7 +316,7 @@ index 395b610..fcb0f17 100644
      /**
 diff --git a/core/Clash.Meta/dns/relay_v6.go b/core/Clash.Meta/dns/relay_v6.go
 new file mode 100644
-index 0000000..261f14a
+index 00000000..261f14ab
 --- /dev/null
 +++ b/core/Clash.Meta/dns/relay_v6.go
 @@ -0,0 +1,174 @@
@@ -496,7 +496,7 @@ index 0000000..261f14a
 +}
 diff --git a/core/Clash.Meta/dns/relay_v6_test.go b/core/Clash.Meta/dns/relay_v6_test.go
 new file mode 100644
-index 0000000..0196541
+index 00000000..01965410
 --- /dev/null
 +++ b/core/Clash.Meta/dns/relay_v6_test.go
 @@ -0,0 +1,144 @@
@@ -645,7 +645,7 @@ index 0000000..0196541
 +	}
 +}
 diff --git a/core/Clash.Meta/dns/server.go b/core/Clash.Meta/dns/server.go
-index 546cc16..312261c 100644
+index 546cc16e..312261c2 100644
 --- a/core/Clash.Meta/dns/server.go
 +++ b/core/Clash.Meta/dns/server.go
 @@ -75,6 +75,8 @@ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Serv
@@ -671,10 +671,10 @@ index 546cc16..312261c 100644
  		p, err := lc.ListenPacket(context.Background(), "udp", addr)
  		if err != nil {
 diff --git a/core/lib_android.go b/core/lib_android.go
-index 4c666de..d78f4d7 100644
+index 0337447a..b000bb3e 100644
 --- a/core/lib_android.go
 +++ b/core/lib_android.go
-@@ -162,7 +162,9 @@ func handleStopRedir() {
+@@ -163,7 +163,9 @@ func handleStopRedir() {
  }
  
  // handleGetDnsListen reports the effective DNS listener address (after the
@@ -685,7 +685,7 @@ index 4c666de..d78f4d7 100644
  func handleGetDnsListen() string {
  	tunLock.Lock()
  	defer tunLock.Unlock()
-@@ -172,7 +174,11 @@ func handleGetDnsListen() string {
+@@ -173,7 +175,11 @@ func handleGetDnsListen() string {
  	if !dns.IsServerRunning() {
  		return ""
  	}

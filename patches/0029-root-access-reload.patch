@@ -1,4 +1,4 @@
-From b9ae14421141d9f01ab8500a4546b645180ad426 Mon Sep 17 00:00:00 2001
+From 6918ff93f69d3def7e03e49e010907c4d06f863e Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 06:19:28 +0000
 Subject: [PATCH] root: apply access-control changes without restarting the
@@ -16,7 +16,7 @@ Subject: [PATCH] root: apply access-control changes without restarting the
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
 new file mode 100644
-index 0000000..bc937d2
+index 00000000..bc937d26
 --- /dev/null
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
 @@ -0,0 +1,66 @@
@@ -87,7 +87,7 @@ index 0000000..bc937d2
 +    )
 +}
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
-index 6a0df7b..2ac36ef 100644
+index 6a0df7be..2ac36ef7 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
 @@ -6,6 +6,7 @@ import android.util.Log
@@ -127,10 +127,10 @@ index 6a0df7b..2ac36ef 100644
              "requestSmartAutoStopCheck" -> {
                  VpnPlugin.requestSmartAutoStopCheck()
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index c47366a..62997e9 100644
+index 041ffb94..7b8d9bbc 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -25,6 +25,7 @@ import com.appshub.bettbox.extensions.awaitResult
+@@ -28,6 +28,7 @@ import com.appshub.bettbox.extensions.awaitResult
  import com.appshub.bettbox.extensions.asSocketAddressText
  import com.appshub.bettbox.extensions.resolveDns
  import com.appshub.bettbox.extensions.trafficSpeedInfo
@@ -138,7 +138,7 @@ index c47366a..62997e9 100644
  import com.appshub.bettbox.models.StartForegroundParams
  import com.appshub.bettbox.models.VpnOptions
  import com.appshub.bettbox.modules.SmartAutoStop
-@@ -694,10 +695,10 @@ data object VpnPlugin {
+@@ -766,10 +767,10 @@ data object VpnPlugin {
              // handoff can be blocked by SELinux while TUN2SOCKS/REDIRECT
              // still work, and TUN2SOCKS can fail on devices where the core
              // TUN is fine.
@@ -152,7 +152,7 @@ index c47366a..62997e9 100644
                  if (index > 0) {
                      ServicePlugin.appWarn(
                          "VpnPlugin",
-@@ -714,7 +715,10 @@ data object VpnPlugin {
+@@ -786,7 +787,10 @@ data object VpnPlugin {
                      )
                      false
                  }
@@ -164,7 +164,7 @@ index c47366a..62997e9 100644
              }
              if (!rootStarted) {
                  ServicePlugin.appError("VpnPlugin", "Start root capture failed")
-@@ -724,6 +728,14 @@ data object VpnPlugin {
+@@ -796,6 +800,14 @@ data object VpnPlugin {
                  }
                  return
              }
@@ -179,7 +179,7 @@ index c47366a..62997e9 100644
          }
  
          val canStart = GlobalState.runLock.withLock {
-@@ -764,9 +776,11 @@ data object VpnPlugin {
+@@ -836,9 +848,11 @@ data object VpnPlugin {
          }
  
          if (currentOptions.rootMode) {
@@ -192,7 +192,7 @@ index c47366a..62997e9 100644
                      (defaultNetwork?.let { describeNetwork(it) } ?: "none")
              )
          }
-@@ -956,6 +970,84 @@ data object VpnPlugin {
+@@ -1029,6 +1043,84 @@ data object VpnPlugin {
      fun switchRootBackendBlocking(newType: String): Boolean =
          runBlocking { switchRootBackend(newType) }
  
@@ -278,10 +278,10 @@ index c47366a..62997e9 100644
       * Replaces the running capture with [type]. Returns false with the old
       * capture already torn down; the caller decides whether to roll back.
 diff --git a/lib/controller.dart b/lib/controller.dart
-index 7c4ab39..7d2e3b4 100644
+index 3a69b586..73c6f613 100644
 --- a/lib/controller.dart
 +++ b/lib/controller.dart
-@@ -237,6 +237,36 @@ class AppController {
+@@ -265,6 +265,36 @@ class AppController {
      return ok;
    }
  
@@ -319,7 +319,7 @@ index 7c4ab39..7d2e3b4 100644
      _autoStartPending = false;
      return _coreLifecycleLock.synchronized(() => _updateStatus(isStart));
 diff --git a/lib/plugins/service.dart b/lib/plugins/service.dart
-index 78f1c2f..63df5e7 100644
+index 78f1c2f9..63df5e7a 100644
 --- a/lib/plugins/service.dart
 +++ b/lib/plugins/service.dart
 @@ -110,9 +110,14 @@ class Service {
@@ -341,7 +341,7 @@ index 78f1c2f..63df5e7 100644
  }
  
 diff --git a/lib/views/access.dart b/lib/views/access.dart
-index c177d9a..6ba81cf 100644
+index f2b37a28..5eefc370 100644
 --- a/lib/views/access.dart
 +++ b/lib/views/access.dart
 @@ -9,6 +9,7 @@ import 'package:bett_box/plugins/app.dart';
@@ -352,7 +352,7 @@ index c177d9a..6ba81cf 100644
  import 'package:material_ui/material_ui.dart';
  import 'package:flutter/services.dart';
  import 'package:flutter_riverpod/flutter_riverpod.dart';
-@@ -72,11 +73,13 @@ class _AccessViewState extends ConsumerState<AccessView>
+@@ -76,11 +77,13 @@ class _AccessViewState extends ConsumerState<AccessView>
    bool _notifiedPackageListPermissionDenied = false;
    bool _isCheckingPermissionOrLoading = false;
    bool _packageListPermissionDenied = false;
@@ -366,7 +366,7 @@ index c177d9a..6ba81cf 100644
      _controller = ScrollController();
      WidgetsBinding.instance.addObserver(this);
      _prefetchPackages();
-@@ -292,10 +295,25 @@ class _AccessViewState extends ConsumerState<AccessView>
+@@ -296,10 +299,25 @@ class _AccessViewState extends ConsumerState<AccessView>
      }
    }
  

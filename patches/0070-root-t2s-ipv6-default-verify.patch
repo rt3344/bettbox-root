@@ -1,4 +1,4 @@
-From 7fa2e748bcfd8cff15da71847097214fdcb37d20 Mon Sep 17 00:00:00 2001
+From 547bb130489c005c2a1d2dc51d5baa2de866095d Mon Sep 17 00:00:00 2001
 From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 20:24:14 +0000
 Subject: [PATCH] root: verify the IPv6 capture default route before writing
@@ -10,7 +10,7 @@ do_up ignored the exit status of the unreachable-default fallback and never chec
  1 file changed, 21 insertions(+)
 
 diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
-index 69505b0..ede2492 100644
+index 69505b0d..ede24922 100644
 --- a/android/app/src/main/assets/root/tun2socks.sh
 +++ b/android/app/src/main/assets/root/tun2socks.sh
 @@ -641,6 +641,27 @@ do_up() {

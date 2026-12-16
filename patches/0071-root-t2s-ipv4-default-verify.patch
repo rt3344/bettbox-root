@@ -1,4 +1,4 @@
-From 026a6606e7e9ff920f31a11075076ab7c01302b9 Mon Sep 17 00:00:00 2001
+From 998832c44a101567f2fdb2a287a733775a203cc1 Mon Sep 17 00:00:00 2001
 From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 20:38:21 +0000
 Subject: [PATCH] root: verify the IPv4 capture default route before writing
@@ -10,7 +10,7 @@ do_up only checked the exit status of ip route replace for IPv4. If the replace 
  1 file changed, 15 insertions(+), 4 deletions(-)
 
 diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
-index ede2492..950fe9f 100644
+index ede24922..950fe9f1 100644
 --- a/android/app/src/main/assets/root/tun2socks.sh
 +++ b/android/app/src/main/assets/root/tun2socks.sh
 @@ -617,6 +617,21 @@ do_up() {

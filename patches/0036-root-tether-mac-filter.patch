@@ -1,4 +1,4 @@
-From 539ec9d4bff3275a046f6f7faeccff8d7d65c442 Mon Sep 17 00:00:00 2001
+From 88286706f94b394931648ea6d035523ace9ccb68 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 10:52:29 +0000
 Subject: [PATCH] root: add optional MAC filter for tether capture
@@ -16,7 +16,7 @@ Subject: [PATCH] root: add optional MAC filter for tether capture
  9 files changed, 396 insertions(+), 1 deletion(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
-index dfcf497..e5f414c 100644
+index dfcf497c..e5f414cb 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -103,6 +103,8 @@ object RootPlugin {
@@ -69,10 +69,10 @@ index dfcf497..e5f414c 100644
          Log.i(TAG, "Starting root tether capture: $command")
          val child = try {
 diff --git a/arb/intl_en.arb b/arb/intl_en.arb
-index b5f8130..9790c52 100644
+index b0d5b5c9..85dd7f48 100644
 --- a/arb/intl_en.arb
 +++ b/arb/intl_en.arb
-@@ -425,6 +425,16 @@
+@@ -427,6 +427,16 @@
    "rootModeType": "ROOT backend",
    "rootTether": "Tether capture",
    "rootTetherDesc": "Proxy Wi-Fi hotspot and USB-tethered clients. Requires root access. Restart VPN after changing.",
@@ -90,10 +90,10 @@ index b5f8130..9790c52 100644
    "loopback": "Loopback Unlock",
    "loopbackDesc": "UWP loopback unlocking tool",
 diff --git a/arb/intl_zh_CN.arb b/arb/intl_zh_CN.arb
-index 2c4b1ef..5b0a192 100644
+index 2217dd08..e7327a46 100644
 --- a/arb/intl_zh_CN.arb
 +++ b/arb/intl_zh_CN.arb
-@@ -425,6 +425,16 @@
+@@ -427,6 +427,16 @@
    "rootModeType": "ROOT 后端",
    "rootTether": "热点共享捕获",
    "rootTetherDesc": "代理 Wi-Fi 热点和 USB 共享网络中的客户端，需要 root 权限。修改后请重启 VPN。",
@@ -111,10 +111,10 @@ index 2c4b1ef..5b0a192 100644
    "loopback": "回环解锁工具",
    "loopbackDesc": "用于 UWP 回环解锁",
 diff --git a/arb/intl_zh_TC.arb b/arb/intl_zh_TC.arb
-index 192412e..092f9c0 100644
+index 93cecbd0..de35ecf5 100644
 --- a/arb/intl_zh_TC.arb
 +++ b/arb/intl_zh_TC.arb
-@@ -425,6 +425,16 @@
+@@ -427,6 +427,16 @@
    "rootModeType": "ROOT 後端",
    "rootTether": "熱點分享擷取",
    "rootTetherDesc": "代理 Wi-Fi 熱點和 USB 分享網路中的用戶端，需要 root 權限。修改後請重啟 VPN。",
@@ -132,10 +132,10 @@ index 192412e..092f9c0 100644
    "loopback": "迴環解鎖工具",
    "loopbackDesc": "用於 UWP 迴環解鎖",
 diff --git a/lib/l10n/intl/messages_en.dart b/lib/l10n/intl/messages_en.dart
-index 378063b..0e79948 100644
+index 84a5a63a..67326ae1 100644
 --- a/lib/l10n/intl/messages_en.dart
 +++ b/lib/l10n/intl/messages_en.dart
-@@ -2293,6 +2293,32 @@ class MessageLookup extends MessageLookupByLibrary {
+@@ -2387,6 +2387,32 @@ class MessageLookup extends MessageLookupByLibrary {
      "rootTetherDesc": MessageLookupByLibrary.simpleMessage(
        "Proxy Wi-Fi hotspot and USB-tethered clients. Requires root access. Restart VPN after changing.",
      ),
@@ -167,12 +167,12 @@ index 378063b..0e79948 100644
 +    ),
      "rotatingCircle": MessageLookupByLibrary.simpleMessage("Rotating Circle"),
      "rotatingPlain": MessageLookupByLibrary.simpleMessage("Rotating Plain"),
-     "routeAddCount": m75,
+     "routeAddCount": m80,
 diff --git a/lib/l10n/intl/messages_zh_CN.dart b/lib/l10n/intl/messages_zh_CN.dart
-index 9c5fa3b..da392de 100644
+index 9a14880a..c51d7226 100644
 --- a/lib/l10n/intl/messages_zh_CN.dart
 +++ b/lib/l10n/intl/messages_zh_CN.dart
-@@ -1721,6 +1721,24 @@ class MessageLookup extends MessageLookupByLibrary {
+@@ -1808,6 +1808,24 @@ class MessageLookup extends MessageLookupByLibrary {
      "rootTetherDesc": MessageLookupByLibrary.simpleMessage(
        "代理 Wi-Fi 热点和 USB 共享网络中的客户端，需要 root 权限。修改后请重启 VPN。",
      ),
@@ -196,12 +196,12 @@ index 9c5fa3b..da392de 100644
 +    ),
      "rotatingCircle": MessageLookupByLibrary.simpleMessage("单圆自转"),
      "rotatingPlain": MessageLookupByLibrary.simpleMessage("灵板翻转"),
-     "routeAddCount": m75,
+     "routeAddCount": m80,
 diff --git a/lib/l10n/intl/messages_zh_TC.dart b/lib/l10n/intl/messages_zh_TC.dart
-index 96015c3..f024639 100644
+index 8a6db800..5f0b500f 100644
 --- a/lib/l10n/intl/messages_zh_TC.dart
 +++ b/lib/l10n/intl/messages_zh_TC.dart
-@@ -1731,6 +1731,24 @@ class MessageLookup extends MessageLookupByLibrary {
+@@ -1818,6 +1818,24 @@ class MessageLookup extends MessageLookupByLibrary {
      "rootTetherDesc": MessageLookupByLibrary.simpleMessage(
        "代理 Wi-Fi 熱點和 USB 分享網路中的用戶端，需要 root 權限。修改後請重啟 VPN。",
      ),
@@ -225,12 +225,12 @@ index 96015c3..f024639 100644
 +    ),
      "rotatingCircle": MessageLookupByLibrary.simpleMessage("單圓自轉"),
      "rotatingPlain": MessageLookupByLibrary.simpleMessage("靈板翻轉"),
-     "routeAddCount": m75,
+     "routeAddCount": m80,
 diff --git a/lib/l10n/l10n.dart b/lib/l10n/l10n.dart
-index 8fb4d32..ed59503 100644
+index 4020b917..5a7b86bd 100644
 --- a/lib/l10n/l10n.dart
 +++ b/lib/l10n/l10n.dart
-@@ -3505,6 +3505,101 @@ class AppLocalizations {
+@@ -3525,6 +3525,101 @@ class AppLocalizations {
      );
    }
  
@@ -333,7 +333,7 @@ index 8fb4d32..ed59503 100644
    String get options {
      return Intl.message('Options', name: 'options', desc: '', args: []);
 diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
-index 5ca06f4..f6c9b58 100644
+index 28cb23b5..a5a74441 100644
 --- a/lib/views/config/network.dart
 +++ b/lib/views/config/network.dart
 @@ -190,6 +190,198 @@ class _RootTetherItemState extends ConsumerState<RootTetherItem> {

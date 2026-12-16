@@ -1,4 +1,4 @@
-From d473ade11dfabaf226033ee007b2d9b8166dfcf4 Mon Sep 17 00:00:00 2001
+From 14b18f13aa631b4cf526ba86324fefc1d6403ffe Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 17:43:25 +0000
 Subject: [PATCH] root: make fake-IP work in every root backend
@@ -27,7 +27,7 @@ Subject: [PATCH] root: make fake-IP work in every root backend
  8 files changed, 132 insertions(+), 11 deletions(-)
 
 diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
-index 77d97b8..431d0a7 100644
+index 77d97b83..431d0a71 100644
 --- a/android/app/src/main/assets/root/tun2socks.sh
 +++ b/android/app/src/main/assets/root/tun2socks.sh
 @@ -6,7 +6,7 @@
@@ -123,7 +123,7 @@ index 77d97b8..431d0a7 100644
    [ -x "$hev" ] || fail "hev helper is not executable: $hev"
    [ -n "$BB_UID" ] || fail "missing app uid"
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
-index ba8fe53..70087bd 100644
+index ba8fe533..70087bd8 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -40,9 +40,9 @@ object RootPlugin {
@@ -232,7 +232,7 @@ index ba8fe53..70087bd 100644
       * The root helper redirects every non-exempt UID into the tunnel. If the
       * in-process core has not bound its mixed port yet, that would black-hole
 diff --git a/core/Clash.Meta/dns/server.go b/core/Clash.Meta/dns/server.go
-index d476c29..546cc16 100644
+index d476c297..546cc16e 100644
 --- a/core/Clash.Meta/dns/server.go
 +++ b/core/Clash.Meta/dns/server.go
 @@ -61,6 +61,14 @@ func (s *Server) SetService(service resolver.Service) {
@@ -251,10 +251,10 @@ index d476c29..546cc16 100644
  	if addr == address && service != nil {
  		server.SetService(service)
 diff --git a/core/lib_android.go b/core/lib_android.go
-index d30779a..d2a415f 100644
+index 01469ae9..b594bf32 100644
 --- a/core/lib_android.go
 +++ b/core/lib_android.go
-@@ -155,7 +155,10 @@ func handleStopRedir() {
+@@ -156,7 +156,10 @@ func handleStopRedir() {
  func handleGetDnsListen() string {
  	tunLock.Lock()
  	defer tunLock.Unlock()
@@ -267,7 +267,7 @@ index d30779a..d2a415f 100644
  	}
  	return currentConfig.DNS.Listen
 diff --git a/core/patch.go b/core/patch.go
-index 37e0d09..e6c5e8e 100644
+index 37e0d093..e6c5e8ef 100644
 --- a/core/patch.go
 +++ b/core/patch.go
 @@ -360,7 +360,25 @@ func patchDns(raw *config.RawConfig, params *PatchParams, defaults *config.RawCo
@@ -298,7 +298,7 @@ index 37e0d09..e6c5e8e 100644
  	noProviders := raw.ProxyProvider == nil && raw.RuleProvider == nil
  	hasLocalNameserver := false
 diff --git a/core/patch_test.go b/core/patch_test.go
-index 8c8bfb1..b9e46f1 100644
+index 8c8bfb1f..b9e46f17 100644
 --- a/core/patch_test.go
 +++ b/core/patch_test.go
 @@ -259,9 +259,9 @@ func TestApplyPatchAndroidDns(t *testing.T) {
@@ -315,7 +315,7 @@ index 8c8bfb1..b9e46f1 100644
  	for _, item := range cases {
  		rawCfg := parsePatchProfile(t, item.dns+"\nntp: {enable: true, write-to-system: true}\n")
 diff --git a/core/state/state.go b/core/state/state.go
-index 31d56ca..690de42 100644
+index 62f9deba..c16c68a5 100644
 --- a/core/state/state.go
 +++ b/core/state/state.go
 @@ -8,6 +8,7 @@ import (
@@ -327,7 +327,7 @@ index 31d56ca..690de42 100644
  type AndroidVpnOptions struct {
  	Enable                bool           `json:"enable"`
 diff --git a/core/tun/tun.go b/core/tun/tun.go
-index d8c61ac..56d27bb 100644
+index d8c61ac8..56d27bbb 100644
 --- a/core/tun/tun.go
 +++ b/core/tun/tun.go
 @@ -44,6 +44,12 @@ func Start(fd int, device string, stack constant.TUNStack, disableIcmpForwarding

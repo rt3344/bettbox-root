@@ -1,4 +1,4 @@
-From cb09afa19c581117abdfef21d0dc594f5da1ece2 Mon Sep 17 00:00:00 2001
+From 7e8b3d8649e4a922cdcf4a941569a07c08df942d Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@bettbox.local>
 Date: Sat, 12 Dec 2026 10:25:22 +0000
 Subject: [PATCH] root: attribute BPF2SOCKS UDP datagrams to the originating
@@ -34,7 +34,7 @@ anchored to the datagram source (SrcIP) being loopback instead.
  create mode 100644 core/Clash.Meta/listener/socks/udp_associate_test.go
 
 diff --git a/core/Clash.Meta/adapter/inbound/addition.go b/core/Clash.Meta/adapter/inbound/addition.go
-index 16c7bc0..495a129 100644
+index 16c7bc01..495a129b 100644
 --- a/core/Clash.Meta/adapter/inbound/addition.go
 +++ b/core/Clash.Meta/adapter/inbound/addition.go
 @@ -25,7 +25,8 @@ func WithInUser(user string) Addition {
@@ -73,7 +73,7 @@ index 16c7bc0..495a129 100644
  		metadata.SpecialRules = specialRules
 diff --git a/core/Clash.Meta/adapter/inbound/addition_test.go b/core/Clash.Meta/adapter/inbound/addition_test.go
 new file mode 100644
-index 0000000..efa8d27
+index 00000000..efa8d279
 --- /dev/null
 +++ b/core/Clash.Meta/adapter/inbound/addition_test.go
 @@ -0,0 +1,77 @@
@@ -155,7 +155,7 @@ index 0000000..efa8d27
 +	}
 +}
 diff --git a/core/Clash.Meta/listener/socks/tcp.go b/core/Clash.Meta/listener/socks/tcp.go
-index 013d9ba..6287bb7 100644
+index 013d9ba5..6287bb76 100644
 --- a/core/Clash.Meta/listener/socks/tcp.go
 +++ b/core/Clash.Meta/listener/socks/tcp.go
 @@ -213,6 +213,8 @@ func HandleSocks5(conn net.Conn, tunnel C.Tunnel, store auth.AuthStore, addition
@@ -168,7 +168,7 @@ index 013d9ba..6287bb7 100644
  		io.Copy(io.Discard, conn)
  		return
 diff --git a/core/Clash.Meta/listener/socks/udp.go b/core/Clash.Meta/listener/socks/udp.go
-index 1963163..f75c1da 100644
+index 19631636..f75c1da2 100644
 --- a/core/Clash.Meta/listener/socks/udp.go
 +++ b/core/Clash.Meta/listener/socks/udp.go
 @@ -94,5 +94,13 @@ func handleSocksUDP(pc net.PacketConn, tunnel C.Tunnel, buf []byte, put func(),
@@ -187,7 +187,7 @@ index 1963163..f75c1da 100644
  }
 diff --git a/core/Clash.Meta/listener/socks/udp_associate.go b/core/Clash.Meta/listener/socks/udp_associate.go
 new file mode 100644
-index 0000000..e7c48ab
+index 00000000..e7c48abc
 --- /dev/null
 +++ b/core/Clash.Meta/listener/socks/udp_associate.go
 @@ -0,0 +1,110 @@
@@ -303,7 +303,7 @@ index 0000000..e7c48ab
 +}
 diff --git a/core/Clash.Meta/listener/socks/udp_associate_test.go b/core/Clash.Meta/listener/socks/udp_associate_test.go
 new file mode 100644
-index 0000000..24e65de
+index 00000000..24e65def
 --- /dev/null
 +++ b/core/Clash.Meta/listener/socks/udp_associate_test.go
 @@ -0,0 +1,57 @@

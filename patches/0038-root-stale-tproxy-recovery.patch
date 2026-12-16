@@ -1,4 +1,4 @@
-From 3e79764105ac5ecaf3cabf704b2f23a646f9426b Mon Sep 17 00:00:00 2001
+From e8137eb61cd2861ba986abfae99175bf75710f18 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 11:29:42 +0000
 Subject: [PATCH] root: reap stale TPROXY listeners before binding
@@ -8,7 +8,7 @@ Subject: [PATCH] root: reap stale TPROXY listeners before binding
  1 file changed, 35 insertions(+), 10 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
-index a7906b7..3d6b68f 100644
+index a7906b78..3d6b68f8 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -66,6 +66,10 @@ object RootPlugin {

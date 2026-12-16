@@ -1,4 +1,4 @@
-From 1a461e1dcaaf93e42766351ef3d11b8436a7037b Mon Sep 17 00:00:00 2001
+From eb0bf36eae05ac4e94161b1187361d887b38dbe5 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 16:24:36 +0000
 Subject: [PATCH] root: ROOT mode patch stack (TUN(ROOT) + TUN2SOCKS +
@@ -14,7 +14,7 @@ capture-rule fix that keeps the proxy core and root out of the tunnel.
  .../kotlin/com/appshub/bettbox/ColdStart.kt   |   4 +-
  .../com/appshub/bettbox/models/Props.kt       |   2 +
  .../com/appshub/bettbox/plugins/RootPlugin.kt | 709 ++++++++++++++++++
- .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 107 ++-
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  |  97 ++-
  .../bettbox/services/BettboxService.kt        |  44 ++
  android/app/src/main/res/values/strings.xml   |   1 +
  .../app/src/release/res/values/strings.xml    |   3 +
@@ -24,7 +24,7 @@ capture-rule fix that keeps the proxy core and root out of the tunnel.
  arb/intl_zh_CN.arb                            |   3 +
  arb/intl_zh_TC.arb                            |   3 +
  core/Clash.Meta/listener/redir/tcp.go         |  10 +
- core/common.go                                |  12 +-
+ core/common.go                                |  13 +-
  core/hub.go                                   |   1 +
  core/lib_android.go                           |  70 +-
  core/state/state.go                           |   4 +
@@ -32,14 +32,14 @@ capture-rule fix that keeps the proxy core and root out of the tunnel.
  lib/models/config.dart                        |   5 +
  lib/models/core.dart                          |   2 +
  lib/views/config/network.dart                 |  64 +-
- 25 files changed, 1446 insertions(+), 20 deletions(-)
+ 25 files changed, 1440 insertions(+), 17 deletions(-)
  create mode 100644 android/app/src/debug/res/values/strings.xml
  create mode 100644 android/app/src/main/assets/root/tun2socks.sh
  create mode 100644 android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
  create mode 100644 android/app/src/release/res/values/strings.xml
 
 diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
-index c2b555d..707c8ac 100644
+index c2b555df..707c8ac7 100644
 --- a/android/app/build.gradle.kts
 +++ b/android/app/build.gradle.kts
 @@ -15,6 +15,12 @@ val mKeyAlias: String? = localProperties.getProperty("keyAlias")
@@ -90,7 +90,7 @@ index c2b555d..707c8ac 100644
  }
 diff --git a/android/app/src/debug/res/values/strings.xml b/android/app/src/debug/res/values/strings.xml
 new file mode 100644
-index 0000000..16ba017
+index 00000000..16ba0172
 --- /dev/null
 +++ b/android/app/src/debug/res/values/strings.xml
 @@ -0,0 +1,3 @@
@@ -98,7 +98,7 @@ index 0000000..16ba017
 +    <string name="app_name">Bettbox Root Debug</string>
 +</resources>
 diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
-index 258b3c4..df62543 100644
+index 258b3c47..df62543f 100644
 --- a/android/app/src/main/AndroidManifest.xml
 +++ b/android/app/src/main/AndroidManifest.xml
 @@ -35,7 +35,7 @@
@@ -121,7 +121,7 @@ index 258b3c4..df62543 100644
              <intent-filter>
 diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
 new file mode 100644
-index 0000000..77d97b8
+index 00000000..77d97b83
 --- /dev/null
 +++ b/android/app/src/main/assets/root/tun2socks.sh
 @@ -0,0 +1,228 @@
@@ -354,7 +354,7 @@ index 0000000..77d97b8
 +  ;;
 +esac
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/ColdStart.kt b/android/app/src/main/kotlin/com/appshub/bettbox/ColdStart.kt
-index 2b3f700..5da69ad 100644
+index 2b3f7001..5da69ad2 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/ColdStart.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/ColdStart.kt
 @@ -180,7 +180,9 @@ object ColdStart {
@@ -369,7 +369,7 @@ index 2b3f700..5da69ad 100644
          withContext(Dispatchers.Main) { VpnPlugin.handleStart(options) }
          SmartAutoStop.check(delayMs = SMART_CHECK_DELAY_MS)
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/models/Props.kt b/android/app/src/main/kotlin/com/appshub/bettbox/models/Props.kt
-index 7172d70..358e8e8 100644
+index 7172d709..358e8e8e 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/models/Props.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/models/Props.kt
 @@ -17,6 +17,8 @@ data class CIDR(val address: InetAddress, val prefixLength: Int)
@@ -383,7 +383,7 @@ index 7172d70..358e8e8 100644
      val allowBypass: Boolean,
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 new file mode 100644
-index 0000000..ba8fe53
+index 00000000..ba8fe533
 --- /dev/null
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -0,0 +1,709 @@
@@ -1097,10 +1097,10 @@ index 0000000..ba8fe53
 +    }
 +}
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index ec512ab..cef98ec 100644
+index 02979f96..b9ac4f7e 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -244,13 +244,19 @@ data object VpnPlugin {
+@@ -249,10 +249,11 @@ data object VpnPlugin {
  
      fun handleStart(options: VpnOptions): Boolean {
          onUpdateNetwork()
@@ -1109,32 +1109,22 @@ index ec512ab..cef98ec 100644
              this.bettBoxService = null
          }
          this.options = options
--        when (options.enable) {
--            true -> handleStartVpn()
--            false -> handleStartService()
-+        if (options.rootMode) {
-+            // Root capture never asks for VpnService permission; the
-+            // foreground service only keeps the process alive.
-+            handleStartService()
-+        } else {
-+            when (options.enable) {
-+                true -> handleStartVpn()
-+                false -> handleStartService()
-+            }
-         }
++
+         handleStartService()
          return true
      }
-@@ -557,7 +563,7 @@ data object VpnPlugin {
-         
-         scope.launch {
-             try {
--                if (options?.enable == true) {
-+                if (options?.enable == true && options?.rootMode != true) {
-                     val prepareIntent = try {
-                         android.net.VpnService.prepare(BettboxApplication.getAppContext())
-                     } catch (e: Exception) {
-@@ -620,7 +626,7 @@ data object VpnPlugin {
+@@ -651,7 +652,8 @@ data object VpnPlugin {
              android.util.Log.e("VpnPlugin", "First start attempt failed: ${e.message}")
+         }
+ 
+-        if (currentOptions.enable && (fd == null || fd <= 0)) {
++
++        if (!currentOptions.rootMode && currentOptions.enable && (fd == null || fd <= 0)) {
+             val prepareIntent = runCatching {
+                 android.net.VpnService.prepare(BettboxApplication.getAppContext())
+             }.getOrNull()
+@@ -696,7 +698,7 @@ data object VpnPlugin {
+             }
          }
  
 -        if (fd == null || (currentOptions.enable && fd <= 0)) {
@@ -1142,7 +1132,7 @@ index ec512ab..cef98ec 100644
              if (retry) {
                  android.util.Log.w("VpnPlugin", "VPN establish failed, retrying...")
                  delay(300)
-@@ -632,7 +638,7 @@ data object VpnPlugin {
+@@ -708,7 +710,7 @@ data object VpnPlugin {
              }
          }
  
@@ -1151,8 +1141,8 @@ index ec512ab..cef98ec 100644
              ServicePlugin.appError("VpnPlugin", "Establish VPN failed after retry")
              GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
              if (notifyOnFailure) {
-@@ -641,8 +647,44 @@ data object VpnPlugin {
-             return
+@@ -717,8 +719,44 @@ data object VpnPlugin {
+             return false
          }
  
 +        if (currentOptions.rootMode) {
@@ -1196,8 +1186,8 @@ index ec512ab..cef98ec 100644
                  bettBoxService?.stop()
                  false
              } else true
-@@ -650,12 +692,14 @@ data object VpnPlugin {
-         if (!canStart) return
+@@ -726,12 +764,14 @@ data object VpnPlugin {
+         if (!canStart) return false
  
          tunStartedAt = SystemClock.elapsedRealtime()
 +        val rootTunFd = if (currentOptions.rootMode) RootPlugin.takeTunFd() else 0
@@ -1212,8 +1202,8 @@ index ec512ab..cef98ec 100644
              ServicePlugin.appError("VpnPlugin", "Start TUN failed")
              GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
              if (notifyOnFailure) {
-@@ -664,9 +708,29 @@ data object VpnPlugin {
-             return
+@@ -740,9 +780,29 @@ data object VpnPlugin {
+             return false
          }
  
 +        if (currentOptions.rootMode && RootPlugin.isTunMode()) {
@@ -1242,7 +1232,7 @@ index ec512ab..cef98ec 100644
                  return@withLock false
              }
              scope.launch {
-@@ -688,10 +752,14 @@ data object VpnPlugin {
+@@ -765,10 +825,14 @@ data object VpnPlugin {
      private fun startStickyService() {
          GlobalState.runLock.withLock {
              if (GlobalState.currentRunState != RunState.START) return
@@ -1259,7 +1249,7 @@ index ec512ab..cef98ec 100644
              }.onFailure {
                  android.util.Log.w("VpnPlugin", "startService error: ${it.message}")
              }
-@@ -699,6 +767,11 @@ data object VpnPlugin {
+@@ -776,6 +840,11 @@ data object VpnPlugin {
      }
  
      private fun protect(fd: Int): Boolean {
@@ -1271,7 +1261,7 @@ index ec512ab..cef98ec 100644
          var retries = 0
          while (retries < 5) {
              val success = runCatching {
-@@ -760,6 +833,11 @@ data object VpnPlugin {
+@@ -837,6 +906,11 @@ data object VpnPlugin {
          stopSpeedTicker()
          suspendModule?.uninstall()
          suspendModule = null
@@ -1283,7 +1273,7 @@ index ec512ab..cef98ec 100644
          Core.stopTun()
          serviceRef?.stop()
  
-@@ -811,6 +889,9 @@ data object VpnPlugin {
+@@ -888,6 +962,9 @@ data object VpnPlugin {
          stopSpeedTicker()
          suspendModule?.uninstall()
          suspendModule = null
@@ -1293,7 +1283,7 @@ index ec512ab..cef98ec 100644
          Core.stopTun()
          Core.suspended(true)
          (bettBoxService as? BettboxService)?.resetNotificationBuilder()
-@@ -880,7 +961,11 @@ data object VpnPlugin {
+@@ -957,7 +1034,11 @@ data object VpnPlugin {
              }
              val intent = Intent(
                  BettboxApplication.getAppContext(),
@@ -1307,7 +1297,7 @@ index ec512ab..cef98ec 100644
              val res = BettboxApplication.getAppContext().bindService(intent, connection, Context.BIND_AUTO_CREATE)
              if (!res) {
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxService.kt b/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxService.kt
-index 683a119..cab918a 100644
+index 683a1197..cab918ad 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxService.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxService.kt
 @@ -14,6 +14,7 @@ import android.text.SpannableString
@@ -1400,7 +1390,7 @@ index 683a119..cab918a 100644
          val combinedText = "$profileName\n$speedInfo"
          if (combinedText == lastNotificationText) {
 diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
-index 71b9f22..efc73aa 100644
+index 71b9f229..efc73aa5 100644
 --- a/android/app/src/main/res/values/strings.xml
 +++ b/android/app/src/main/res/values/strings.xml
 @@ -1,4 +1,5 @@
@@ -1411,7 +1401,7 @@ index 71b9f22..efc73aa 100644
      <string name="service_running">Service is running</string>
 diff --git a/android/app/src/release/res/values/strings.xml b/android/app/src/release/res/values/strings.xml
 new file mode 100644
-index 0000000..a8184b4
+index 00000000..a8184b45
 --- /dev/null
 +++ b/android/app/src/release/res/values/strings.xml
 @@ -0,0 +1,3 @@
@@ -1419,7 +1409,7 @@ index 0000000..a8184b4
 +    <string name="app_name">Bettbox Root</string>
 +</resources>
 diff --git a/android/core/src/main/cpp/core.cpp b/android/core/src/main/cpp/core.cpp
-index 994fc84..7aa1069 100644
+index df95224a..7a00f7d7 100644
 --- a/android/core/src/main/cpp/core.cpp
 +++ b/android/core/src/main/cpp/core.cpp
 @@ -1,7 +1,12 @@
@@ -1585,7 +1575,7 @@ index 994fc84..7aa1069 100644
  JNIEXPORT void JNICALL
  Java_com_appshub_bettbox_core_Core_suspend(JNIEnv *, jobject, jint suspended) {
 diff --git a/android/core/src/main/java/com/appshub/bettbox/core/Core.kt b/android/core/src/main/java/com/appshub/bettbox/core/Core.kt
-index 47be02d..e833d11 100644
+index 94e232c8..6ecb45e1 100644
 --- a/android/core/src/main/java/com/appshub/bettbox/core/Core.kt
 +++ b/android/core/src/main/java/com/appshub/bettbox/core/Core.kt
 @@ -1,5 +1,6 @@
@@ -1595,7 +1585,7 @@ index 47be02d..e833d11 100644
  import android.util.Log
  import java.net.InetSocketAddress
  
-@@ -19,6 +20,27 @@ object Core {
+@@ -20,6 +21,27 @@ object Core {
      private external fun forceGc()
      private external fun releaseCodePages()
      external fun stopTun()
@@ -1624,10 +1614,10 @@ index 47be02d..e833d11 100644
      init {
          System.loadLibrary("core")
 diff --git a/arb/intl_en.arb b/arb/intl_en.arb
-index 143cb6d..1bf6efc 100644
+index d5da78fd..7613c353 100644
 --- a/arb/intl_en.arb
 +++ b/arb/intl_en.arb
-@@ -420,6 +420,9 @@
+@@ -422,6 +422,9 @@
    "hostsDesc": "Append hosts to current config",
    "vpnTip": "Restart VPN to apply changes",
    "vpnEnableDesc": "Route traffic via VpnService",
@@ -1638,10 +1628,10 @@ index 143cb6d..1bf6efc 100644
    "loopback": "Loopback Unlock",
    "loopbackDesc": "UWP loopback unlocking tool",
 diff --git a/arb/intl_zh_CN.arb b/arb/intl_zh_CN.arb
-index a99f8c7..091d252 100644
+index d27fc747..8927865a 100644
 --- a/arb/intl_zh_CN.arb
 +++ b/arb/intl_zh_CN.arb
-@@ -420,6 +420,9 @@
+@@ -422,6 +422,9 @@
    "hostsDesc": "追加当前配置 Hosts",
    "vpnTip": "重启 VPN 后生效",
    "vpnEnableDesc": "通过 VpnService 自动路由系统流量",
@@ -1652,10 +1642,10 @@ index a99f8c7..091d252 100644
    "loopback": "回环解锁工具",
    "loopbackDesc": "用于 UWP 回环解锁",
 diff --git a/arb/intl_zh_TC.arb b/arb/intl_zh_TC.arb
-index 92217b9..68fc671 100644
+index 90fddb13..0c962f94 100644
 --- a/arb/intl_zh_TC.arb
 +++ b/arb/intl_zh_TC.arb
-@@ -420,6 +420,9 @@
+@@ -422,6 +422,9 @@
    "hostsDesc": "追加目前設定 Hosts",
    "vpnTip": "重啟 VPN 後生效",
    "vpnEnableDesc": "透過 VpnService 自動路由系統流量",
@@ -1666,7 +1656,7 @@ index 92217b9..68fc671 100644
    "loopback": "迴環解鎖工具",
    "loopbackDesc": "用於 UWP 迴環解鎖",
 diff --git a/core/Clash.Meta/listener/redir/tcp.go b/core/Clash.Meta/listener/redir/tcp.go
-index 4736318..8878c24 100644
+index 47363182..8878c244 100644
 --- a/core/Clash.Meta/listener/redir/tcp.go
 +++ b/core/Clash.Meta/listener/redir/tcp.go
 @@ -70,6 +70,16 @@ func handleRedir(conn net.Conn, tunnel C.Tunnel, additions ...inbound.Addition)
@@ -1687,11 +1677,19 @@ index 4736318..8878c24 100644
  	tunnel.HandleTCPConn(inbound.NewSocket(target, conn, C.REDIR, additions...))
  }
 diff --git a/core/common.go b/core/common.go
-index dfdfc79..fa779ae 100644
+index 3e90ecda..125cdca3 100644
 --- a/core/common.go
 +++ b/core/common.go
-@@ -109,6 +109,12 @@ func sideUpdateExternalProvider(p cp.Provider, bytes []byte) error {
+@@ -110,6 +110,7 @@ func sideUpdateExternalProvider(p cp.Provider, bytes []byte) error {
  	}
+ }
+ 
++
+ func renewInboundListeners() {
+ 	if currentConfig == nil || currentRawConfig == nil || len(currentConfig.Listeners) == 0 {
+ 		return
+@@ -126,6 +127,12 @@ func renewInboundListeners() {
+ 	currentConfig.Listeners = listeners
  }
  
 +// rootRedirPort is non-zero while the Android root REDIRECT backend owns a
@@ -1703,7 +1701,7 @@ index dfdfc79..fa779ae 100644
  func updateListeners() {
  	if !isRunning {
  		return
-@@ -127,7 +133,11 @@ func updateListeners() {
+@@ -144,7 +151,11 @@ func updateListeners() {
  	listener.SetBindAddress(general.BindAddress)
  	listener.ReCreateHTTP(general.Port, tunnel.Tunnel)
  	listener.ReCreateSocks(general.SocksPort, tunnel.Tunnel)
@@ -1717,19 +1715,19 @@ index dfdfc79..fa779ae 100644
  	listener.ReCreateMixed(general.MixedPort, tunnel.Tunnel)
  	listener.ReCreateShadowSocks(general.ShadowSocksConfig, tunnel.Tunnel)
 diff --git a/core/hub.go b/core/hub.go
-index cb9bf87..2558b92 100644
+index ca2945be..e51dfc89 100644
 --- a/core/hub.go
 +++ b/core/hub.go
-@@ -114,6 +114,7 @@ func handleStopListener() bool {
+@@ -115,6 +115,7 @@ func handleStopListener() bool {
  	runLock.Lock()
  	defer runLock.Unlock()
  	isRunning = false
 +	rootRedirPort = 0
  	listener.StopListener()
+ 	renewInboundListeners()
  	resetOverlays(tunnel.Proxies(), tunnel.Providers())
- 	toolbox.FlushTrafficStats()
 diff --git a/core/lib_android.go b/core/lib_android.go
-index 7a914b1..d30779a 100644
+index 278349c5..01469ae9 100644
 --- a/core/lib_android.go
 +++ b/core/lib_android.go
 @@ -18,6 +18,7 @@ import (
@@ -1740,7 +1738,7 @@ index 7a914b1..d30779a 100644
  	"github.com/metacubex/mihomo/listener/sing_tun"
  	"github.com/metacubex/mihomo/log"
  	"github.com/metacubex/mihomo/tunnel"
-@@ -121,6 +122,45 @@ func handleStopTun() {
+@@ -122,6 +123,45 @@ func handleStopTun() {
  	cachefile.FlushPendingFakeIP()
  }
  
@@ -1786,7 +1784,7 @@ index 7a914b1..d30779a 100644
  func handleStartTun(fd int, callback unsafe.Pointer) bool {
  	handleStopTun()
  	tunLock.Lock()
-@@ -154,6 +194,10 @@ func handleStartTun(fd int, callback unsafe.Pointer) bool {
+@@ -155,6 +195,10 @@ func handleStartTun(fd int, callback unsafe.Pointer) bool {
  		closeIdleOutbounds(tunnel.Proxies(), tunnel.Providers())
  		resolver.ResetConnection()
  		activateAutoOverlays()
@@ -1797,7 +1795,7 @@ index 7a914b1..d30779a 100644
  	}
  	return true
  }
-@@ -194,9 +238,18 @@ func handleGetAndroidVpnOptions() string {
+@@ -195,9 +239,18 @@ func handleGetAndroidVpnOptions() string {
  	if currentConfig.General.IPv6 {
  		ipv6Address = state.DefaultIpv6Address
  	}
@@ -1817,7 +1815,7 @@ index 7a914b1..d30779a 100644
  		Ipv4Address:           state.DefaultIpv4Address,
  		Ipv6Address:           ipv6Address,
  		AccessControl:         state.CurrentState.VpnProps.AccessControl,
-@@ -332,6 +385,21 @@ func getAndroidVpnOptions() *C.char {
+@@ -337,6 +390,21 @@ func getAndroidVpnOptions() *C.char {
  	return C.CString(handleGetAndroidVpnOptions())
  }
  
@@ -1840,7 +1838,7 @@ index 7a914b1..d30779a 100644
  func setScreenState(on C.int) {
  	toolbox.SetTrafficScreenOn(on != 0)
 diff --git a/core/state/state.go b/core/state/state.go
-index bd86962..31d56ca 100644
+index 4da6835b..62f9deba 100644
 --- a/core/state/state.go
 +++ b/core/state/state.go
 @@ -11,6 +11,8 @@ var DefaultIpv6Address = "fdfe:dcba:9876::1/126"
@@ -1862,10 +1860,10 @@ index bd86962..31d56ca 100644
  	AllowBypass             bool           `json:"allowBypass"`
  	SystemProxy             bool           `json:"systemProxy"`
 diff --git a/lib/enum/enum.dart b/lib/enum/enum.dart
-index 0ccdd6b..4495011 100644
+index da3c118e..bf0be96e 100644
 --- a/lib/enum/enum.dart
 +++ b/lib/enum/enum.dart
-@@ -111,6 +111,10 @@ enum TunStack { gvisor, system, mixed, mips }
+@@ -113,6 +113,10 @@ enum TunStack { gvisor, system, mixed, mips }
  
  enum TunDnsMode { disabled, native, hijack }
  
@@ -1877,10 +1875,10 @@ index 0ccdd6b..4495011 100644
  
  enum AccessControlMode { acceptSelected, rejectSelected }
 diff --git a/lib/models/config.dart b/lib/models/config.dart
-index 47441ab..c72fb9b 100644
+index 2c97fb73..c5e7c821 100644
 --- a/lib/models/config.dart
 +++ b/lib/models/config.dart
-@@ -330,6 +330,11 @@ abstract class WindowProps with _$WindowProps {
+@@ -331,6 +331,11 @@ abstract class WindowProps with _$WindowProps {
  abstract class VpnProps with _$VpnProps {
    const factory VpnProps({
      @Default(true) bool enable,
@@ -1893,7 +1891,7 @@ index 47441ab..c72fb9b 100644
      @Default(false) bool allowBypass,
      @Default(true) bool bypassPrivateRoute,
 diff --git a/lib/models/core.dart b/lib/models/core.dart
-index e44f0ff..2fc1d74 100644
+index a2eb4358..3028bbe0 100644
 --- a/lib/models/core.dart
 +++ b/lib/models/core.dart
 @@ -104,6 +104,8 @@ abstract class CoreState with _$CoreState {
@@ -1906,7 +1904,7 @@ index e44f0ff..2fc1d74 100644
      required AccessControl? accessControl,
      required bool allowBypass,
 diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
-index 8ffad7c..9b1c061 100644
+index 929f64a2..261e7a98 100644
 --- a/lib/views/config/network.dart
 +++ b/lib/views/config/network.dart
 @@ -54,6 +54,68 @@ class VPNItem extends ConsumerWidget {

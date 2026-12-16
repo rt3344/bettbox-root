@@ -1,24 +1,30 @@
-From 84b99b98a4452366c4412fa9a2335856cae7a0f8 Mon Sep 17 00:00:00 2001
+From f4115c5be458d8e85a26fd52e3b42e075fb850a7 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 03:14:43 +0000
 Subject: [PATCH] root: hot-swap capture backend without restarting the core
 
 ---
- .../appshub/bettbox/plugins/ServicePlugin.kt  |  7 ++
+ .../appshub/bettbox/plugins/ServicePlugin.kt  | 13 +++
  .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 97 +++++++++++++++++++
  lib/controller.dart                           | 12 +++
- lib/plugins/service.dart                      |  7 ++
+ lib/plugins/service.dart                      |  9 ++
  lib/views/config/network.dart                 | 31 +++++-
- 5 files changed, 149 insertions(+), 5 deletions(-)
+ 5 files changed, 157 insertions(+), 5 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
-index faa3282..6a0df7b 100644
+index 7d3e4e61..6a0df7be 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
-@@ -80,6 +80,13 @@ class ServicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
-                     mainHandler.post { result.success(true) }
-                 }.start()
+@@ -74,6 +74,19 @@ class ServicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
+                 VpnPlugin.handleStop(force = true)
+                 result.success(true)
              }
++            "resumeCore" -> {
++                Thread {
++                    VpnPlugin.resumeCore()
++                    mainHandler.post { result.success(true) }
++                }.start()
++            }
 +            "switchRootBackend" -> {
 +                val type = call.argument<String>("rootModeType") ?: ""
 +                Thread {
@@ -30,10 +36,10 @@ index faa3282..6a0df7b 100644
              "requestSmartAutoStopCheck" -> {
                  VpnPlugin.requestSmartAutoStopCheck()
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 59e7a11..22519db 100644
+index b8bc8680..be0642c0 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -40,6 +40,9 @@ import java.util.Collections
+@@ -43,6 +43,9 @@ import java.util.Collections
  import kotlinx.coroutines.delay
  import kotlinx.coroutines.isActive
  import kotlinx.coroutines.launch
@@ -43,7 +49,7 @@ index 59e7a11..22519db 100644
  import kotlinx.coroutines.withContext
  import kotlinx.coroutines.withTimeoutOrNull
  import java.net.Inet4Address
-@@ -54,6 +57,9 @@ data object VpnPlugin {
+@@ -57,6 +60,9 @@ data object VpnPlugin {
      @Volatile
      private var options: VpnOptions? = null
  
@@ -53,7 +59,7 @@ index 59e7a11..22519db 100644
      @Volatile
      private var isBind = false
      private val isBinding = AtomicBoolean(false)
-@@ -834,6 +840,97 @@ data object VpnPlugin {
+@@ -907,6 +913,97 @@ data object VpnPlugin {
          ""
      }
  
@@ -152,10 +158,10 @@ index 59e7a11..22519db 100644
          val serviceRef: BaseServiceInterface?
          val wasBound: Boolean
 diff --git a/lib/controller.dart b/lib/controller.dart
-index 96b8eaf..7c4ab39 100644
+index 7d5a88e0..3a69b586 100644
 --- a/lib/controller.dart
 +++ b/lib/controller.dart
-@@ -225,6 +225,18 @@ class AppController {
+@@ -253,6 +253,18 @@ class AppController {
      }
    }
  
@@ -175,13 +181,15 @@ index 96b8eaf..7c4ab39 100644
      _autoStartPending = false;
      return _coreLifecycleLock.synchronized(() => _updateStatus(isStart));
 diff --git a/lib/plugins/service.dart b/lib/plugins/service.dart
-index 2b5d64a..78f1c2f 100644
+index ee0561f2..78f1c2f9 100644
 --- a/lib/plugins/service.dart
 +++ b/lib/plugins/service.dart
-@@ -107,6 +107,13 @@ class Service {
+@@ -105,6 +105,15 @@ class Service {
+       {'enabled': enabled},
+     );
    }
- 
-   Future<bool?> resumeCore() => methodChannel.invokeMethod<bool>('resumeCore');
++
++  Future<bool?> resumeCore() => methodChannel.invokeMethod<bool>('resumeCore');
 +
 +  /// Replaces the root capture backend without restarting the core.
 +  /// Returns false when the device could not switch and a restart is needed.
@@ -193,7 +201,7 @@ index 2b5d64a..78f1c2f 100644
  
  Service? get service => system.isAndroid ? Service() : null;
 diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
-index 9b1c061..8c532c4 100644
+index 261e7a98..d8770479 100644
 --- a/lib/views/config/network.dart
 +++ b/lib/views/config/network.dart
 @@ -31,6 +31,17 @@ Future<void> _handleNetworkConfigChange(WidgetRef ref) async {

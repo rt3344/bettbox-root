@@ -1,4 +1,4 @@
-From 79c44b87a5d52669d8398e7451794756b68c5aa6 Mon Sep 17 00:00:00 2001
+From b31d41fd86f183a979f433528938c08c4ba47d6c Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@localhost>
 Date: Sat, 12 Dec 2026 08:38:41 +0000
 Subject: [PATCH] root: cover hostless FCM detection in tests
@@ -8,7 +8,7 @@ Subject: [PATCH] root: cover hostless FCM detection in tests
  1 file changed, 13 insertions(+), 4 deletions(-)
 
 diff --git a/core/connections_test.go b/core/connections_test.go
-index f649547..fd4065c 100644
+index f6495473..fd4065cb 100644
 --- a/core/connections_test.go
 +++ b/core/connections_test.go
 @@ -87,13 +87,16 @@ func TestSummarizeConnections(t *testing.T) {

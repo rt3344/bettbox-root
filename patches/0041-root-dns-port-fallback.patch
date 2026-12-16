@@ -1,4 +1,4 @@
-From 76b6db1f2c1335736cd6d8a82567de2436598fc1 Mon Sep 17 00:00:00 2001
+From 83dbb6f439054442d59d75e1ef8c956da5c4c00a Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 15:12:50 +0000
 Subject: [PATCH] root: bind DNS listeners synchronously and fall back when
@@ -12,7 +12,7 @@ Subject: [PATCH] root: bind DNS listeners synchronously and fall back when
  create mode 100644 core/Clash.Meta/dns/server_bind_test.go
 
 diff --git a/core/Clash.Meta/dns/server.go b/core/Clash.Meta/dns/server.go
-index 312261c..52f66d0 100644
+index 312261c2..52f66d02 100644
 --- a/core/Clash.Meta/dns/server.go
 +++ b/core/Clash.Meta/dns/server.go
 @@ -2,7 +2,11 @@ package dns
@@ -236,7 +236,7 @@ index 312261c..52f66d0 100644
  }
 diff --git a/core/Clash.Meta/dns/server_bind_test.go b/core/Clash.Meta/dns/server_bind_test.go
 new file mode 100644
-index 0000000..ec97678
+index 00000000..ec976786
 --- /dev/null
 +++ b/core/Clash.Meta/dns/server_bind_test.go
 @@ -0,0 +1,79 @@
@@ -320,10 +320,10 @@ index 0000000..ec97678
 +	}
 +}
 diff --git a/core/lib_android.go b/core/lib_android.go
-index d78f4d7..1dc66e8 100644
+index b000bb3e..4bbe11a5 100644
 --- a/core/lib_android.go
 +++ b/core/lib_android.go
-@@ -165,6 +165,10 @@ func handleStopRedir() {
+@@ -166,6 +166,10 @@ func handleStopRedir() {
  // Android port patch), so the REDIRECT helper can DNAT :53 into it. When the
  // IPv6 loopback relay is running, its address is appended as a second
  // comma-separated entry; TUN2SOCKS uses it for the IPv6 :53 DNAT.
@@ -334,7 +334,7 @@ index d78f4d7..1dc66e8 100644
  func handleGetDnsListen() string {
  	tunLock.Lock()
  	defer tunLock.Unlock()
-@@ -174,7 +178,10 @@ func handleGetDnsListen() string {
+@@ -175,7 +179,10 @@ func handleGetDnsListen() string {
  	if !dns.IsServerRunning() {
  		return ""
  	}

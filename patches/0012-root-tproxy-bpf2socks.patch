@@ -1,4 +1,4 @@
-From 9447924b537dbaae8032af22896f2949303a8d6b Mon Sep 17 00:00:00 2001
+From a7b9821bedabd1f44f7d56ed6bf7ad7ad2831629 Mon Sep 17 00:00:00 2001
 From: Bettbox root build <root@bettbox.local>
 Date: Sat, 12 Dec 2026 07:59:15 +0000
 Subject: [PATCH] root: add TPROXY and BPF2SOCKS capture backends
@@ -12,7 +12,7 @@ Subject: [PATCH] root: add TPROXY and BPF2SOCKS capture backends
  5 files changed, 430 insertions(+), 19 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
-index af7ba95..028159d 100644
+index af7ba956..028159db 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit
@@ -513,7 +513,7 @@ index af7ba95..028159d 100644
      }
  
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
-index 841c6e9..65a4a99 100644
+index 841c6e9f..65a4a993 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
 @@ -31,8 +31,9 @@ import kotlin.concurrent.thread
@@ -529,11 +529,11 @@ index 841c6e9..65a4a99 100644
  object RootUidResolver {
      private const val TAG = "RootUidResolver"
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 22519db..bbf350b 100644
+index be0642c0..c357217c 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -702,8 +702,10 @@ data object VpnPlugin {
-         if (!canStart) return
+@@ -774,8 +774,10 @@ data object VpnPlugin {
+         if (!canStart) return false
  
          if (currentOptions.rootMode && (RootPlugin.isTunMode() || RootPlugin.isRedirMode())) {
 -            // Root traffic keeps the original client tuple, so the core can
@@ -545,7 +545,7 @@ index 22519db..bbf350b 100644
              RootUidResolver.ensureStarted(BettboxApplication.getAppContext())
          }
  
-@@ -815,12 +817,14 @@ data object VpnPlugin {
+@@ -888,12 +890,14 @@ data object VpnPlugin {
          uid: Int,
      ): String = runCatching {
          // In root capture this process is not the active VpnService, so
@@ -565,7 +565,7 @@ index 22519db..bbf350b 100644
          val nextUid = when {
              rootCapture -> RootUidResolver.lookup(source, protocol)
              Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
-@@ -845,11 +849,11 @@ data object VpnPlugin {
+@@ -918,11 +922,11 @@ data object VpnPlugin {
       * while the proxy is running.
       *
       * The core keeps its config, fake-IP/DNS cache and mixed listener; only
@@ -583,10 +583,10 @@ index 22519db..bbf350b 100644
      suspend fun switchRootBackend(newType: String): Boolean = backendSwitchLock.withLock {
          val current = options ?: return@withLock false
 diff --git a/lib/enum/enum.dart b/lib/enum/enum.dart
-index 4495011..f35980f 100644
+index bf0be96e..1c4ae2a5 100644
 --- a/lib/enum/enum.dart
 +++ b/lib/enum/enum.dart
-@@ -113,7 +113,7 @@ enum TunDnsMode { disabled, native, hijack }
+@@ -115,7 +115,7 @@ enum TunDnsMode { disabled, native, hijack }
  
  /// Android root capture backends. Kept separate from [TunStack] because these
  /// describe how traffic reaches the core, not how the core parses packets.
@@ -596,7 +596,7 @@ index 4495011..f35980f 100644
  enum ProfileSwitchMode { hotReload, fullRestart }
  
 diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
-index 8c532c4..18382b9 100644
+index d8770479..3101c161 100644
 --- a/lib/views/config/network.dart
 +++ b/lib/views/config/network.dart
 @@ -96,6 +96,8 @@ class RootModeTypeItem extends ConsumerWidget {

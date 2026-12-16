@@ -1,4 +1,4 @@
-From 1373a01ff45102e2f903d213f188c5c611e422cc Mon Sep 17 00:00:00 2001
+From 5065030f43939a744b41ed41d12c4d0f61bdb94f Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@bettbox.local>
 Date: Sun, 13 Dec 2026 02:50:50 +0000
 Subject: [PATCH] root: attribute TUN2SOCKS sessions to the originating app
@@ -27,7 +27,7 @@ is required.
  4 files changed, 25 insertions(+), 8 deletions(-)
 
 diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
-index b7e279b..e6f67d7 100644
+index b7e279bd..e6f67d7f 100644
 --- a/android/app/src/main/assets/root/tun2socks.sh
 +++ b/android/app/src/main/assets/root/tun2socks.sh
 @@ -278,6 +278,18 @@ do_run() {
@@ -58,7 +58,7 @@ index b7e279b..e6f67d7 100644
      printf '  log-file: %s\n' "$BB_WORK/hev.log"
      printf '  log-level: info\n'
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
-index 785ca3f..395b610 100644
+index 785ca3f6..395b610d 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -33,6 +33,8 @@ import java.util.concurrent.TimeUnit
@@ -71,7 +71,7 @@ index 785ca3f..395b610 100644
   * - REDIRECT(ROOT): nat OUTPUT rules redirect TCP into the core's redir
   *   listener; QUIC and non-exempt IPv6 are rejected so clients fall back to
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
-index 65a4a99..009bde0 100644
+index 65a4a993..009bde00 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
 @@ -33,7 +33,8 @@ import kotlin.concurrent.thread
@@ -85,11 +85,11 @@ index 65a4a99..009bde0 100644
  object RootUidResolver {
      private const val TAG = "RootUidResolver"
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index d3a4b6e..ab6100a 100644
+index a3f26eef..1dd84ac3 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -737,10 +737,11 @@ data object VpnPlugin {
-         if (!canStart) return
+@@ -809,10 +809,11 @@ data object VpnPlugin {
+         if (!canStart) return false
  
          if (currentOptions.rootMode && (RootPlugin.isTunMode() || RootPlugin.isRedirMode())) {
 -            // Root TUN/REDIRECT keep the original client tuple, so the core
@@ -103,7 +103,7 @@ index d3a4b6e..ab6100a 100644
              RootUidResolver.ensureStarted(BettboxApplication.getAppContext())
          }
  
-@@ -862,10 +863,10 @@ data object VpnPlugin {
+@@ -935,10 +936,10 @@ data object VpnPlugin {
          // In root capture this process is not the active VpnService, so
          // getConnectionOwnerUid() throws SecurityException. TUN, REDIRECT and
          // the hybrid TCP half keep the original client tuple, so resolve it

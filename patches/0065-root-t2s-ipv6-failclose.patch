@@ -1,4 +1,4 @@
-From 2fb6a017b50a5626880503d51e19511fcdf79241 Mon Sep 17 00:00:00 2001
+From 32de2138824f7204803cf3db88f3f815cc155fdc Mon Sep 17 00:00:00 2001
 From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 11:53:32 +0000
 Subject: [PATCH] root: black-hole IPv6 in TUN2SOCKS when capture routing fails
@@ -13,7 +13,7 @@ The TUN helper gets the same fail-closed behaviour in its own commit.
  1 file changed, 14 insertions(+), 5 deletions(-)
 
 diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
-index 8b2db77..61fcd53 100644
+index 8b2db77c..61fcd537 100644
 --- a/android/app/src/main/assets/root/tun2socks.sh
 +++ b/android/app/src/main/assets/root/tun2socks.sh
 @@ -553,14 +553,23 @@ do_up() {

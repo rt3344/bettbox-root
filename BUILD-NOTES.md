@@ -22,13 +22,16 @@ rules and patch index, and `history/` for the 28 pre-import source commits.
   `857b5056…1278b9`, so in-place upgrades keep working). Treat the
   account-specific URL as transient; the durable source is this local repo.
   Public-repo runners are free, so the schedule does not consume private-repo
-  minutes. Dispatch with `tag=v1.20.4` and `root_rev=<n>`; the run applies
-  `patches/0001-…` to a clean upstream checkout, builds and verifies the full
-  APK, frees the project build dir, builds the slim APK, runs the host
-  regressions, and publishes the `root-<tag>-r<n>` release with both APKs and
-  their `.sha256` sidecars. The 30-minute schedule reuses the current patch
-  revision `root.N` (only the upstream version in front changes on an upstream
-  release) and skips an upstream tag that already has a release.
+  minutes. Dispatch with `tag=v1.20.4` (or a prerelease such as
+  `tag=v1.20.5-pre2`) and `root_rev=<n>`; the run applies `patches/0001-…`
+  to a clean upstream checkout, builds and verifies the full APK, frees the
+  project build dir, builds the slim APK, runs the host regressions, and
+  publishes the `root-<tag>-r<n>` release with both APKs and their `.sha256`
+  sidecars (marking it `--prerelease` when upstream is a prerelease). The
+  30-minute schedule follows the newest published upstream release, including
+  prereleases, reuses the current patch revision `root.N` (only the upstream
+  version in front changes on an upstream release), and skips an upstream tag
+  that already has a release.
   Required repo secrets: `ANDROID_KEYSTORE_BASE64`,
   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
   (same debug key as below). Telegram delivery stays manual: download the
@@ -44,8 +47,9 @@ rules and patch index, and `history/` for the 28 pre-import source commits.
   `patches/0002-root-fakeip-dns-hijack.patch` is the root.4 fake-IP fix
   (DNS gating + `:15353`, TUN2SOCKS DNS DNAT, TUN IPv6 DNS, unique TUN
   names). `patches/0003-root-resolve-process-owner.patch` is the root.5
-  process-lookup fix. All three apply in order with `git am --3way` to
-  appshubcc/Bettbox v1.20.4 (verified on a fresh clone).
+  process-lookup fix. The full 61-patch stack was rebased onto
+  appshubcc/Bettbox v1.20.5-pre2 (`0574c713`) and verified with
+  `git am --3way` on a fresh clone; the tree matches the rebased branch.
 - `helper/root-tun.c` is compiled by `scripts/build.sh` into
   `libbettbox-root-tunfd.so`.
 - `vendor/arm64-v8a/libhev-socks5-tunnel-cli.so` is the hev helper.

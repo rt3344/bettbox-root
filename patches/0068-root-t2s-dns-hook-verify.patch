@@ -1,4 +1,4 @@
-From aabe8d49ba1f270836684dd05f6a5e7585355857 Mon Sep 17 00:00:00 2001
+From c95d6a1b5cfc63ded3a2e4ef844463c5b090f215 Mon Sep 17 00:00:00 2001
 From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 19:45:09 +0000
 Subject: [PATCH] root: verify the TUN2SOCKS DNS chain is hooked into OUTPUT
@@ -9,7 +9,7 @@ The DNAT rules can all be present in BETTBOX_T2S_DNS while the OUTPUT jump that 
  1 file changed, 23 insertions(+)
 
 diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
-index d232b16..793057d 100644
+index d232b16e..793057d2 100644
 --- a/android/app/src/main/assets/root/tun2socks.sh
 +++ b/android/app/src/main/assets/root/tun2socks.sh
 @@ -325,6 +325,20 @@ remove_dns_rules() {

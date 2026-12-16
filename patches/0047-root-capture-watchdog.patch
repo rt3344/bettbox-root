@@ -1,7 +1,7 @@
-From 5cc6514298a1e7742d2320f1bd1e8ebd4603c775 Mon Sep 17 00:00:00 2001
+From 27965baf0689bdf5a1253d1698d2cd8ad6eeb838 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 19:15:15 +0000
-Subject: [PATCH 47/47] root: recover from a dead capture helper
+Subject: [PATCH] root: recover from a dead capture helper
 
 The helper exits when its proxy child dies, but nothing in the app notices:
 the core keeps running and the UI still reports a connection while every
@@ -16,7 +16,7 @@ instead of restarting forever.
  3 files changed, 154 insertions(+)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
-index eb1a67d..a8bad5c 100644
+index eb1a67d1..a8bad5c0 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
 @@ -39,6 +39,18 @@ internal object RootCapturePolicy {
@@ -39,7 +39,7 @@ index eb1a67d..a8bad5c 100644
       * The backend that actually owns the capture.
       *
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
-index 2affd74..7132f5b 100644
+index 2affd741..7132f5b1 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -201,6 +201,30 @@ object RootPlugin {
@@ -74,10 +74,10 @@ index 2affd74..7132f5b 100644
      fun takeTunFd(): Int = tunFd
  
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 52f2e5f..d389768 100644
+index 3601570f..89fccaf8 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -74,6 +74,27 @@ data object VpnPlugin {
+@@ -77,6 +77,27 @@ data object VpnPlugin {
      @Volatile
      private var rootNetworkCheckJob: Job? = null
  
@@ -105,7 +105,7 @@ index 52f2e5f..d389768 100644
      @Volatile
      private var isBind = false
      private val isBinding = AtomicBoolean(false)
-@@ -539,6 +560,96 @@ data object VpnPlugin {
+@@ -575,6 +596,96 @@ data object VpnPlugin {
          }
      }
  
@@ -202,7 +202,7 @@ index 52f2e5f..d389768 100644
      private fun describeNetwork(network: Network): String {
          val cm = connectivity ?: return network.toString()
          val caps = cm.getNetworkCapabilities(network)
-@@ -958,6 +1069,8 @@ data object VpnPlugin {
+@@ -1030,6 +1141,8 @@ data object VpnPlugin {
                      "Tether capture failed: ${e.message}"
                  )
              }
@@ -211,7 +211,7 @@ index 52f2e5f..d389768 100644
          }
          onUpdateNetwork()
          if (started) ServicePlugin.notifyRunStateChanged(RunState.START)
-@@ -1104,6 +1217,7 @@ data object VpnPlugin {
+@@ -1177,6 +1290,7 @@ data object VpnPlugin {
  
          ServicePlugin.appWarn("VpnPlugin", "Switching root backend: $oldType -> $targetType")
          if (applyRootCapture(targetType)) {
@@ -219,7 +219,7 @@ index 52f2e5f..d389768 100644
              ServicePlugin.appWarn("VpnPlugin", "Root backend switched to $targetType")
              return@withLock true
          }
-@@ -1266,6 +1380,7 @@ data object VpnPlugin {
+@@ -1339,6 +1453,7 @@ data object VpnPlugin {
                      )
                  }
          }
@@ -227,7 +227,7 @@ index 52f2e5f..d389768 100644
          return true
      }
  
-@@ -1290,6 +1405,9 @@ data object VpnPlugin {
+@@ -1363,6 +1478,9 @@ data object VpnPlugin {
          stopSpeedTicker()
          rootNetworkCheckJob?.cancel()
          rootNetworkCheckJob = null

@@ -1,7 +1,7 @@
-From a0c698d5a17d4b4db1fe69cc6f432f5e9ddd78f9 Mon Sep 17 00:00:00 2001
+From 5a42adabee8c5a67620a73c91b4243c8db622846 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 16:42:15 +0000
-Subject: [PATCH 42/44] root: capture TPROXY IPv4 TCP through REDIRECT
+Subject: [PATCH] root: capture TPROXY IPv4 TCP through REDIRECT
 
 ---
  .../com/appshub/bettbox/plugins/RootPlugin.kt | 23 ++++++++++++++-----
@@ -9,7 +9,7 @@ Subject: [PATCH 42/44] root: capture TPROXY IPv4 TCP through REDIRECT
  2 files changed, 25 insertions(+), 12 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
-index 3d6b68f..2affd74 100644
+index 3d6b68f8..2affd741 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -920,12 +920,13 @@ object RootPlugin {
@@ -71,12 +71,12 @@ index 3d6b68f..2affd74 100644
          pidFile.delete()
          childPidFile.delete()
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index f93739e..9b66365 100644
+index 91a82aee..21a55738 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -867,12 +867,14 @@ data object VpnPlugin {
+@@ -939,12 +939,14 @@ data object VpnPlugin {
          }
-         if (!canStart) return
+         if (!canStart) return false
  
 -        if (currentOptions.rootMode && (RootPlugin.isTunMode() || RootPlugin.isRedirMode())) {
 -            // Root TUN/REDIRECT/hybrid keep the original client tuple, so the

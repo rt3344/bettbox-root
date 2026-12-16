@@ -1,4 +1,4 @@
-From 7cefd3ab3e0d5a8b86f337918ce890e6442c304d Mon Sep 17 00:00:00 2001
+From dc42b526ae08686df51c3fad0b8b9ff926e4acad Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@bettbox.local>
 Date: Sat, 12 Dec 2026 10:11:29 +0000
 Subject: [PATCH] root: attribute BPF2SOCKS TCP connections to the originating
@@ -25,10 +25,10 @@ ASSOCIATE; per-datagram attribution stays a separate problem.
  5 files changed, 80 insertions(+), 6 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 6311621..d3a4b6e 100644
+index d219173c..a3f26eef 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -862,14 +862,16 @@ data object VpnPlugin {
+@@ -935,14 +935,16 @@ data object VpnPlugin {
          // In root capture this process is not the active VpnService, so
          // getConnectionOwnerUid() throws SecurityException. TUN, REDIRECT and
          // the hybrid TCP half keep the original client tuple, so resolve it
@@ -49,7 +49,7 @@ index 6311621..d3a4b6e 100644
                  connectivity?.getConnectionOwnerUid(protocol, source, target) ?: -1
              }
 diff --git a/core/Clash.Meta/adapter/inbound/addition.go b/core/Clash.Meta/adapter/inbound/addition.go
-index 894910a..16c7bc0 100644
+index 894910aa..16c7bc01 100644
 --- a/core/Clash.Meta/adapter/inbound/addition.go
 +++ b/core/Clash.Meta/adapter/inbound/addition.go
 @@ -3,6 +3,7 @@ package inbound
@@ -76,7 +76,7 @@ index 894910a..16c7bc0 100644
  }
  
 diff --git a/core/Clash.Meta/component/auth/auth.go b/core/Clash.Meta/component/auth/auth.go
-index 11078a0..64a3ad4 100644
+index 11078a06..64a3ad49 100644
 --- a/core/Clash.Meta/component/auth/auth.go
 +++ b/core/Clash.Meta/component/auth/auth.go
 @@ -1,5 +1,10 @@
@@ -114,7 +114,7 @@ index 11078a0..64a3ad4 100644
 +	return uint32(uid), true
 +}
 diff --git a/core/Clash.Meta/listener/socks/tcp.go b/core/Clash.Meta/listener/socks/tcp.go
-index 9323919..013d9ba 100644
+index 93239197..013d9ba5 100644
 --- a/core/Clash.Meta/listener/socks/tcp.go
 +++ b/core/Clash.Meta/listener/socks/tcp.go
 @@ -177,8 +177,36 @@ func HandleSocks4(conn net.Conn, tunnel C.Tunnel, store auth.AuthStore, addition
@@ -155,7 +155,7 @@ index 9323919..013d9ba 100644
  	if err != nil {
  		conn.Close()
 diff --git a/core/lib_android.go b/core/lib_android.go
-index 1198f02..4c666de 100644
+index 25e34f68..0337447a 100644
 --- a/core/lib_android.go
 +++ b/core/lib_android.go
 @@ -69,6 +69,13 @@ func (t *TunHandler) handleProtect(fd int) {
@@ -189,7 +189,7 @@ index 1198f02..4c666de 100644
  		uid = platform.QuerySocketUidFromProcFs(source, target)
  	}
  	return ResolveProcess(cb, protocol, source.String(), target.String(), uid)
-@@ -245,7 +252,11 @@ func initTunHook() {
+@@ -246,7 +253,11 @@ func initTunHook() {
  		if handler == nil {
  			return "", errors.New("tun is closed")
  		}

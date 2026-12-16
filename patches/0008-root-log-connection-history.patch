@@ -1,4 +1,4 @@
-From eb835e2d5e1fb5fd52ccdad1a6f5fb4d0414bb14 Mon Sep 17 00:00:00 2001
+From 7c7661e121025a7783930b4278b9de1759820d37 Mon Sep 17 00:00:00 2001
 From: Bettbox ROOT <root@bettbox.local>
 Date: Sun, 13 Dec 2026 09:33:00 +0000
 Subject: [PATCH] root: log connection-history loads
@@ -11,7 +11,7 @@ number of entries and report the exception instead of letting it escape.
  1 file changed, 11 insertions(+), 5 deletions(-)
 
 diff --git a/lib/views/connection/connections.dart b/lib/views/connection/connections.dart
-index 6e7cb9f..3b7cb05 100644
+index 6e7cb9f8..3b7cb058 100644
 --- a/lib/views/connection/connections.dart
 +++ b/lib/views/connection/connections.dart
 @@ -150,11 +150,17 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>

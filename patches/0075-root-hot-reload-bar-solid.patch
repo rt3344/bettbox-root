@@ -1,20 +1,20 @@
-From 9ccead91bbc26cd9cfff33a5770f3b7eba9790f2 Mon Sep 17 00:00:00 2001
+From 733ccf3b321ce85a4d9c47717c00bca3c6e2dcfc Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 05:02:52 +0000
 Subject: [PATCH] root: paint a solid hot-reload bar when animations are off
 
 ---
- lib/controller.dart          |  8 +++++++-
- lib/manager/app_manager.dart |  6 ++++--
- lib/state.dart               |  6 ++++++
- lib/widgets/scaffold.dart    | 14 +++++++++++---
- 4 files changed, 28 insertions(+), 6 deletions(-)
+ lib/controller.dart       | 11 ++++++++---
+ lib/state.dart            |  6 ++++++
+ lib/widgets/scaffold.dart | 14 +++++++++++---
+ lib/widgets/sidebar.dart  |  6 ++++--
+ 4 files changed, 29 insertions(+), 8 deletions(-)
 
 diff --git a/lib/controller.dart b/lib/controller.dart
-index ea36927..3f34a7f 100644
+index ac64778a..afcf5733 100644
 --- a/lib/controller.dart
 +++ b/lib/controller.dart
-@@ -1476,9 +1476,11 @@ class AppController {
+@@ -691,9 +691,11 @@ class AppController {
          }
        } else {
          final prevProfileId = _ref.read(currentProfileIdProvider);
@@ -26,7 +26,7 @@ index ea36927..3f34a7f 100644
          _ref.read(loadingProvider.notifier).value = true;
          final loadingWatch = Stopwatch()..start();
          try {
-@@ -1500,12 +1502,16 @@ class AppController {
+@@ -721,14 +723,17 @@ class AppController {
            // a fast switch can complete behind the closing sheet and the bar
            // disappears before it is ever visible. Keep the loading state up
            // for a minimum time so every hot reload gives visible feedback.
@@ -37,38 +37,21 @@ index ea36927..3f34a7f 100644
              await Future<void>.delayed(remaining);
            }
            _ref.read(loadingProvider.notifier).value = false;
+-        }        }
+-      }
 +          globalState.hotReloading.value = false;
 +          commonPrint.log(
 +            '[app/HotReload] done elapsed=${loadingWatch.elapsedMilliseconds}ms',
 +          );
-         }
-       }
++        }      }
        _ref.read(logsProvider.notifier).clearCoreLogs();
-diff --git a/lib/manager/app_manager.dart b/lib/manager/app_manager.dart
-index 0ebd644..9908834 100644
---- a/lib/manager/app_manager.dart
-+++ b/lib/manager/app_manager.dart
-@@ -487,11 +487,13 @@ class AppSidebarContainer extends ConsumerWidget {
-                 curve: _sidebarAnimCurve,
-                 height: isCollapsed ? _headerHeight : 0,
-               ),
--              const Expanded(
-+              Expanded(
-                 child: RepaintBoundary(
-                   child: RotatedBox(
-                     quarterTurns: 1,
--                    child: LinearProgressIndicator(),
-+                    child: LinearProgressIndicator(
-+                      value: globalState.hotReloading.value ? 1 : null,
-+                    ),
-                   ),
-                 ),
-               ),
+       _ref.read(requestsProvider.notifier).value = FixedList(maxLength);
+       globalState.computeHeightMapCache = {};
 diff --git a/lib/state.dart b/lib/state.dart
-index 4344c42..4137418 100644
+index 688ab96a..61c0d391 100644
 --- a/lib/state.dart
 +++ b/lib/state.dart
-@@ -73,6 +73,12 @@ class GlobalState {
+@@ -85,6 +85,12 @@ class GlobalState {
    final navigatorKey = GlobalKey<NavigatorState>();
    final backgroundMode = ValueNotifier<bool>(false);
    final animationEnabled = ValueNotifier<bool>(true);
@@ -82,7 +65,7 @@ index 4344c42..4137418 100644
    bool? _isAndroidTV;
    int _taskLoopToken = 0;
 diff --git a/lib/widgets/scaffold.dart b/lib/widgets/scaffold.dart
-index df8bbda..8042b29 100644
+index df8bbda7..8042b29c 100644
 --- a/lib/widgets/scaffold.dart
 +++ b/lib/widgets/scaffold.dart
 @@ -6,6 +6,7 @@ import 'dart:async';
@@ -113,6 +96,26 @@ index df8bbda..8042b29 100644
        },
      );
    }
+diff --git a/lib/widgets/sidebar.dart b/lib/widgets/sidebar.dart
+index 5cad4bcb..2e82b46c 100644
+--- a/lib/widgets/sidebar.dart
++++ b/lib/widgets/sidebar.dart
+@@ -245,11 +245,13 @@ class AppSidebarContainer extends ConsumerWidget {
+                 curve: _sidebarAnimCurve,
+                 height: isCollapsed ? _headerHeight : 0,
+               ),
+-              const Expanded(
++              Expanded(
+                 child: RepaintBoundary(
+                   child: RotatedBox(
+                     quarterTurns: 1,
+-                    child: LinearProgressIndicator(),
++                    child: LinearProgressIndicator(
++                      value: globalState.hotReloading.value ? 1 : null,
++                    ),
+                   ),
+                 ),
+               ),
 -- 
 2.56.1
 

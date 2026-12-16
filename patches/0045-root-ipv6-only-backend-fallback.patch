@@ -1,7 +1,7 @@
-From 6b64e4005b3ff599d9744053e6e0e7ec68b5273d Mon Sep 17 00:00:00 2001
+From 37d404b6091abe620b5e19de44824848bf83a064 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 18:15:32 +0000
-Subject: [PATCH 45/45] root: fall back to TUN2SOCKS on IPv6-only networks
+Subject: [PATCH] root: fall back to TUN2SOCKS on IPv6-only networks
 
 REDIRECT, TPROXY and hybrid reset IPv6 TCP for the captured UIDs and rely
 on clients retrying over IPv4. An IPv6-only network has nothing to retry
@@ -13,7 +13,7 @@ three backends as needing IPv4 for TCP and switch to TUN2SOCKS.
  2 files changed, 33 insertions(+), 9 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
-index e6b2252..eb1a67d 100644
+index e6b22523..eb1a67d1 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
 @@ -21,6 +21,18 @@ internal object RootCapturePolicy {
@@ -75,10 +75,10 @@ index e6b2252..eb1a67d 100644
          } else {
              backend
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 9b66365..52f2e5f 100644
+index 21a55738..3601570f 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -483,14 +483,16 @@ data object VpnPlugin {
+@@ -519,14 +519,16 @@ data object VpnPlugin {
       * root.30 adapted only at start and on an explicit backend switch. A
       * REDIRECT capture that moves to an IPv6-only network keeps rejecting
       * IPv6 with no IPv4 to fall back to, so the device loses connectivity.

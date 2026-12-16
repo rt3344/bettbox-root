@@ -1,4 +1,4 @@
-From 7a50a2c7cf8f02884d1740e8a948eb9578d04ef4 Mon Sep 17 00:00:00 2001
+From 2c16e911dbae29da63053cf0e59896162848ee05 Mon Sep 17 00:00:00 2001
 From: bettbox <bettbox@local>
 Date: Sat, 12 Dec 2026 09:38:24 +0000
 Subject: [PATCH] root: attribute hybrid TCP connections to the originating app
@@ -8,10 +8,10 @@ Subject: [PATCH] root: attribute hybrid TCP connections to the originating app
  1 file changed, 6 insertions(+), 6 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index e6c3cc2..6311621 100644
+index 594d33b0..d219173c 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -860,14 +860,14 @@ data object VpnPlugin {
+@@ -933,14 +933,14 @@ data object VpnPlugin {
          uid: Int,
      ): String = runCatching {
          // In root capture this process is not the active VpnService, so

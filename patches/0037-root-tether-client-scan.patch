@@ -1,4 +1,4 @@
-From 969915d82c8d84d6055ff4612925cd835715c745 Mon Sep 17 00:00:00 2001
+From 1003ce28232e623c3ca988ee092a8d4c4c9c7c1b Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 11:10:16 +0000
 Subject: [PATCH] root: add tether client scan for MAC filter
@@ -20,7 +20,7 @@ Subject: [PATCH] root: add tether client scan for MAC filter
  create mode 100644 android/app/src/main/kotlin/com/appshub/bettbox/plugins/TetherClients.kt
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
-index e5f414c..a7906b7 100644
+index e5f414cb..a7906b78 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -299,6 +299,27 @@ object RootPlugin {
@@ -86,7 +86,7 @@ index e5f414c..a7906b7 100644
          val pidFile = File(workDir, REDIR_PID_FILE)
          val hadRedir = redirMode || redirHelper != null || pidFile.exists()
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
-index 2ac36ef..bb49218 100644
+index 2ac36ef7..bb49218a 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/ServicePlugin.kt
 @@ -109,6 +109,12 @@ class ServicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
@@ -104,7 +104,7 @@ index 2ac36ef..bb49218 100644
                  VpnPlugin.requestSmartAutoStopCheck()
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/TetherClients.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/TetherClients.kt
 new file mode 100644
-index 0000000..24dea12
+index 00000000..24dea12c
 --- /dev/null
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/TetherClients.kt
 @@ -0,0 +1,75 @@
@@ -184,10 +184,10 @@ index 0000000..24dea12
 +    private val WHITESPACE = Regex("\\s+")
 +}
 diff --git a/arb/intl_en.arb b/arb/intl_en.arb
-index 9790c52..f5ebc1b 100644
+index 85dd7f48..570a145e 100644
 --- a/arb/intl_en.arb
 +++ b/arb/intl_en.arb
-@@ -435,6 +435,11 @@
+@@ -437,6 +437,11 @@
    "rootTetherFilterInvalid": "Invalid MAC address",
    "rootTetherFilterEmpty": "Enter at least one MAC address",
    "rootTetherFilterTooMany": "At most 16 MAC addresses",
@@ -200,10 +200,10 @@ index 9790c52..f5ebc1b 100644
    "loopback": "Loopback Unlock",
    "loopbackDesc": "UWP loopback unlocking tool",
 diff --git a/arb/intl_zh_CN.arb b/arb/intl_zh_CN.arb
-index 5b0a192..64d7c5f 100644
+index e7327a46..28eab0f5 100644
 --- a/arb/intl_zh_CN.arb
 +++ b/arb/intl_zh_CN.arb
-@@ -435,6 +435,11 @@
+@@ -437,6 +437,11 @@
    "rootTetherFilterInvalid": "MAC 地址格式无效",
    "rootTetherFilterEmpty": "至少输入一个 MAC 地址",
    "rootTetherFilterTooMany": "最多 16 个 MAC 地址",
@@ -216,10 +216,10 @@ index 5b0a192..64d7c5f 100644
    "loopback": "回环解锁工具",
    "loopbackDesc": "用于 UWP 回环解锁",
 diff --git a/arb/intl_zh_TC.arb b/arb/intl_zh_TC.arb
-index 092f9c0..b28350e 100644
+index de35ecf5..d0f7eb00 100644
 --- a/arb/intl_zh_TC.arb
 +++ b/arb/intl_zh_TC.arb
-@@ -435,6 +435,11 @@
+@@ -437,6 +437,11 @@
    "rootTetherFilterInvalid": "MAC 位址格式無效",
    "rootTetherFilterEmpty": "至少輸入一個 MAC 位址",
    "rootTetherFilterTooMany": "最多 16 個 MAC 位址",
@@ -232,10 +232,10 @@ index 092f9c0..b28350e 100644
    "loopback": "迴環解鎖工具",
    "loopbackDesc": "用於 UWP 迴環解鎖",
 diff --git a/lib/l10n/intl/messages_en.dart b/lib/l10n/intl/messages_en.dart
-index 0e79948..e70be96 100644
+index 67326ae1..e3308721 100644
 --- a/lib/l10n/intl/messages_en.dart
 +++ b/lib/l10n/intl/messages_en.dart
-@@ -2319,6 +2319,19 @@ class MessageLookup extends MessageLookupByLibrary {
+@@ -2413,6 +2413,19 @@ class MessageLookup extends MessageLookupByLibrary {
      "rootTetherFilterTooMany": MessageLookupByLibrary.simpleMessage(
        "At most 16 MAC addresses",
      ),
@@ -254,12 +254,12 @@ index 0e79948..e70be96 100644
 +    "rootTetherScanning": MessageLookupByLibrary.simpleMessage("Scanning..."),
      "rotatingCircle": MessageLookupByLibrary.simpleMessage("Rotating Circle"),
      "rotatingPlain": MessageLookupByLibrary.simpleMessage("Rotating Plain"),
-     "routeAddCount": m75,
+     "routeAddCount": m80,
 diff --git a/lib/l10n/intl/messages_zh_CN.dart b/lib/l10n/intl/messages_zh_CN.dart
-index da392de..4442d7e 100644
+index c51d7226..ea105044 100644
 --- a/lib/l10n/intl/messages_zh_CN.dart
 +++ b/lib/l10n/intl/messages_zh_CN.dart
-@@ -1739,6 +1739,13 @@ class MessageLookup extends MessageLookupByLibrary {
+@@ -1826,6 +1826,13 @@ class MessageLookup extends MessageLookupByLibrary {
      "rootTetherFilterTooMany": MessageLookupByLibrary.simpleMessage(
        "最多 16 个 MAC 地址",
      ),
@@ -272,12 +272,12 @@ index da392de..4442d7e 100644
 +    "rootTetherScanning": MessageLookupByLibrary.simpleMessage("扫描中…"),
      "rotatingCircle": MessageLookupByLibrary.simpleMessage("单圆自转"),
      "rotatingPlain": MessageLookupByLibrary.simpleMessage("灵板翻转"),
-     "routeAddCount": m75,
+     "routeAddCount": m80,
 diff --git a/lib/l10n/intl/messages_zh_TC.dart b/lib/l10n/intl/messages_zh_TC.dart
-index f024639..257fa76 100644
+index 5f0b500f..551c5d64 100644
 --- a/lib/l10n/intl/messages_zh_TC.dart
 +++ b/lib/l10n/intl/messages_zh_TC.dart
-@@ -1749,6 +1749,13 @@ class MessageLookup extends MessageLookupByLibrary {
+@@ -1836,6 +1836,13 @@ class MessageLookup extends MessageLookupByLibrary {
      "rootTetherFilterTooMany": MessageLookupByLibrary.simpleMessage(
        "最多 16 個 MAC 位址",
      ),
@@ -290,12 +290,12 @@ index f024639..257fa76 100644
 +    "rootTetherScanning": MessageLookupByLibrary.simpleMessage("掃描中…"),
      "rotatingCircle": MessageLookupByLibrary.simpleMessage("單圓自轉"),
      "rotatingPlain": MessageLookupByLibrary.simpleMessage("靈板翻轉"),
-     "routeAddCount": m75,
+     "routeAddCount": m80,
 diff --git a/lib/l10n/l10n.dart b/lib/l10n/l10n.dart
-index ed59503..39293a1 100644
+index 5a7b86bd..4926ec63 100644
 --- a/lib/l10n/l10n.dart
 +++ b/lib/l10n/l10n.dart
-@@ -3600,6 +3600,56 @@ class AppLocalizations {
+@@ -3620,6 +3620,56 @@ class AppLocalizations {
      );
    }
  
@@ -353,7 +353,7 @@ index ed59503..39293a1 100644
    String get options {
      return Intl.message('Options', name: 'options', desc: '', args: []);
 diff --git a/lib/plugins/service.dart b/lib/plugins/service.dart
-index 63df5e7..0c685a8 100644
+index 63df5e7a..0c685a8b 100644
 --- a/lib/plugins/service.dart
 +++ b/lib/plugins/service.dart
 @@ -11,6 +11,36 @@ typedef NativeEventCallback = Future<void> Function(
@@ -414,7 +414,7 @@ index 63df5e7..0c685a8 100644
  
  Service? get service => system.isAndroid ? Service() : null;
 diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
-index f6c9b58..90d563d 100644
+index a5a74441..1a7a259f 100644
 --- a/lib/views/config/network.dart
 +++ b/lib/views/config/network.dart
 @@ -3,6 +3,7 @@ import 'dart:async';

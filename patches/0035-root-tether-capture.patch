@@ -1,4 +1,4 @@
-From 1c5bdd7cbe067b3c5e0633e5fa0e3d9bc5a5e1c7 Mon Sep 17 00:00:00 2001
+From ebe2adf9ace73811978f96e74aac9e1802262467 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 10:33:11 +0000
 Subject: [PATCH] root: proxy hotspot and USB tethering clients
@@ -17,7 +17,7 @@ Subject: [PATCH] root: proxy hotspot and USB tethering clients
  10 files changed, 397 insertions(+), 1 deletion(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
-index b74c1ef..dfcf497 100644
+index b74c1ef9..dfcf497c 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 @@ -1,5 +1,6 @@
@@ -331,10 +331,10 @@ index b74c1ef..dfcf497 100644
          stopTun2Socks(workDir, blocking)
          stopRedirCapture(workDir, blocking)
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index b826e95..f93739e 100644
+index e921e7a0..91a82aee 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -943,6 +943,18 @@ data object VpnPlugin {
+@@ -1015,6 +1015,18 @@ data object VpnPlugin {
              }
              true
          }
@@ -352,8 +352,8 @@ index b826e95..f93739e 100644
 +        }
          onUpdateNetwork()
          if (started) ServicePlugin.notifyRunStateChanged(RunState.START)
-     }
-@@ -1238,6 +1250,18 @@ data object VpnPlugin {
+         return started
+@@ -1311,6 +1323,18 @@ data object VpnPlugin {
          if (RootPlugin.isTunMode() || RootPlugin.isRedirMode()) {
              RootUidResolver.ensureStarted(BettboxApplication.getAppContext())
          }
@@ -373,10 +373,10 @@ index b826e95..f93739e 100644
      }
  
 diff --git a/arb/intl_en.arb b/arb/intl_en.arb
-index 1bf6efc..b5f8130 100644
+index 7613c353..b0d5b5c9 100644
 --- a/arb/intl_en.arb
 +++ b/arb/intl_en.arb
-@@ -423,6 +423,8 @@
+@@ -425,6 +425,8 @@
    "rootMode": "ROOT mode",
    "rootModeDesc": "Capture traffic with a root TUN instead of VpnService. Requires root access.",
    "rootModeType": "ROOT backend",
@@ -386,10 +386,10 @@ index 1bf6efc..b5f8130 100644
    "loopback": "Loopback Unlock",
    "loopbackDesc": "UWP loopback unlocking tool",
 diff --git a/arb/intl_zh_CN.arb b/arb/intl_zh_CN.arb
-index 091d252..2c4b1ef 100644
+index 8927865a..2217dd08 100644
 --- a/arb/intl_zh_CN.arb
 +++ b/arb/intl_zh_CN.arb
-@@ -423,6 +423,8 @@
+@@ -425,6 +425,8 @@
    "rootMode": "ROOT 模式",
    "rootModeDesc": "使用 root TUN 捕获流量（不走 VpnService），需要 root 权限。",
    "rootModeType": "ROOT 后端",
@@ -399,10 +399,10 @@ index 091d252..2c4b1ef 100644
    "loopback": "回环解锁工具",
    "loopbackDesc": "用于 UWP 回环解锁",
 diff --git a/arb/intl_zh_TC.arb b/arb/intl_zh_TC.arb
-index 68fc671..192412e 100644
+index 0c962f94..93cecbd0 100644
 --- a/arb/intl_zh_TC.arb
 +++ b/arb/intl_zh_TC.arb
-@@ -423,6 +423,8 @@
+@@ -425,6 +425,8 @@
    "rootMode": "ROOT 模式",
    "rootModeDesc": "使用 root TUN 擷取流量（不走 VpnService），需要 root 權限。",
    "rootModeType": "ROOT 後端",
@@ -412,10 +412,10 @@ index 68fc671..192412e 100644
    "loopback": "迴環解鎖工具",
    "loopbackDesc": "用於 UWP 迴環解鎖",
 diff --git a/lib/l10n/intl/messages_en.dart b/lib/l10n/intl/messages_en.dart
-index 7e1811c..378063b 100644
+index 04d8aa31..84a5a63a 100644
 --- a/lib/l10n/intl/messages_en.dart
 +++ b/lib/l10n/intl/messages_en.dart
-@@ -2284,6 +2284,15 @@ class MessageLookup extends MessageLookupByLibrary {
+@@ -2378,6 +2378,15 @@ class MessageLookup extends MessageLookupByLibrary {
      "rightClickBehavior": MessageLookupByLibrary.simpleMessage("Right Click"),
      "ring": MessageLookupByLibrary.simpleMessage("Ring"),
      "ripple": MessageLookupByLibrary.simpleMessage("Ripple"),
@@ -430,12 +430,12 @@ index 7e1811c..378063b 100644
 +    ),
      "rotatingCircle": MessageLookupByLibrary.simpleMessage("Rotating Circle"),
      "rotatingPlain": MessageLookupByLibrary.simpleMessage("Rotating Plain"),
-     "routeAddCount": m75,
+     "routeAddCount": m80,
 diff --git a/lib/l10n/intl/messages_zh_CN.dart b/lib/l10n/intl/messages_zh_CN.dart
-index 9a66eb8..9c5fa3b 100644
+index ffc99851..9a14880a 100644
 --- a/lib/l10n/intl/messages_zh_CN.dart
 +++ b/lib/l10n/intl/messages_zh_CN.dart
-@@ -1712,6 +1712,15 @@ class MessageLookup extends MessageLookupByLibrary {
+@@ -1799,6 +1799,15 @@ class MessageLookup extends MessageLookupByLibrary {
      "rightClickBehavior": MessageLookupByLibrary.simpleMessage("右键点击"),
      "ring": MessageLookupByLibrary.simpleMessage("光环流转"),
      "ripple": MessageLookupByLibrary.simpleMessage("水波荡漾"),
@@ -450,12 +450,12 @@ index 9a66eb8..9c5fa3b 100644
 +    ),
      "rotatingCircle": MessageLookupByLibrary.simpleMessage("单圆自转"),
      "rotatingPlain": MessageLookupByLibrary.simpleMessage("灵板翻转"),
-     "routeAddCount": m75,
+     "routeAddCount": m80,
 diff --git a/lib/l10n/intl/messages_zh_TC.dart b/lib/l10n/intl/messages_zh_TC.dart
-index 9a41201..96015c3 100644
+index b718510d..8a6db800 100644
 --- a/lib/l10n/intl/messages_zh_TC.dart
 +++ b/lib/l10n/intl/messages_zh_TC.dart
-@@ -1722,6 +1722,15 @@ class MessageLookup extends MessageLookupByLibrary {
+@@ -1809,6 +1809,15 @@ class MessageLookup extends MessageLookupByLibrary {
      "rightClickBehavior": MessageLookupByLibrary.simpleMessage("右鍵點擊"),
      "ring": MessageLookupByLibrary.simpleMessage("光環流轉"),
      "ripple": MessageLookupByLibrary.simpleMessage("水波蕩漾"),
@@ -470,12 +470,12 @@ index 9a41201..96015c3 100644
 +    ),
      "rotatingCircle": MessageLookupByLibrary.simpleMessage("單圓自轉"),
      "rotatingPlain": MessageLookupByLibrary.simpleMessage("靈板翻轉"),
-     "routeAddCount": m75,
+     "routeAddCount": m80,
 diff --git a/lib/l10n/l10n.dart b/lib/l10n/l10n.dart
-index a24233a..8fb4d32 100644
+index 135ec6eb..4020b917 100644
 --- a/lib/l10n/l10n.dart
 +++ b/lib/l10n/l10n.dart
-@@ -3460,6 +3460,51 @@ class AppLocalizations {
+@@ -3480,6 +3480,51 @@ class AppLocalizations {
      );
    }
  
@@ -528,7 +528,7 @@ index a24233a..8fb4d32 100644
    String get options {
      return Intl.message('Options', name: 'options', desc: '', args: []);
 diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
-index 62d30de..5ca06f4 100644
+index 498df526..28cb23b5 100644
 --- a/lib/views/config/network.dart
 +++ b/lib/views/config/network.dart
 @@ -140,6 +140,56 @@ class RootModeTypeItem extends ConsumerWidget {

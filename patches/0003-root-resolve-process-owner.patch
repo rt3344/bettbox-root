@@ -1,4 +1,4 @@
-From 41e40be3c38f02363845ff945bf6c420776fddb1 Mon Sep 17 00:00:00 2001
+From 90d8adf15fd37bef7ed31ae40b97a8abbc6fe878 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 18:23:16 +0000
 Subject: [PATCH] root: resolve process owner for root capture
@@ -22,7 +22,7 @@ when RawSrcAddr is absent, and stop requiring a sing-tun listener.
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
 new file mode 100644
-index 0000000..841c6e9
+index 00000000..841c6e9f
 --- /dev/null
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
 @@ -0,0 +1,244 @@
@@ -271,12 +271,12 @@ index 0000000..841c6e9
 +    private val WHITESPACE = Regex("\\s+")
 +}
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index cef98ec..f311eab 100644
+index b9ac4f7e..5149c941 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -691,6 +691,12 @@ data object VpnPlugin {
+@@ -763,6 +763,12 @@ data object VpnPlugin {
          }
-         if (!canStart) return
+         if (!canStart) return false
  
 +        if (currentOptions.rootMode && (RootPlugin.isTunMode() || RootPlugin.isRedirMode())) {
 +            // Root traffic keeps the original client tuple, so the core can
@@ -287,7 +287,7 @@ index cef98ec..f311eab 100644
          tunStartedAt = SystemClock.elapsedRealtime()
          val rootTunFd = if (currentOptions.rootMode) RootPlugin.takeTunFd() else 0
          val tunStarted = com.appshub.bettbox.core.Core.startTun(
-@@ -699,6 +705,7 @@ data object VpnPlugin {
+@@ -771,6 +777,7 @@ data object VpnPlugin {
              resolverProcess = this@VpnPlugin::resolverProcess,
          )
          if (!tunStarted) {
@@ -295,7 +295,7 @@ index cef98ec..f311eab 100644
              if (currentOptions.rootMode) RootPlugin.stop()
              ServicePlugin.appError("VpnPlugin", "Start TUN failed")
              GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
-@@ -717,6 +724,7 @@ data object VpnPlugin {
+@@ -789,6 +796,7 @@ data object VpnPlugin {
              }
              if (!rootReady) {
                  Core.stopTun()
@@ -303,7 +303,7 @@ index cef98ec..f311eab 100644
                  RootPlugin.stop()
                  ServicePlugin.appError("VpnPlugin", "Start root TUN failed")
                  GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
-@@ -730,6 +738,7 @@ data object VpnPlugin {
+@@ -802,6 +810,7 @@ data object VpnPlugin {
          val started = GlobalState.runLock.withLock {
              if (GlobalState.currentRunState != RunState.START) {
                  Core.stopTun()
@@ -311,7 +311,7 @@ index cef98ec..f311eab 100644
                  if (currentOptions.rootMode) scope.launch { RootPlugin.stop() }
                  return@withLock false
              }
-@@ -795,10 +804,19 @@ data object VpnPlugin {
+@@ -868,10 +877,19 @@ data object VpnPlugin {
          target: InetSocketAddress,
          uid: Int,
      ): String = runCatching {
@@ -335,7 +335,7 @@ index cef98ec..f311eab 100644
          }
          if (nextUid == -1) {
              return@runCatching ""
-@@ -839,6 +857,7 @@ data object VpnPlugin {
+@@ -912,6 +930,7 @@ data object VpnPlugin {
              scope.launch { RootPlugin.stop() }
          }
          Core.stopTun()
@@ -343,7 +343,7 @@ index cef98ec..f311eab 100644
          serviceRef?.stop()
  
          runCatching {
-@@ -893,6 +912,7 @@ data object VpnPlugin {
+@@ -966,6 +985,7 @@ data object VpnPlugin {
              scope.launch { RootPlugin.stop() }
          }
          Core.stopTun()
@@ -352,7 +352,7 @@ index cef98ec..f311eab 100644
          (bettBoxService as? BettboxService)?.resetNotificationBuilder()
          (bettBoxService as? BettboxVpnService)?.resetNotificationBuilder()
 diff --git a/core/lib_android.go b/core/lib_android.go
-index d2a415f..1198f02 100644
+index b594bf32..25e34f68 100644
 --- a/core/lib_android.go
 +++ b/core/lib_android.go
 @@ -24,6 +24,7 @@ import (
@@ -384,7 +384,7 @@ index d2a415f..1198f02 100644
  }
  
  var (
-@@ -197,9 +201,20 @@ func handleStartTun(fd int, callback unsafe.Pointer) bool {
+@@ -198,9 +202,20 @@ func handleStartTun(fd int, callback unsafe.Pointer) bool {
  		closeIdleOutbounds(tunnel.Proxies(), tunnel.Providers())
  		resolver.ResetConnection()
  		activateAutoOverlays()
@@ -407,7 +407,7 @@ index d2a415f..1198f02 100644
  		releaseObject(callback)
  	}
  	return true
-@@ -215,6 +230,14 @@ func handleGetRunTime() string {
+@@ -216,6 +231,14 @@ func handleGetRunTime() string {
  func initTunHook() {
  	process.DefaultPackageNameResolver = func(metadata *constant.Metadata) (string, error) {
  		src, dst := metadata.RawSrcAddr, metadata.RawDstAddr
@@ -422,7 +422,7 @@ index d2a415f..1198f02 100644
  		if src == nil || dst == nil {
  			return "", process.ErrInvalidNetwork
  		}
-@@ -226,6 +249,20 @@ func initTunHook() {
+@@ -227,6 +250,20 @@ func initTunHook() {
  	}
  }
  
