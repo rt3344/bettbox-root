@@ -2,9 +2,10 @@ name: Build ROOT APK
 
 on:
   schedule:
-    # Daily check for a new upstream Bettbox release. Public-repo runners are
-    # free, so this does not consume private-repo Actions minutes.
-    - cron: '0 2 * * *'
+    # Poll upstream Bettbox every 30 minutes; a new release is built and
+    # published automatically. Public-repo runners are free, so this does not
+    # consume private-repo Actions minutes.
+    - cron: '*/30 * * * *'
   workflow_dispatch:
     inputs:
       tag:

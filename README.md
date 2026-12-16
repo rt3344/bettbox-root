@@ -299,7 +299,7 @@ scripts/test-tether-clients.sh  热点客户端 `ip neigh` 解析主机回归（
 scripts/test-stale-listener.sh  陈旧 TPROXY 监听器回收（pid 文件 + /proc 扫描）主机回归
 scripts/test-rule-batching.sh  `iptables-restore` / `ip -batch` 批量规则写入主机回归
 scripts/test-ndk-match.sh    ANDROID_NDK 与 Gradle ndkVersion 一致性校验的主机回归（无需设备）
-.github/workflows/       每日检查上游 release，自动构建并发布
+.github/workflows/       每 30 分钟检查上游 release，自动构建并发布
 upstream-base            补丁栈对应的上游提交
 ```
 
@@ -378,7 +378,8 @@ TCP/UDP、IPv4/IPv6（含通配地址绑定与 IPv4-mapped）的
 
 交付构建由公开的 `bettbox-root` CI 镜像仓（GitHub Actions）执行；账号轮换
 时镜像仓会迁移，当前地址见 `BUILD-NOTES.md` 的 Build location。
-公开仓库的托管 runner 不计私有仓库分钟数，因此保留每日 02:00 UTC 检查：
+公开仓库的托管 runner 不计私有仓库分钟数，因此 CI 每 30 分钟检查一次上游
+release；发现新版本就自动构建并发布更新：
 
 - 取最新上游 release，沿用全局 `root.N` 编号（最近 `-rN` 加一）；
 - 已构建过的上游 tag（`root-<tag>` 或 `root-<tag>-rN`）跳过；

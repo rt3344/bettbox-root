@@ -18,7 +18,7 @@ index ea36927..3f34a7f 100644
          }
        } else {
          final prevProfileId = _ref.read(currentProfileIdProvider);
-+        commonPrint.info('[app/HotReload] start profile=$prevProfileId');
++        commonPrint.log('[app/HotReload] start profile=$prevProfileId');
          // Hot reload keeps the core running, so the switch is silent (there
          // is no restart splash). Show the same top linear progress bar the
          // other core operations use so the user can see it is working.
@@ -38,7 +38,7 @@ index ea36927..3f34a7f 100644
            }
            _ref.read(loadingProvider.notifier).value = false;
 +          globalState.hotReloading.value = false;
-+          commonPrint.info(
++          commonPrint.log(
 +            '[app/HotReload] done elapsed=${loadingWatch.elapsedMilliseconds}ms',
 +          );
          }
