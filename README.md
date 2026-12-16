@@ -320,7 +320,7 @@ export ANDROID_NDK=/path/to/android-sdk/ndk/28.2.13676358
 # 构建指定上游版本
 TAG=v1.20.4 scripts/build.sh
 
-# 同一上游版本上发新 root 修订时沿用全局 root.N 编号
+# 补丁栈变更才递增 root.N；只跟随上游版本时保持补丁版本不变
 TAG=v1.20.4 ROOT_REV=59 scripts/build.sh
 
 # 或跟随最新 release
@@ -381,7 +381,8 @@ TCP/UDP、IPv4/IPv6（含通配地址绑定与 IPv4-mapped）的
 公开仓库的托管 runner 不计私有仓库分钟数，因此 CI 每 30 分钟检查一次上游
 release；发现新版本就自动构建并发布更新：
 
-- 取最新上游 release，沿用全局 `root.N` 编号（最近 `-rN` 加一）；
+- 取最新上游 release，只改前面的上游版本号；后面的 `root.N` 是补丁版本，
+  跟随上游更新时保持不变（补丁栈变更才手动递增 `root_rev`）；
 - 已构建过的上游 tag（`root-<tag>` 或 `root-<tag>-rN`）跳过；
 - 也可以手动 `workflow_dispatch` 指定 `tag` 与 `root_rev` 重发。
 

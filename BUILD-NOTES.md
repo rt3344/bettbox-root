@@ -26,8 +26,9 @@ rules and patch index, and `history/` for the 28 pre-import source commits.
   `patches/0001-…` to a clean upstream checkout, builds and verifies the full
   APK, frees the project build dir, builds the slim APK, runs the host
   regressions, and publishes the `root-<tag>-r<n>` release with both APKs and
-  their `.sha256` sidecars. The daily 02:00 UTC schedule continues the global
-  `root.N` numbering and skips an upstream tag that already has a release.
+  their `.sha256` sidecars. The 30-minute schedule reuses the current patch
+  revision `root.N` (only the upstream version in front changes on an upstream
+  release) and skips an upstream tag that already has a release.
   Required repo secrets: `ANDROID_KEYSTORE_BASE64`,
   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
   (same debug key as below). Telegram delivery stays manual: download the
@@ -2275,6 +2276,54 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   12:41:51 UTC 发送成功。两个 ~50 MiB APK 不能合并成相册
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
+
+## root.97 — 热重载满格进度条、tether/TUN2SOCKS 修复与冷启动不回退（2026-12-16）
+
+基于 12:51–12:58 设备日志和反馈修复四处问题：
+
+- 订阅热重载进度条：系统动画关闭时不确定 `LinearProgressIndicator`
+  可能只画零宽段，看起来没有进度条。新增 `globalState.hotReloading`，
+  热重载期间（0044/0074/0075）在移动端顶栏和中栏画 6 dp 确定值满格条，
+  最短可见 1200 ms，并输出 `[app/HotReload] start` / `done` 日志。
+- tether 循环退出（0076）：`startTetherLocked` 先删除上次失败残留的
+  `root.status`；`tun2socks.sh` 的 `count_kernel_rules` 用
+  `grep -cE "uidrange .* lookup ${TABLE}([[:space:]]|$)"` 接受
+  HyperOS 输出末尾的空格。
+- MARK 校验失败：iptables-legacy `-S` 回读为
+  `-j MARK --set-xmark 0x4b42/0xffffffff`，旧 helper 只认
+  `--set-mark`。`mark_target_matches` / `mark_token_matches` 改为按
+  数值匹配，带掩码时要求 32 位全 1 掩码；新增 `T2S_MARK_MISMATCH`
+  负向回归。
+- 冷启动回退（0077）：新增 `RootCapturePolicy.startupOrder(preferred,
+  allowFallback)`；冷启动 `performStartCore` 默认只尝试所选后端，失败
+  报错并 `RootPlugin.stop()`，不再自动改用其他捕获后端。智能续连
+  `handleSmartResume` 显式传入 `allowFallback = true`，保留原回退顺序。
+
+同步调整 CI：每 30 分钟检测上游 Bettbox release；上游发布新版本时只改
+前面的上游版本号，后面的 `root.97` 是补丁版本，自动构建复用当前
+`root.N` 而不递增（补丁栈变化时才手动指定新 `root_rev`）。
+
+验证（2026-12-16）：
+
+- 主机回归：`test-root-access`、`test-root-ipv6-failclose`、
+  `test-root-dns6`、`test-tether-sysctl`、`test-rule-batching`、
+  `test-tun2socks-dns`、`test-tun2socks-batch`、`test-root-uid`、
+  `test-tether-clients`、`test-root-capture-policy`、`test-ndk-match`、
+  `RootCapturePolicyTest.kt`（73 passed）全部通过；干净 v1.20.4 树
+  `git am --3way` 到 0077 通过。
+- 首次 CI run `49727795458`（head `a1fc0c1`）在 Dart 编译阶段失败：
+  0075 使用了不存在的 `commonPrint.info()`，已改为 `commonPrint.log()`
+  并推送修复。后续 CI run `49856956756`（head `3e4fb0b`）check + build
+  全绿，2026-12-16 17:24:56 UTC 发布 `root-v1.20.4-r97`。
+- 产物复检：full `49110662` B，sha256
+  `685c811387027cf89d5d3726725cf1c6753866ff1bfc43b21df351f078041d35`；
+  slim `49161985` B，sha256
+  `6e3756e718fda6b1431aba5733639e77f7f42f0b5a21074bccfa56be2c1fc13f`；
+  versionName `1.20.4-root.97`，versionCode `2026120998`，cert
+  `857b5056…1278b9`；v2 签名、zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限全部通过；helper sha256
+  `fa081e093699ab2e67302734f536c2e9aa5fa6b4e84a282182390ad9c9f40dbb`。
+- bot5 于 `17:25:35 / 17:25:40 UTC` 分别发送 full 与 slim。
 
 ## root.96 — iptables 回读归一化：单 UID、TPROXY 与 DROP（2026-12-16）
 

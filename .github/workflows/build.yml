@@ -13,7 +13,7 @@ on:
         required: false
         type: string
       root_rev:
-        description: 'Root revision (empty = next root.N; set it to rebuild a specific revision)'
+        description: 'Root patch revision (empty = current patch revision; set it only when patches change)'
         required: false
         type: string
 
@@ -49,13 +49,15 @@ jobs:
           [ -n "$tag" ] || { echo "cannot resolve upstream tag" >&2; exit 1; }
           root_rev="${INPUT_ROOT_REV:-}"
           if [ -z "$root_rev" ]; then
-            # Scheduled runs continue the global root.N line. Manual runs pass
-            # the revision explicitly so they can rebuild an existing tag.
+            # The trailing root.N is the patch-stack revision. An upstream
+            # release only changes the front version (e.g. 1.20.4-root.97 ->
+            # 1.20.5-root.97); keep the current root.N instead of bumping it.
+            # Manual runs pass the new revision only when patches change.
             root_rev=$(gh release list --limit 100 --json tagName \
               --jq '.[].tagName' \
               | sed -n 's/^root-.*-r\([0-9][0-9]*\)$/\1/p' \
               | sort -n | tail -1)
-            root_rev=$(( ${root_rev:-0} + 1 ))
+            root_rev=${root_rev:-1}
           fi
           case "$root_rev" in
             ''|*[!0-9]*|0) echo "invalid root_rev: $root_rev" >&2; exit 1 ;;

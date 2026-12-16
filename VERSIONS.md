@@ -201,6 +201,27 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.97（2026-12-16），tag `root.97`：
+
+- 订阅热重载顶部进度条改为确定值满格条（6 dp），最短可见 1200 ms，
+  并输出 `[app/HotReload] start profile=...` / `done elapsed=...ms`
+  日志。
+- 修复 tether 启动前残留上次失败的 `root.status` 导致热点共享循环退出。
+- 修复 HyperOS `ip rule show` 输出末尾带空格时 TUN2SOCKS 误判策略规则
+  缺失、拒绝启动。
+- helper 兼容 iptables-legacy 回读的 `--set-xmark 0x.../0x...`，
+  `mark_target_matches` / `mark_token_matches` 改为数值匹配。
+- 冷启动只尝试用户选中的后端，失败即停止并提示，不再自动回退；
+  智能续连和看门狗仍保留回退顺序。
+- CI 改为每 30 分钟检测上游 release；跟随上游新版本时只改前面的版本号，
+  后面的 `root.N` 是补丁版本，保持不变。
+- full `Bettbox-1.20.4-root.97-arm64-v8a.apk`，49110662 B，sha256
+  `685c811387027cf89d5d3726725cf1c6753866ff1bfc43b21df351f078041d35`
+- slim `Bettbox-1.20.4-root.97-arm64-v8a-slim.apk`，49161985 B，sha256
+  `6e3756e718fda6b1431aba5733639e77f7f42f0b5a21074bccfa56be2c1fc13f`
+- versionCode `2026120998`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-16 `17:25:35 / 17:25:40 UTC` 分别发送 full 与 slim。
+
 root.96（2026-12-16），tag `root.96`：
 
 - 修复逐 UID 校验的误报：iptables 把 `--uid-owner N-N` 存成 min=max，
