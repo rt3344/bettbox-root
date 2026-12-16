@@ -192,6 +192,25 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
+root.96（2026-12-16），tag `root.96`：
+
+- 修复逐 UID 校验的误报：iptables 把 `--uid-owner N-N` 存成 min=max，
+  `-S` 回读为 `--uid-owner N`；旧校验按字符串比对 `N-N`，导致 DNS
+  DNAT、TCP REDIRECT、TUN capture 全部被判缺失，所有 iptables 后端
+  拒绝启动。改为数值区间比较（`uid_owner_matches`），四处校验统一复用。
+- 修复 TPROXY 与 tether 校验的选项顺序误报：HyperOS 在 `--on-port`
+  后补 `--on-ip 0.0.0.0`，并把 `-i`/`-d` 回读顺序交换；旧校验按固定
+  子串比对，TPROXY PREROUTING、tether mangle、tether INPUT DROP 被
+  误判缺失。新增 `rule_arg_matches` 分词匹配，三处校验统一复用。
+- 新增主机回归：fake iptables 的 `-S` 按真实内核归一化单 UID 区间、
+  补 `--on-ip`、交换 `-i`/`-d`；旧 helper 失败、新 helper 通过。
+- full `Bettbox-1.20.4-root.96-arm64-v8a.apk`，49169754 B，sha256
+  `706854247b6ba9bd3d7a23ff8c29df8129bfef596656ee7fafc66023fbba25d9`
+- slim `Bettbox-1.20.4-root.96-arm64-v8a-slim.apk`，49223425 B，sha256
+  `f97dc6742c836d14c60452f3ef54298fc95a5622c5a2a47a9a790a0d4e5b0d1e`
+- versionCode `2026120997`，cert SHA-256 `857b5056…1278b9`
+- bot5 于 2026-12-16 `04:45:50 / 04:45:52 UTC` 分别发送 full 与 slim。
+
 root.95（2026-12-15），tag `root.95`：
 
 - 热重载顶部进度条（0044）加最短可见时长 800 ms：从订阅选择弹窗

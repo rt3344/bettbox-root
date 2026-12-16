@@ -2276,6 +2276,61 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.96 — iptables 回读归一化：单 UID、TPROXY 与 DROP（2026-12-16）
+
+root.92–95 的逐 UID 校验在真机上会把所有 iptables 后端拒之门外。
+iptables 把 `--uid-owner 10003-10003` 存成 min=max，`-S` 回读为
+`--uid-owner 10003`；校验却按字符串比对 `start-end`，于是每个单 UID
+规则都被判成缺失：
+
+- `DNS DNAT rule verification failed (... udp=0 tcp=0)`
+- `TCP REDIRECT rule verification failed (...)`
+- TUN helper 的 `cannot install or verify TUN capture rules`
+
+规则其实已经进内核，helper 却拒绝启动，应用只能在 bpf2socks 上循环。
+bpf2socks 不依赖这些 iptables 链，所以它是唯一能一直起来的后端。
+
+HyperOS 的 iptables 还会改写 TPROXY 与 DROP 规则的选项顺序：
+`--on-port` 后自动补 `--on-ip 0.0.0.0`，`-i` 与 `-d` 回读时交换位置。
+TPROXY PREROUTING、tether mangle、tether INPUT DROP 三处校验也按固定
+子串比对，规则已进内核却仍被判缺失：
+
+- `TPROXY target verification failed (missing=0x3)`
+- `tether mangle rule verification failed (... missing=0x3)`
+- `tether DNS INPUT guard verification failed (... missing=0x4)`
+
+实现：
+
+- 新增 `uid_owner_matches(value, start, end)`：解析 `N` 或 `N-M`
+  后做数值比较，不再比较格式化字符串。
+- 新增 `rule_arg_matches(line, option, value)`：按空白分词匹配
+  `option value`，不依赖选项顺序，也不被插入的默认选项干扰。
+- `dns_dnat_ranges_present`、`reject_ranges_present`、
+  `mark_ranges_present`、`tcp_redirect_ranges_present` 四处逐 UID
+  校验全部改用 `uid_owner_matches`。
+- `tproxy_pre_rules_present` 改查 `-j TPROXY`、`--on-port`、
+  `--tproxy-mark` 与 `-m mark --mark`，允许 `--on-ip` 插入。
+- `tether_mangle_rules_present` 同样改为分词匹配；
+  `tether_dns_guard_rules_present` 的 loopback DROP 改为分别匹配
+  `-d 127.0.0.0/8` 与 `-j DROP`。
+- `scripts/test-root-access.sh` 的 fake iptables 在 `-S` 时按真机
+  行为归一化单 UID 区间、补 `--on-ip 0.0.0.0`、交换 `-i`/`-d`
+  顺序；旧 helper 在新 stub 下会失败，新 helper 通过。
+
+验证（2026-12-15–16）：
+
+- 旧 helper + 归一化 stub：`test-root-access` 失败（复现真机误报）；
+  新 helper 通过。
+- 全量 11 项主机回归全部通过；shellcheck 通过。
+- CI run `49596814685`（head `1f39cfe`）全绿：check `17:01:09–17:01:14 UTC`；
+  build `17:01:17–17:11:21 UTC`。
+- 产物复检：full `49169754` B，sha256 `706854247b6ba9bd3d7a23ff8c29df8129bfef596656ee7fafc66023fbba25d9`；slim `49223425` B，
+  sha256 `f97dc6742c836d14c60452f3ef54298fc95a5622c5a2a47a9a790a0d4e5b0d1e`；versionName `1.20.4-root.96`，versionCode
+  `2026120997`，cert `857b5056…1278b9`；v2 签名，zipalign `-P 16 4`、
+  14 个库 16 KB ELF 对齐、四个 helper PIE、slim 50 MiB 上限全部通过；
+  helper sha256 `2ef3222bea910b4542889a08407fbbef0a353de883c31381a617d7e2010448ec`。
+- bot5 于 `04:45:50 / 04:45:52 UTC` 分别发送 full 与 slim。
+
 ## root.95 — 热重载进度条至少可见 800 ms（2026-12-15）
 
 root.72 恢复了订阅热重载的顶部 `LinearProgressIndicator`（0044），但
