@@ -37,6 +37,29 @@ fun main() {
         listOf("bogus", "tun2socks", "tun", "redir"),
     )
 
+    // A cold start must not hide a failure behind a different backend.
+    // Fallback is reserved for smart resume and watchdog recovery.
+    expect(
+        "cold start stays on the selected backend",
+        RootCapturePolicy.startupOrder("tun", false),
+        listOf("tun"),
+    )
+    expect(
+        "cold start uses the default backend",
+        RootCapturePolicy.startupOrder(null, false),
+        listOf("tun2socks"),
+    )
+    expect(
+        "cold start normalizes an unknown backend",
+        RootCapturePolicy.startupOrder("bogus", false),
+        listOf("tun2socks"),
+    )
+    expect(
+        "smart resume keeps the fallback order",
+        RootCapturePolicy.startupOrder("tun", true),
+        listOf("tun", "tun2socks", "redir"),
+    )
+
     // Recovery after the live helper exited: retry the requested backend
     // once, then fall back, and never loop over a backend already tried.
     expect(

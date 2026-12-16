@@ -166,6 +166,20 @@ if "RootUidResolver.ensureStarted(" not in startup:
     sys.exit("VpnPlugin: startup does not start the UID resolver")
 if "RootCapturePolicy.needsUidResolver(" not in startup:
     sys.exit("VpnPlugin: startup does not use the UID resolver policy")
+
+# Cold start must report a failed selected backend instead of silently
+# substituting another capture. Smart resume keeps the fallback order.
+if "allowFallback: Boolean = false" not in startup:
+    sys.exit("VpnPlugin: performStartCore must default to no cold-start fallback")
+if "RootCapturePolicy.startupOrder(" not in startup:
+    sys.exit("VpnPlugin: cold start does not use startupOrder")
+if "RootCapturePolicy.attemptOrder(preferred)" in startup:
+    sys.exit("VpnPlugin: cold start still walks the unconditional fallback order")
+if "fallback is disabled on cold start" not in startup:
+    sys.exit("VpnPlugin: cold-start failure is not reported")
+resume = body_of(vpn, "fun handleSmartResume(options: VpnOptions): Boolean")
+if "allowFallback = true" not in resume:
+    sys.exit("VpnPlugin: smart resume lost its fallback order")
 rebuilt = body_of(vpn, "private suspend fun applyRootCapture(")
 if "RootUidResolver.ensureStarted(" not in rebuilt:
     sys.exit("VpnPlugin: live rebuild does not restart the UID resolver")

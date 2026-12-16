@@ -77,6 +77,7 @@
 | 0074 | `0074-root-hot-reload-bar-visible.patch` | root: keep the hot-reload progress bar visible for a minimum time |
 | 0075 | `0075-root-hot-reload-bar-solid.patch` | root: paint a solid hot-reload bar when animations are off |
 | 0076 | `0076-root-tether-stale-status-and-rule-count.patch` | root: clear a stale tether status and count rules with trailing space |
+| 0077 | `0077-root-cold-start-no-fallback.patch` | root: keep cold start on the selected backend |
 
 root.59 起补丁栈只保留 ROOT 捕获相关改动。root.72 按运营者反馈恢复了
 0044（订阅热重载顶部进度条）；root.95 新增 0074，给该进度条加最短可见
@@ -84,9 +85,11 @@ root.59 起补丁栈只保留 ROOT 捕获相关改动。root.72 按运营者反�
 确定值满格条（系统关闭动画时不确定条可能只画零宽段），并把最短可见
 时长延长到 1200 ms。root.97 新增 0076：每次启动热点共享前清掉上一次
 失败留下的 `root.status`，并让 `tun2socks.sh` 的 `ip rule show` 计数
-接受 HyperOS 输出末尾的空格。
+接受 HyperOS 输出末尾的空格。新增 0077：冷启动只尝试用户选中的
+后端，启动失败就停止并提示，不再自动改用其他捕获后端；智能续连与
+看门狗恢复仍保留原有的回退顺序。
 其余 0046、0048–0062 仍从补丁栈删除，编号保留不复用，被删内容见下表
-「已移除的通用补丁」。新补丁从 0077 起继续递增。
+「已移除的通用补丁」。新补丁从 0078 起继续递增。
 
 ## 已移除的通用补丁（root.59）
 

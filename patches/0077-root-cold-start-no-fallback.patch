@@ -1,0 +1,115 @@
+From 6c281971200bdab3e6f9018d05a586cc204736ad Mon Sep 17 00:00:00 2001
+From: BettboxRoot <bettbox-root@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 05:35:27 +0000
+Subject: [PATCH] root: keep cold start on the selected backend
+
+---
+ .../bettbox/plugins/RootCapturePolicy.kt      | 16 +++++++++
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 36 ++++++++++++++-----
+ 2 files changed, 43 insertions(+), 9 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+index e10b933..5beca8e 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+@@ -50,6 +50,22 @@ internal object RootCapturePolicy {
+         return (listOfNotNull(first) + FALLBACK_BACKENDS).distinct()
+     }
+ 
++    /**
++     * Backends to try on a cold start.
++     *
++     * A cold start must not hide a broken capture behind a different
++     * backend: the selected backend is attempted once and a failure is
++     * reported to the user. [allowFallback] is only for smart resume, where
++     * the process may come back on a network that the selected backend
++     * cannot carry. Watchdog recovery uses [recoveryOrder] instead.
++     */
++    fun startupOrder(preferred: String?, allowFallback: Boolean): List<String> =
++        if (allowFallback) {
++            attemptOrder(preferred)
++        } else {
++            listOf(effectiveBackend(preferred, null))
++        }
++
+     /**
+      * Backends to try after the live capture exited, in order.
+      *
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index 5693e47..b5194ee 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -899,7 +899,8 @@ data object VpnPlugin {
+     private suspend fun performStartCore(
+         currentOptions: VpnOptions,
+         retry: Boolean,
+-        notifyOnFailure: Boolean
++        notifyOnFailure: Boolean,
++        allowFallback: Boolean = false,
+     ) {
+         resumeCore()
+         var fd: Int? = 0
+@@ -931,11 +932,11 @@ data object VpnPlugin {
+         }
+ 
+         if (currentOptions.rootMode) {
+-            // Try each backend once. A backend that cannot start must not
+-            // take the whole connection down when another one works: the fd
+-            // handoff can be blocked by SELinux while TUN2SOCKS/REDIRECT
+-            // still work, and TUN2SOCKS can fail on devices where the core
+-            // TUN is fine.
++            // A cold start must not silently substitute another capture:
++            // that masks the failure and leaves the UI on a backend the
++            // user did not select. Smart resume passes allowFallback=true
++            // because the process may come back on a different network.
++            // The watchdog keeps its own recovery order.
+             val selectedBackend = RootCapturePolicy.effectiveBackend(
+                 currentOptions.rootModeType,
+                 null,
+@@ -955,7 +956,10 @@ data object VpnPlugin {
+             }
+             var rootStarted = false
+             var effectiveBackend = preferred
+-            for ((index, backend) in RootCapturePolicy.attemptOrder(preferred).withIndex()) {
++            for ((index, backend) in RootCapturePolicy.startupOrder(
++                preferred,
++                allowFallback,
++            ).withIndex()) {
+                 if (index > 0) {
+                     ServicePlugin.appWarn(
+                         "VpnPlugin",
+@@ -978,7 +982,16 @@ data object VpnPlugin {
+                 }
+             }
+             if (!rootStarted) {
+-                ServicePlugin.appError("VpnPlugin", "Start root capture failed")
++                RootPlugin.stop()
++                ServicePlugin.appError(
++                    "VpnPlugin",
++                    if (allowFallback) {
++                        "Start root capture failed"
++                    } else {
++                        "Start root capture failed ($preferred); automatic " +
++                            "fallback is disabled on cold start"
++                    },
++                )
+                 GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
+                 if (notifyOnFailure) {
+                     ServicePlugin.notifyVpnStartFailed()
+@@ -1532,7 +1545,12 @@ data object VpnPlugin {
+ 
+             (bettBoxService as? BettboxService)?.resetNotificationBuilder()
+             (bettBoxService as? BettboxVpnService)?.resetNotificationBuilder()
+-            performStartCore(options, retry = false, notifyOnFailure = false)
++            performStartCore(
++                options,
++                retry = false,
++                notifyOnFailure = false,
++                allowFallback = true,
++            )
+             withContext(Dispatchers.Main) {
+                 Toast.makeText(BettboxApplication.getAppContext(), "Bettbox Connected", Toast.LENGTH_SHORT).show()
+             }
+-- 
+2.56.1
+
