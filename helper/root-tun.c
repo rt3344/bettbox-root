@@ -310,6 +310,33 @@ static bool uid_owner_matches(const char *value, unsigned long long start,
 }
 
 /*
+ * Parse one MARK value token, either `0x4b42` or `0x4b42/0xffffffff`.
+ * Compare numerically; a different mark or a masked write is not
+ * equivalent to the full capture mark.
+ */
+static bool mark_token_matches(const char *token, const char *mark) {
+    char *end = NULL;
+    errno = 0;
+    unsigned long want = strtoul(mark, NULL, 0);
+    unsigned long got = strtoul(token, &end, 0);
+    if (errno != 0 || end == token || got != want) {
+        return false;
+    }
+    if (*end == '/') {
+        const char *mask_text = end + 1;
+        char *mask_end = NULL;
+        errno = 0;
+        unsigned long mask = strtoul(mask_text, &mask_end, 0);
+        if (errno != 0 || mask_end == mask_text || mask != 0xffffffffUL) {
+            return false;
+        }
+        end = mask_end;
+    }
+    return *end == '\0' || *end == ' ' || *end == '\t' || *end == '\r' ||
+           *end == '\n';
+}
+
+/*
  * Match `option value` as two whole tokens in an `iptables -S` line.
  *
  * iptables does not preserve the order the options were given in and may
@@ -346,6 +373,34 @@ static bool rule_arg_matches(const char *line, const char *option,
         p += option_len;
     }
     return false;
+}
+
+/*
+ * iptables-legacy stores `-j MARK --set-mark 0x4b42` as an xmark with an
+ * implicit all-ones mask and lists it as
+ * `-j MARK --set-xmark 0x4b42/0xffffffff`. HyperOS does exactly that, while
+ * the verifier only accepted the literal --set-mark spelling, so every
+ * TPROXY start was rejected after the rules had already reached the kernel.
+ */
+static bool mark_target_matches(const char *line, const char *mark) {
+    if (!rule_arg_matches(line, "-j", "MARK")) {
+        return false;
+    }
+    const char *p = strstr(line, "--set-xmark ");
+    if (p == NULL) {
+        p = strstr(line, "--set-mark ");
+    }
+    if (p == NULL) {
+        return false;
+    }
+    p = strchr(p, ' ');
+    if (p == NULL) {
+        return false;
+    }
+    while (*p == ' ' || *p == '\t') {
+        p++;
+    }
+    return mark_token_matches(p, mark);
 }
 
 /*
@@ -2021,8 +2076,6 @@ static bool mark_ranges_present(int family, const char *chain, bool dns_only) {
     int code = runv_to(fd, argv[0], argv);
     close(fd);
 
-    char want[96];
-    snprintf(want, sizeof(want), "-j MARK --set-mark %s", TPROXY_MARK);
     bool present[MAX_ACCESS_RANGES];
     memset(present, 0, sizeof(present));
     bool listed = false;
@@ -2032,7 +2085,7 @@ static bool mark_ranges_present(int family, const char *chain, bool dns_only) {
             listed = true;
             char line[1024];
             while (fgets(line, sizeof(line), file) != NULL) {
-                if (strstr(line, want) == NULL ||
+                if (!mark_target_matches(line, TPROXY_MARK) ||
                     strstr(line, " -p udp ") == NULL) {
                     continue;
                 }

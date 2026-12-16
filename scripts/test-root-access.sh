@@ -389,7 +389,15 @@ case " $* " in
       sed "s/^$name -w 2 -t $table //" |
       sed -E 's/--uid-owner ([0-9]+)-\1([[:space:]]|$)/--uid-owner \1\2/g' |
       sed -E 's/ -j TPROXY --on-port ([^ ]+) --tproxy-mark / -j TPROXY --on-port \1 --on-ip 0.0.0.0 --tproxy-mark /' |
-      sed -E 's/ -i ([^ ]+) -d 127\.0\.0\.0\/8 -j DROP/ -d 127.0.0.0\/8 -i \1 -j DROP/'
+      sed -E 's/ -i ([^ ]+) -d 127\.0\.0\.0\/8 -j DROP/ -d 127.0.0.0\/8 -i \1 -j DROP/' |
+      # iptables-legacy stores --set-mark as --set-xmark with an all-ones
+      # mask and lists that spelling. HyperOS does this on the real device;
+      # the verifier must accept the numeric value, not the literal text.
+      if [ -n "${T2S_MARK_MISMATCH:-}" ]; then
+        sed -E 's/ -j MARK --set-mark [^ ]+/ -j MARK --set-xmark 0x4b43\/0xffffffff/'
+      else
+        sed -E 's/ -j MARK --set-mark ([^ ]+)/ -j MARK --set-xmark \1\/0xffffffff/'
+      fi
     exit 0
     ;;
 esac
@@ -769,6 +777,15 @@ err_has tproxysilentdns "fallback DNS MARK verification failed (family=4 chain=B
 err_has tproxysilentdns "cannot mark IPv4 fallback DNS ahead of the LAN bypass"
 has tproxysilentdns "iptables -w 2 -t mangle -S BETTBOX_TPROXY"
 has tproxysilentdns "ip6tables -w 2 -t mangle -S BETTBOX_TPROXY"
+
+# -------------------------- the capture mark itself was rewritten
+# iptables-legacy lists `--set-mark 0x4b42` as
+# `--set-xmark 0x4b42/0xffffffff`; that is the same rule and must pass. A
+# different mark is not the capture mark and must still be rejected.
+T2S_MARK_MISMATCH=1 run_mode markmismatch
+err_has markmismatch "UDP MARK verification failed (family=4 chain=BETTBOX_TPROXY range=10101-10101"
+err_has markmismatch "TPROXY rule verification failed"
+has markmismatch "iptables -w 2 -t mangle -S BETTBOX_TPROXY"
 
 # ------------------ one range's fallback DNS MARK silently dropped (TPROXY)
 # Only the second captured range's MARK is missing from the mangle chain. The

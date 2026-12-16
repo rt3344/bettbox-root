@@ -75,12 +75,18 @@
 | 0072 | `0072-root-t2s-rule-verify.patch` | root: verify the capture policy rules reached the kernel |
 | 0073 | `0073-root-t2s-dns-all-ranges.patch` | root: verify every captured DNS range reached the kernel |
 | 0074 | `0074-root-hot-reload-bar-visible.patch` | root: keep the hot-reload progress bar visible for a minimum time |
+| 0075 | `0075-root-hot-reload-bar-solid.patch` | root: paint a solid hot-reload bar when animations are off |
+| 0076 | `0076-root-tether-stale-status-and-rule-count.patch` | root: clear a stale tether status and count rules with trailing space |
 
 root.59 起补丁栈只保留 ROOT 捕获相关改动。root.72 按运营者反馈恢复了
 0044（订阅热重载顶部进度条）；root.95 新增 0074，给该进度条加最短可见
-时长（800 ms），避免快速切换时在订阅选择弹窗关闭动画里一闪而过。
+时长（800 ms）；root.97 新增 0075，把热重载期间的不确定进度条改成
+确定值满格条（系统关闭动画时不确定条可能只画零宽段），并把最短可见
+时长延长到 1200 ms。root.97 新增 0076：每次启动热点共享前清掉上一次
+失败留下的 `root.status`，并让 `tun2socks.sh` 的 `ip rule show` 计数
+接受 HyperOS 输出末尾的空格。
 其余 0046、0048–0062 仍从补丁栈删除，编号保留不复用，被删内容见下表
-「已移除的通用补丁」。新补丁从 0075 起继续递增。
+「已移除的通用补丁」。新补丁从 0077 起继续递增。
 
 ## 已移除的通用补丁（root.59）
 

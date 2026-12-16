@@ -80,7 +80,9 @@ case " $* " in
     [ "${T2S_NO_RULES6:-0}" = 1 ] && n=0
     i=0
     while [ "$i" -lt "$n" ]; do
-      echo "890$i: from all iif lo uidrange 1-$i lookup 100"
+      # HyperOS `ip rule show` appends a trailing space after the table id;
+      # the counter must accept that instead of anchoring on the last byte.
+      echo "890$i: from all iif lo uidrange 1-$i lookup 100 "
       i=$((i + 1))
     done
     exit 0
@@ -90,7 +92,9 @@ case " $* " in
     [ "${T2S_NO_RULES4:-0}" = 1 ] && n=0
     i=0
     while [ "$i" -lt "$n" ]; do
-      echo "890$i: from all iif lo uidrange 1-$i lookup 100"
+      # HyperOS `ip rule show` appends a trailing space after the table id;
+      # the counter must accept that instead of anchoring on the last byte.
+      echo "890$i: from all iif lo uidrange 1-$i lookup 100 "
       i=$((i + 1))
     done
     exit 0

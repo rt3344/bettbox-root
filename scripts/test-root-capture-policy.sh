@@ -145,6 +145,17 @@ for needle in (
     if needle not in tether:
         sys.exit(f"RootPlugin: restartTether is missing {needle}")
 
+# A failed tether start leaves root.status behind. Every other backend start
+# deletes it before launching; tether must too, otherwise the poll reads the
+# stale error immediately and kills the fresh helper before it becomes ready.
+start_tether = body_of(
+    root, "private suspend fun startTetherLocked(options: VpnOptions): Boolean"
+)
+if "statusFile.delete()" not in start_tether:
+    sys.exit("RootPlugin: startTetherLocked does not clear a stale root.status")
+if start_tether.find("statusFile.delete()") > start_tether.find('ProcessBuilder("su"'):
+    sys.exit("RootPlugin: startTetherLocked must clear root.status before launching")
+
 # UID resolver lifecycle: every backend that keeps the original client tuple
 # must run the root /proc/net resolver on first start, after a live rebuild
 # and when resolving a flow. TPROXY is the regression this pins: its IPv4 TCP
