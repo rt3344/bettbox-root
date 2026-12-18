@@ -12,7 +12,9 @@
   （包括预发行版）只改变前面的上游版本号，不递增 `root.N`；只有补丁栈
   变更才递增 `root.N`。
 - 从 root.28 起每次交付：提交源码后打 annotated tag `root.N`，tag message
-  记录 versionCode 与全量/slim 产物的 sha256。
+  记录 versionCode 与全量/slim 产物的 sha256。GitHub release tag 按
+  `root-<上游 tag>-r<N>` 命名（例如 `root-v1.20.5-pre2-r98`），因此跟随
+  上游更新而复用的同一个 `root.N` 在不同上游版本上不会冲突。
 - `work/` 与 `dist/` 是可重建的构建缓存与产物，不进入 git。
 - root.1–root.46 的详细变更、验签、产物大小与 sha256 见 `BUILD-NOTES.md`
   对应小节；导入前的真实代码提交历史见 `history/`。
@@ -82,6 +84,7 @@
 | 0075 | `0075-root-hot-reload-bar-solid.patch` | root: paint a solid hot-reload bar when animations are off |
 | 0076 | `0076-root-tether-stale-status-and-rule-count.patch` | root: clear a stale tether status and count rules with trailing space |
 | 0077 | `0077-root-cold-start-no-fallback.patch` | root: keep cold start on the selected backend |
+| 0078 | `0078-root-startup-looping-bar.patch` | root: show a looping bar while the app starts |
 
 root.59 起补丁栈只保留 ROOT 捕获相关改动。root.72 按运营者反馈恢复了
 0044（订阅热重载顶部进度条）；root.95 新增 0074，给该进度条加最短可见
@@ -92,8 +95,11 @@ root.59 起补丁栈只保留 ROOT 捕获相关改动。root.72 按运营者反�
 接受 HyperOS 输出末尾的空格。新增 0077：冷启动只尝试用户选中的
 后端，启动失败就停止并提示，不再自动改用其他捕获后端；智能续连与
 看门狗恢复仍保留原有的回退顺序。
+root.98 新增 0078：进入应用初始化期间在移动端顶栏显示向右循环滑动的
+加载条（`startupLoading` + `LoopingLoadingBar`），最短可见 1200 ms，
+系统关闭动画时仍继续滑动；普通 `loadingProvider` 状态也复用该循环条。
 其余 0046、0048–0062 仍从补丁栈删除，编号保留不复用，被删内容见下表
-「已移除的通用补丁」。新补丁从 0078 起继续递增。
+「已移除的通用补丁」。新补丁从 0079 起继续递增。
 
 ## 已移除的通用补丁（root.59）
 

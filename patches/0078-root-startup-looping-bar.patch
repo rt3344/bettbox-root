@@ -1,0 +1,409 @@
+From 40c58ba80136dd6152c96f82bb2099ebe794da99 Mon Sep 17 00:00:00 2001
+From: BettboxRoot <bettbox-root@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 04:37:08 +0000
+Subject: [PATCH] root: show a looping bar while the app starts
+
+---
+ lib/controller/startup.dart        |  25 +++++++
+ lib/state.dart                     |   7 ++
+ lib/widgets/loading_bar.dart       | 115 +++++++++++++++++++++++++++++
+ lib/widgets/scaffold.dart          |  40 ++++++----
+ lib/widgets/widgets.dart           |   1 +
+ test/widgets/loading_bar_test.dart |  56 ++++++++++++++
+ test/widgets/scaffold_test.dart    |  55 ++++++++++++++
+ 7 files changed, 285 insertions(+), 14 deletions(-)
+ create mode 100644 lib/widgets/loading_bar.dart
+ create mode 100644 test/widgets/loading_bar_test.dart
+
+diff --git a/lib/controller/startup.dart b/lib/controller/startup.dart
+index 431cd354..31179280 100644
+--- a/lib/controller/startup.dart
++++ b/lib/controller/startup.dart
+@@ -138,7 +138,32 @@ extension AppControllerStartup on AppController {
+     await handleExit();
+   }
+ 
++  static const _startupBarMinVisible = Duration(milliseconds: 1200);
++
+   Future<void> init() async {
++    final startupWatch = Stopwatch()..start();
++    globalState.startupLoading.value = true;
++    commonPrint.log('[app/Startup] loading start');
++    try {
++      await _init();
++    } finally {
++      final remaining = _startupBarMinVisible - startupWatch.elapsed;
++      void hide() {
++        globalState.startupLoading.value = false;
++        commonPrint.log(
++          '[app/Startup] loading done elapsed=${startupWatch.elapsedMilliseconds}ms',
++        );
++      }
++
++      if (remaining > Duration.zero) {
++        Timer(remaining, hide);
++      } else {
++        hide();
++      }
++    }
++  }
++
++  Future<void> _init() async {
+     FlutterError.onError = (details) {
+       if (kDebugMode) {
+         FlutterError.dumpErrorToConsole(details);
+diff --git a/lib/state.dart b/lib/state.dart
+index 61c0d391..2e1c90ff 100644
+--- a/lib/state.dart
++++ b/lib/state.dart
+@@ -85,12 +85,19 @@ class GlobalState {
+   final navigatorKey = GlobalKey<NavigatorState>();
+   final backgroundMode = ValueNotifier<bool>(false);
+   final animationEnabled = ValueNotifier<bool>(true);
++
+   /// Drives a solid top progress bar while a profile hot reload is running.
+   ///
+   /// The indeterminate [LinearProgressIndicator] paints a zero-width segment
+   /// when system animations are disabled, which looks like no progress bar at
+   /// all. The hot reload path renders a determinate bar instead.
+   final hotReloading = ValueNotifier<bool>(false);
++
++  /// True while the application is opening and restoring its initial state.
++  ///
++  /// Kept separate from [loadingProvider] so operations that clear their own
++  /// loading state cannot hide the entry progress bar.
++  final startupLoading = ValueNotifier<bool>(false);
+   AppController? _appController;
+   bool? _isAndroidTV;
+   int _taskLoopToken = 0;
+diff --git a/lib/widgets/loading_bar.dart b/lib/widgets/loading_bar.dart
+new file mode 100644
+index 00000000..59a6ab6a
+--- /dev/null
++++ b/lib/widgets/loading_bar.dart
+@@ -0,0 +1,115 @@
++import 'dart:math' as math;
++
++import 'package:material_ui/material_ui.dart';
++
++/// Width of the moving segment in a [LoopingLoadingBar].
++///
++/// Kept as a pure function so geometry can be covered without pumping frames.
++double loadingBarSegmentWidth(double width, double minHeight) {
++  if (width <= 0) {
++    return 0;
++  }
++  final minSegment = math.min(minHeight * 2, width);
++  return (width * 0.36).clamp(minSegment, width).toDouble();
++}
++
++/// Horizontal offset of the moving segment for a 0..1 progress value.
++///
++/// The segment starts just off the left edge, travels to the right and ends
++/// just off the right edge; repeating the controller makes it loop.
++double loadingBarOffset(double width, double segmentWidth, double progress) {
++  final eased = Curves.easeInOut.transform(progress.clamp(0.0, 1.0));
++  return (width + segmentWidth) * eased - segmentWidth;
++}
++
++/// A horizontal bar that keeps sweeping a segment from left to right.
++///
++/// Unlike an indeterminate [LinearProgressIndicator], the animation uses
++/// [AnimationBehavior.preserve] so the sweep stays visible even when the
++/// platform asks applications to turn animations off.
++class LoopingLoadingBar extends StatefulWidget {
++  final double minHeight;
++  final Color? color;
++  final Color? backgroundColor;
++
++  const LoopingLoadingBar({
++    super.key,
++    this.minHeight = 4,
++    this.color,
++    this.backgroundColor,
++  });
++
++  @override
++  State<LoopingLoadingBar> createState() => _LoopingLoadingBarState();
++}
++
++class _LoopingLoadingBarState extends State<LoopingLoadingBar>
++    with SingleTickerProviderStateMixin {
++  late final AnimationController _controller = AnimationController(
++    vsync: this,
++    duration: const Duration(milliseconds: 1400),
++    animationBehavior: AnimationBehavior.preserve,
++  )..repeat();
++
++  @override
++  void dispose() {
++    _controller.dispose();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final colorScheme = Theme.of(context).colorScheme;
++    final color = widget.color ?? colorScheme.primary;
++    final track = widget.backgroundColor ?? color.withValues(alpha: 0.15);
++    return RepaintBoundary(
++      child: SizedBox(
++        height: widget.minHeight,
++        width: double.infinity,
++        child: LayoutBuilder(
++          builder: (_, constraints) {
++            final width = constraints.maxWidth;
++            if (width <= 0) {
++              return ColoredBox(color: track);
++            }
++            final segment = loadingBarSegmentWidth(width, widget.minHeight);
++            return Stack(
++              fit: StackFit.expand,
++              children: [
++                ColoredBox(color: track),
++                AnimatedBuilder(
++                  animation: _controller,
++                  builder: (_, child) {
++                    final left = loadingBarOffset(
++                      width,
++                      segment,
++                      _controller.value,
++                    );
++                    return Stack(
++                      clipBehavior: Clip.hardEdge,
++                      children: [
++                        Positioned(
++                          left: left,
++                          width: segment,
++                          top: 0,
++                          bottom: 0,
++                          child: child!,
++                        ),
++                      ],
++                    );
++                  },
++                  child: DecoratedBox(
++                    decoration: BoxDecoration(
++                      color: color,
++                      borderRadius: BorderRadius.circular(99),
++                    ),
++                  ),
++                ),
++              ],
++            );
++          },
++        ),
++      ),
++    );
++  }
++}
+diff --git a/lib/widgets/scaffold.dart b/lib/widgets/scaffold.dart
+index 8042b29c..c0d67856 100644
+--- a/lib/widgets/scaffold.dart
++++ b/lib/widgets/scaffold.dart
+@@ -18,6 +18,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+ import 'action_group.dart';
+ import 'chip.dart';
++import 'loading_bar.dart';
+ import 'text.dart';
+ import 'tv_text_field.dart';
+ 
+@@ -298,20 +299,31 @@ class CommonScaffoldState extends State<CommonScaffold> {
+   }
+ 
+   Widget _buildLoading() {
+-    return Consumer(
+-      builder: (_, ref, _) {
+-        final loading = ref.watch(loadingProvider);
+-        final isMobileView = ref.watch(isMobileViewProvider);
+-        if (!loading || !isMobileView) {
+-          return Container();
+-        }
+-        // Indeterminate indicators depend on the animation ticker. On ROMs
+-        // with system animations disabled they can paint a zero-width segment
+-        // and look like no bar at all, so hot reloads use a full determinate
+-        // bar for the whole minimum-visible window.
+-        return globalState.hotReloading.value
+-            ? const LinearProgressIndicator(value: 1, minHeight: 6)
+-            : const LinearProgressIndicator();
++    return ListenableBuilder(
++      listenable: Listenable.merge([
++        globalState.startupLoading,
++        globalState.hotReloading,
++      ]),
++      builder: (_, _) {
++        return Consumer(
++          builder: (_, ref, _) {
++            final loading =
++                ref.watch(loadingProvider) ||
++                globalState.startupLoading.value ||
++                globalState.hotReloading.value;
++            final isMobileView = ref.watch(isMobileViewProvider);
++            if (!loading || !isMobileView) {
++              return Container();
++            }
++            // Hot reloads keep a solid full bar for their minimum-visible
++            // window; startup and other loading states sweep a visible segment
++            // that does not depend on the system animation setting.
++            if (globalState.hotReloading.value) {
++              return const LinearProgressIndicator(value: 1, minHeight: 6);
++            }
++            return const IgnorePointer(child: LoopingLoadingBar());
++          },
++        );
+       },
+     );
+   }
+diff --git a/lib/widgets/widgets.dart b/lib/widgets/widgets.dart
+index b2548788..26841f0f 100644
+--- a/lib/widgets/widgets.dart
++++ b/lib/widgets/widgets.dart
+@@ -18,6 +18,7 @@ export 'user_agent_dialog.dart';
+ export 'keep_scope.dart';
+ export 'line_chart.dart';
+ export 'list.dart';
++export 'loading_bar.dart';
+ export 'null_status.dart';
+ export 'open_container.dart';
+ export 'popup.dart';
+diff --git a/test/widgets/loading_bar_test.dart b/test/widgets/loading_bar_test.dart
+new file mode 100644
+index 00000000..9642ebd7
+--- /dev/null
++++ b/test/widgets/loading_bar_test.dart
+@@ -0,0 +1,56 @@
++import 'package:bett_box/widgets/widgets.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:material_ui/material_ui.dart';
++
++void main() {
++  test('循环进度条几何：从左外侧扫到右外侧且单调向右', () {
++    expect(loadingBarSegmentWidth(0, 4), 0);
++    expect(loadingBarSegmentWidth(400, 4), closeTo(144, 0.001));
++    expect(loadingBarSegmentWidth(6, 4), 6);
++
++    final segment = loadingBarSegmentWidth(400, 4);
++    expect(loadingBarOffset(400, segment, 0), -segment);
++    expect(loadingBarOffset(400, segment, 1), 400);
++
++    var previous = loadingBarOffset(400, segment, 0);
++    for (var step = 1; step <= 10; step++) {
++      final current = loadingBarOffset(400, segment, step / 10);
++      expect(current, greaterThan(previous));
++      previous = current;
++    }
++  });
++
++  testWidgets('系统关闭动画时循环条仍持续向右滑动', (tester) async {
++    tester.platformDispatcher.accessibilityFeaturesTestValue =
++        const FakeAccessibilityFeatures(disableAnimations: true);
++    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
++
++    await tester.pumpWidget(
++      const MaterialApp(
++        home: Scaffold(
++          body: Center(child: SizedBox(width: 400, child: LoopingLoadingBar())),
++        ),
++      ),
++    );
++    final segment = find.descendant(
++      of: find.byType(LoopingLoadingBar),
++      matching: find.byWidgetPredicate(
++        (widget) =>
++            widget is DecoratedBox &&
++            widget.decoration is BoxDecoration &&
++            (widget.decoration as BoxDecoration).borderRadius != null,
++      ),
++    );
++    expect(segment, findsOneWidget);
++
++    await tester.pump(const Duration(milliseconds: 250));
++    final first = tester.getTopLeft(segment).dx;
++    await tester.pump(const Duration(milliseconds: 350));
++    final second = tester.getTopLeft(segment).dx;
++    await tester.pump(const Duration(milliseconds: 350));
++    final third = tester.getTopLeft(segment).dx;
++
++    expect(second, greaterThan(first));
++    expect(third, greaterThan(second));
++  });
++}
+diff --git a/test/widgets/scaffold_test.dart b/test/widgets/scaffold_test.dart
+index a7f35936..797ae3f2 100644
+--- a/test/widgets/scaffold_test.dart
++++ b/test/widgets/scaffold_test.dart
+@@ -2,6 +2,7 @@ import 'package:bett_box/common/common.dart';
+ import 'package:bett_box/models/models.dart';
+ import 'package:bett_box/providers/providers.dart';
+ import 'package:bett_box/state.dart';
++import 'package:bett_box/widgets/loading_bar.dart';
+ import 'package:bett_box/widgets/scaffold.dart';
+ import 'package:bett_box/widgets/slide_pages.dart';
+ import 'package:material_ui/material_ui.dart';
+@@ -67,6 +68,8 @@ bool _hasMaskLayer(WidgetTester tester) {
+ 
+ void main() {
+   setUp(() {
++    globalState.hotReloading.value = false;
++    globalState.startupLoading.value = false;
+     globalState.appState = AppState(
+       brightness: Brightness.light,
+       version: 0,
+@@ -288,4 +291,56 @@ void main() {
+     expect(builds, initial + 2);
+     expect(find.text('b'), findsOneWidget);
+   });
++
++  testWidgets('进入应用时顶栏显示向右循环的加载条，结束后收起', (tester) async {
++    addTearDown(() => globalState.startupLoading.value = false);
++    await tester.pumpWidget(_buildApp(body: _list()));
++    await tester.pump();
++    expect(find.byType(LoopingLoadingBar), findsNothing);
++
++    globalState.startupLoading.value = true;
++    await tester.pump();
++    expect(find.byType(LoopingLoadingBar), findsOneWidget);
++
++    globalState.startupLoading.value = false;
++    await tester.pump();
++    expect(find.byType(LoopingLoadingBar), findsNothing);
++  });
++
++  testWidgets('普通 loadingProvider 状态也使用循环条，桌面视图不显示', (tester) async {
++    await tester.pumpWidget(_buildApp(body: _list()));
++    final container = ProviderScope.containerOf(
++      tester.element(find.byType(CommonScaffold)),
++    );
++    await tester.pump();
++    container.read(loadingProvider.notifier).value = true;
++    await tester.pump();
++    expect(find.byType(LoopingLoadingBar), findsOneWidget);
++
++    container.read(loadingProvider.notifier).value = false;
++    await tester.pump();
++    expect(find.byType(LoopingLoadingBar), findsNothing);
++
++    globalState.startupLoading.value = true;
++    addTearDown(() => globalState.startupLoading.value = false);
++    await tester.pumpWidget(const SizedBox());
++    await tester.pumpWidget(_buildApp(body: _list(), mobile: false));
++    await tester.pump();
++    expect(find.byType(LoopingLoadingBar), findsNothing);
++  });
++
++  testWidgets('订阅热重载时仍显示满格确定进度条', (tester) async {
++    addTearDown(() {
++      globalState.hotReloading.value = false;
++      globalState.startupLoading.value = false;
++    });
++    globalState.hotReloading.value = true;
++    await tester.pumpWidget(_buildApp(body: _list()));
++    await tester.pump();
++    final indicator = tester.widget<LinearProgressIndicator>(
++      find.byType(LinearProgressIndicator),
++    );
++    expect(indicator.value, 1);
++    expect(find.byType(LoopingLoadingBar), findsNothing);
++  });
+ }
