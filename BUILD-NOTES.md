@@ -50,6 +50,8 @@ rules and patch index, and `history/` for the 28 pre-import source commits.
   process-lookup fix. The full 62-patch stack was rebased onto
   appshubcc/Bettbox v1.20.5-pre2 (`0574c713`) and verified with
   `git am --3way` on a fresh clone; the tree matches the rebased branch.
+  CI also applies the same stack to v1.20.5 stable (`1424c808`) for the
+  `1.20.5-root.98` build.
 - `helper/root-tun.c` is compiled by `scripts/build.sh` into
   `libbettbox-root-tunfd.so`.
 - `vendor/arm64-v8a/libhev-socks5-tunnel-cli.so` is the hev helper.
@@ -2321,7 +2323,20 @@ true 时画不确定 `LinearProgressIndicator`，启动阶段该状态不稳定�
   `5ac12dbf732ef528f939d356d9d11828527a2df1cce5f28d37e1c608ecbdab28`；
   slim `Bettbox-1.20.5-pre2-root.98-arm64-v8a-slim.apk`，49408359 B，
   sha256 `85cc8e98fe825c18514a93e0f2c445087f2dabb73d2f11648870d59e7c91e368`。
-- bot5 于 `14:31:14 / 14:31:19 UTC` 分别发送 full 与 slim。
+- bot5 于 `14:31:14 / 14:31:19 UTC` 分别发送预发行版 full 与 slim。
+- 上游随后发布正式版 v1.20.5（`1424c808`，上游 versionCode
+  `2026121801`）。定时 CI run `50252246884`（head `0ee58b1`）在
+  `07:56–08:05 UTC` 自动将 0001–0078 应用到正式版，check + build 全绿，
+  `08:05:48 UTC` 发布 `root-v1.20.5-r98`；补丁栈未变，跟随上游版本
+  更新仍为 root.98。
+- 正式版下载后复检 `verify-apk.sh` 与 `verify-apk.sh --slim` 全过：
+  versionName `1.20.5-root.98`，versionCode `2026121899`，cert
+  `857b5056…1278b9`；full `Bettbox-1.20.5-root.98-arm64-v8a.apk`，
+  49410788 B，sha256
+  `80b466d52fd91d5f705b625aec477d2f4a81b34979ad2e5c45ec2dfece162938`；
+  slim `Bettbox-1.20.5-root.98-arm64-v8a-slim.apk`，49461607 B，sha256
+  `0f2d3fac2d5dde3fa5e2bc789ae829efcaf913d3ca19e4f520950a60b89ae212`。
+- bot5 于 `14:34:12 / 14:34:18 UTC` 分别发送正式版 full 与 slim。
 
 ## root.97 — 热重载满格进度条、tether/TUN2SOCKS 修复与冷启动不回退（2026-12-16）
 
