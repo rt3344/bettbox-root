@@ -47,7 +47,7 @@ rules and patch index, and `history/` for the 28 pre-import source commits.
   `patches/0002-root-fakeip-dns-hijack.patch` is the root.4 fake-IP fix
   (DNS gating + `:15353`, TUN2SOCKS DNS DNAT, TUN IPv6 DNS, unique TUN
   names). `patches/0003-root-resolve-process-owner.patch` is the root.5
-  process-lookup fix. The full 61-patch stack was rebased onto
+  process-lookup fix. The full 62-patch stack was rebased onto
   appshubcc/Bettbox v1.20.5-pre2 (`0574c713`) and verified with
   `git am --3way` on a fresh clone; the tree matches the rebased branch.
 - `helper/root-tun.c` is compiled by `scripts/build.sh` into
@@ -2280,6 +2280,48 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   12:41:51 UTC 发送成功。两个 ~50 MiB APK 不能合并成相册
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
+
+## root.98 — 进入应用时的横向循环加载条（2026-12-18）
+
+基于反馈「进入软件时会出现一个横向向右循环滑动的条，新版本仍然没有」
+定位到 `CommonScaffold._buildLoading()`：原版只在 `loadingProvider` 为
+true 时画不确定 `LinearProgressIndicator`，启动阶段该状态不稳定，且
+系统关闭动画时不确定指示器可能只画零宽段，看起来完全没有条。
+
+改动（0078，`lib/widgets/loading_bar.dart` 等）：
+
+- 新增 `LoopingLoadingBar`：确定宽度的圆角段从左侧外沿单调扫到右侧外沿，
+  1400 ms 循环；`AnimationBehavior.preserve` 不受系统关闭动画影响。
+  几何计算抽成纯函数 `loadingBarSegmentWidth` / `loadingBarOffset`。
+- `globalState.startupLoading` 独立于 `loadingProvider`，在
+  `AppController.init()` 开始即置 true，`finally` 用不阻塞初始化的
+  `Timer` 保证最短可见 1200 ms；其他加载操作清零不会提前隐藏启动条。
+- `CommonScaffold._buildLoading()` 同时监听 `loadingProvider`、
+  `startupLoading`、`hotReloading`，仅在移动端视图显示：热重载保持
+  6 dp 满格确定条，启动和普通加载状态显示循环滑动条。
+- 新增 `test/widgets/loading_bar_test.dart`（几何、单调向右、关闭系统
+  动画仍滑动）与 `test/widgets/scaffold_test.dart` 用例（启动显示/收起、
+  `loadingProvider`、桌面隐藏、热重载满格条）。
+
+验证（2026-12-18）：
+
+- `dart analyze` 对改动与测试文件无问题；`flutter test` 运行
+  `loading_bar_test.dart` + `scaffold_test.dart` 共 13 项全通过
+  （`FakeAccessibilityFeatures(disableAnimations: true)` 下位置持续右移）。
+- 62 个补丁在干净 v1.20.5-pre2（`0574c713`）树 `git am --3way` 通过，
+  结果树 `aa97edead3c53e108cf1bab7f36599b327c0ecdd` 与 rebased 源树一致。
+- CI run `50226148765`（head `0ee58b18f6d69df74bfbfa0015a14805b691812f`）
+  check + build 全绿，2026-12-18 `04:48:11 UTC` 发布 GitHub pre-release
+  `root-v1.20.5-pre2-r98`。
+- 下载后复检 `verify-apk.sh` 与 `verify-apk.sh --slim` 全过：
+  versionName `1.20.5-pre2-root.98`，versionCode `2026120999`，cert
+  `857b5056…1278b9`，v2 签名、zipalign `-P 16 4`、14 个库 16 KB ELF
+  对齐、四个 helper PIE、slim 50 MiB 上限均通过。
+- full `Bettbox-1.20.5-pre2-root.98-arm64-v8a.apk`，49356360 B，sha256
+  `5ac12dbf732ef528f939d356d9d11828527a2df1cce5f28d37e1c608ecbdab28`；
+  slim `Bettbox-1.20.5-pre2-root.98-arm64-v8a-slim.apk`，49408359 B，
+  sha256 `85cc8e98fe825c18514a93e0f2c445087f2dabb73d2f11648870d59e7c91e368`。
+- bot5 于 `14:31:14 / 14:31:19 UTC` 分别发送 full 与 slim。
 
 ## root.97 — 热重载满格进度条、tether/TUN2SOCKS 修复与冷启动不回退（2026-12-16）
 

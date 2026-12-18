@@ -1,8 +1,10 @@
 # 版本记录
 
 当前补丁基线：appshubcc/Bettbox v1.20.5-pre2（`0574c713`，预发行版），
-上游 versionCode `2026120901`。已验证的上一个正式基线为 v1.20.4
-（`5ddc7f0`），其 root.97 交付已发送。
+上游 versionCode `2026120901`。当前补丁栈（0001–0078）已交付
+`1.20.5-pre2-root.98`；上一个正式基线为 v1.20.4（`5ddc7f0`），其
+root.97 交付已发送。预发行版先以 root.97 验证过 62 补丁重放，追加 0078
+后按规则递增为 root.98。
 
 ## 规则
 
@@ -210,6 +212,26 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.98（2026-12-18），tag `root.98`，上游 v1.20.5-pre2（预发行版）：
+
+- 新增 0078：进入应用初始化阶段在移动端顶栏显示 `LoopingLoadingBar`
+  横向向右循环滑动的加载条；`startupLoading` 与 `loadingProvider`
+  分离，其他加载操作清零不会提前收起；启动加载最短可见 1200 ms，
+  使用 `AnimationBehavior.preserve`，系统关闭动画时仍持续滑动。
+- 订阅热重载仍使用 6 dp 满格确定值进度条；普通 `loadingProvider`
+  加载状态也使用循环滑动条，桌面视图不显示；新增纯几何函数与组件
+  测试覆盖循环方向、关闭动画、启动/结束收起、桌面隐藏与热重载条。
+- 62 个补丁在干净 v1.20.5-pre2 树 `git am --3way` 通过，产物树一致。
+- CI run `50226148765`（head `0ee58b1`）check + build 全绿，发布
+  GitHub pre-release `root-v1.20.5-pre2-r98`。
+- full `Bettbox-1.20.5-pre2-root.98-arm64-v8a.apk`，49356360 B，sha256
+  `5ac12dbf732ef528f939d356d9d11828527a2df1cce5f28d37e1c608ecbdab28`
+- slim `Bettbox-1.20.5-pre2-root.98-arm64-v8a-slim.apk`，49408359 B，sha256
+  `85cc8e98fe825c18514a93e0f2c445087f2dabb73d2f11648870d59e7c91e368`
+- versionName `1.20.5-pre2-root.98`，versionCode `2026120999`，cert
+  SHA-256 `857b5056…1278b9`；full/slim 均通过 `verify-apk.sh`。
+- bot5 于 2026-12-18 `14:31:14 / 14:31:19 UTC` 分别发送 full 与 slim。
 
 root.97（2026-12-16），tag `root.97`：
 
