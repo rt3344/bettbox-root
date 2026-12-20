@@ -1,16 +1,19 @@
 # 版本记录
 
 当前上游：appshubcc/Bettbox v1.20.5 正式版（`1424c808`，上游
-versionCode `2026121801`），已交付 `1.20.5-root.100`；补丁栈最初
+versionCode `2026121801`），已交付 `1.20.5-root.99`；补丁栈最初
 rebase 到预发行版 v1.20.5-pre2（`0574c713`，上游 versionCode
-`2026120901`），并在其与 v1.20.5 上均构建验证。当前补丁栈（0001–0082，
-66 个补丁文件）已交付 `1.20.5-pre2-root.100` 与 `1.20.5-root.100`；
-上一个正式基线为 v1.20.4（`5ddc7f0`），其 root.97 交付已发送。
+`2026120901`），并在其与 v1.20.5 上均构建验证。root.100 的补丁
+（0078–0082）已合入当前补丁栈，但该版 CI 未完成、没有发布或交付；
+当前补丁栈共 67 个补丁文件（0001–0083），新补丁 0083 让 Gradle 按
+构建参数选择 ABI，CI 改为矩阵构建上游 Android 全部 8 个变体
+（android / android-standard × arm64-v8a / armeabi-v7a / x86_64 /
+universal）并为两种 arm64 变体生成 slim 包，因此递增为 root.101；
+上游版本跟随更新但补丁栈不变时沿用同一个 root.N。上一个正式基线为
+v1.20.4（`5ddc7f0`），其 root.97 交付已发送。
 root.98/root.99 误加了冷启动与后台返回入口条，实际需求是热切换 ROOT
 后端时显示顶部循环加载条；0080 撤掉后台返回条、0081 撤掉冷启动强制
-包装（保留可见循环条组件）、0082 在热换后端期间置加载状态，共 66 个
-补丁并递增为 root.100；正式版跟随上游版本更新，补丁栈不变，沿用
-root.100。
+包装（保留可见循环条组件）、0082 在热换后端期间置加载状态。
 
 ## 规则
 
@@ -97,6 +100,7 @@ root.100。
 | 0080 | `0080-root-remove-resume-entry-bar.patch` | root: remove the resume-only entry bar |
 | 0081 | `0081-root-visible-looping-loading-bar.patch` | root: keep a visible looping bar for loading states |
 | 0082 | `0082-root-hot-switch-loading-bar.patch` | root: show the top loading bar while hot-switching the backend |
+| 0083 | `0083-root-select-abi-filters.patch` | root: select packaged ABIs per build (arm64-v8a / armeabi-v7a / x86_64 / universal) |
 
 root.59 起补丁栈只保留 ROOT 捕获相关改动。root.72 按运营者反馈恢复了
 0044（订阅热重载顶部进度条）；root.95 新增 0074，给该进度条加最短可见
@@ -120,8 +124,13 @@ root.100 纠正误读：用户要的是热切换 ROOT 后端时显示顶部循�
 `AppController.switchRootBackend()` 调用原生热换期间用 `LoadingPulse`
 置 `loadingProvider`（最短可见 1200 ms，异常也会收起）并写
 `[app/RootSwitch] start/done` 日志。
+root.101 新增 0083：把 0033 写死的 `abiFilters = arm64-v8a` 改为从
+`BETTBOX_ABI_FILTERS` 读取，按构建选择单个 ABI 或 universal 的三个
+ABI；补充 armeabi-v7a / x86_64 的 vendored helper，构建脚本与 CI 按
+上游矩阵生成全部 8 个 Android 变体、沿用上游命名并汇总
+`sha256sums.txt`。
 其余 0046、0048–0062 仍从补丁栈删除，编号保留不复用，被删内容见下表
-「已移除的通用补丁」。新补丁从 0083 起继续递增。
+「已移除的通用补丁」。
 
 ## 已移除的通用补丁（root.59）
 

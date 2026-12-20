@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rebuild the patched hev-socks5-tproxy helper shipped in
-# vendor/arm64-v8a/libhev-socks5-tproxy-cli.so.
+# vendor/<abi>/libhev-socks5-tproxy-cli.so (arm64-v8a, armeabi-v7a, x86_64).
 #
 # The helper is a patched upstream tree, not a fork: clone heiher's repo at
 # the pinned commit, apply vendor/patches/hev-tproxy-uid-auth.patch (parent
@@ -29,7 +29,8 @@
 #
 # Environment:
 #   HEV_NDK       NDK r29 root (default /usr/local/lib/android/sdk/ndk/29.0.14206865);
-#                 must stay 29.0.14206865 for the vendored hash to reproduce
+#                 must stay 29.0.14206865 for the vendored hashes to reproduce
+#   HEV_ABI       ABI to build: arm64-v8a (default), armeabi-v7a, x86_64
 #   WORK          scratch root (default <repo>/work)
 set -euo pipefail
 
@@ -43,17 +44,32 @@ TASK_COMMIT=9d9ecaeda89b063111def23cce37c4737a5c177d
 YAML_COMMIT=0c82efd10dc67b9e7f159d2c7f5d1dc3c1b5bc11
 NDK_VERSION=29.0.14206865
 API=26
-ABI=arm64-v8a
-# sha256 of the vendored binary with .note.gnu.build-id removed.
-# root.40: build the standalone executable instead of a shared library.
-EXPECTED_NORMALIZED=5c94d6a74354d1582f6a4e7284e35d59526243f0c042edbc9b1ef9685444da53
+ABI=${HEV_ABI:-arm64-v8a}
 
 PATCH_PARENT=$REPO_DIR/vendor/patches/hev-tproxy-uid-auth.patch
 PATCH_CORE=$REPO_DIR/vendor/patches/hev-tproxy-uid-auth-core.patch
 PATCH_ANDROID=$REPO_DIR/vendor/patches/hev-tproxy-android-exec.patch
-VENDORED=$REPO_DIR/vendor/arm64-v8a/libhev-socks5-tproxy-cli.so
 
 die() { echo "build-hev: $*" >&2; exit 1; }
+
+# sha256 of each vendored binary with .note.gnu.build-id removed.
+# root.40: build the standalone executable instead of a shared library.
+# root.101: build every Android ABI shipped by the root line.
+case "$ABI" in
+  arm64-v8a)
+    EXPECTED_NORMALIZED=5c94d6a74354d1582f6a4e7284e35d59526243f0c042edbc9b1ef9685444da53
+    ;;
+  armeabi-v7a)
+    EXPECTED_NORMALIZED=8677e5195fe3ca52b205fe92fc1569749e4839b7e2e48b29353c1af98ceee814
+    ;;
+  x86_64)
+    EXPECTED_NORMALIZED=7187f4f50b3d0ad1044aa6c14ec0681b144e1718699261dcf77a63088ea9b5d3
+    ;;
+  *)
+    die "unsupported ABI: $ABI (want arm64-v8a, armeabi-v7a, or x86_64)"
+    ;;
+esac
+VENDORED=$REPO_DIR/vendor/$ABI/libhev-socks5-tproxy-cli.so
 
 MODE=verify
 for arg in "$@"; do

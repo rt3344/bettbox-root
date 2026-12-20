@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
-# Build the Bettbox ROOT (TUN(ROOT) + TUN2SOCKS + REDIRECT + TPROXY +
-# REDIRECT+TPROXY hybrid + BPF2SOCKS) arm64 APK from an upstream release tag.
+# Build a Bettbox ROOT (TUN(ROOT) + TUN2SOCKS + REDIRECT + TPROXY +
+# REDIRECT+TPROXY hybrid + BPF2SOCKS) APK from an upstream release tag.
 #
 # This repository never forks Bettbox. It checks out the requested upstream
 # tag into WORK/, applies patches/, builds the root TUN fd helper with the
-# NDK, drops in the vendored hev helper and builds. Nothing is written back
-# to the upstream checkout.
+# NDK, drops in the vendored hev/bpf2socks helpers for the selected ABI(s)
+# and builds. Nothing is written back to the upstream checkout.
 #
 # Environment:
 #   TAG                  upstream tag, e.g. v1.20.4 or v1.20.5-pre2
 #                        (default: newest upstream release, including
 #                        prereleases)
+#   ABI                  arm64-v8a (default), armeabi-v7a, x86_64, or
+#                        universal (all three ABIs in one APK)
+#   STANDARD             true for the upstream "standard" core variant
+#                        (easytier/tailscale/zerotier/fake-tcp/gVisor),
+#                        false (default) for the regular variant
 #   WORK                 scratch directory (default: <repo>/work)
 #   DIST                 output directory (default: <repo>/dist)
 #   FLUTTER              flutter executable (default: flutter on PATH)
@@ -19,15 +24,17 @@
 #   ANDROID_NDK          required, e.g. .../ndk/28.2.13676358
 #   CORE_VERSION         version stamped into libmeta (default: TAG minus v)
 #   ROOT_REV             root line revision (default: 1); the APK is named
-#                        <upstream>-root.<ROOT_REV> and versionCode is
-#                        upstream versionCode + ROOT_REV
+#                        <upstream>-root.<ROOT_REV>-android[-standard]-<abi>
+#                        and versionCode is upstream versionCode + ROOT_REV
 #   ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD /
 #   ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD
 #                        optional release signing; falls back to debug key
 #
 # Examples:
 #   TAG=v1.20.4 scripts/build.sh
-#   scripts/build.sh                 # latest upstream release
+#   ABI=armeabi-v7a TAG=v1.20.5-pre2 scripts/build.sh
+#   ABI=universal STANDARD=true TAG=v1.20.5 scripts/build.sh
+#   scripts/build.sh                 # latest upstream release, arm64-v8a
 set -euo pipefail
 
 REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -36,9 +43,43 @@ DIST=${DIST:-$REPO_DIR/dist}
 FLUTTER=${FLUTTER:-flutter}
 DART=${DART:-dart}
 UPSTREAM_URL=${UPSTREAM_URL:-https://github.com/appshubcc/Bettbox.git}
+ABI=${ABI:-arm64-v8a}
+STANDARD=${STANDARD:-false}
 : "${JAVA_HOME:?JAVA_HOME is required}"
 : "${ANDROID_NDK:?ANDROID_NDK is required}"
 export JAVA_HOME ANDROID_NDK
+
+case "$ABI" in
+  arm64-v8a)
+    TARGET_ABIS=(arm64-v8a)
+    SETUP_ARCHES=(arm64)
+    FLUTTER_PLATFORMS=(android-arm64)
+    ;;
+  armeabi-v7a)
+    TARGET_ABIS=(armeabi-v7a)
+    SETUP_ARCHES=(arm)
+    FLUTTER_PLATFORMS=(android-arm)
+    ;;
+  x86_64)
+    TARGET_ABIS=(x86_64)
+    SETUP_ARCHES=(amd64)
+    FLUTTER_PLATFORMS=(android-x64)
+    ;;
+  universal)
+    TARGET_ABIS=(arm64-v8a armeabi-v7a x86_64)
+    SETUP_ARCHES=(arm64 arm amd64)
+    FLUTTER_PLATFORMS=(android-arm android-arm64 android-x64)
+    ;;
+  *)
+    echo "invalid ABI: $ABI (want arm64-v8a, armeabi-v7a, x86_64, or universal)" >&2
+    exit 2
+    ;;
+esac
+
+case "$STANDARD" in
+  true|false) ;;
+  *) echo "invalid STANDARD: $STANDARD (want true or false)" >&2; exit 2 ;;
+esac
 
 resolve_tag() {
   if [ -n "${TAG:-}" ] && [ "$TAG" != "latest" ]; then
@@ -66,6 +107,10 @@ print(releases[0]["tag_name"] if releases else "")' 2>/dev/null || true)
 
 TAG=$(resolve_tag)
 VERSION=${TAG#v}
+APP_ENV=pre
+if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  APP_ENV=stable
+fi
 SRC=$WORK/Bettbox-$TAG
 mkdir -p "$WORK" "$DIST"
 
@@ -106,28 +151,41 @@ else
   rm -rf .dart_tool/build
 fi
 
-VENDOR_DIR=$REPO_DIR/vendor/arm64-v8a
-VENDOR_LIBS=(
-  libhev-socks5-tunnel-cli.so
-  libhev-socks5-tproxy-cli.so
-  libbpf2socks.so
-)
-mkdir -p android/app/src/main/jniLibs/arm64-v8a
-for lib in "${VENDOR_LIBS[@]}"; do
-  [ -f "$VENDOR_DIR/$lib" ] || { echo "missing $VENDOR_DIR/$lib" >&2; exit 1; }
-  cp "$VENDOR_DIR/$lib" android/app/src/main/jniLibs/arm64-v8a/
-done
+# Drop native inputs left by a previous build/variant in a reused WORK tree so
+# they cannot leak into this APK's ABI set.
+rm -rf libclash/android android/app/src/main/jniLibs
+mkdir -p android/app/src/main/jniLibs
 
-# Build the root TUN fd helper from source with the same NDK as the core.
-HELPER_SRC=$REPO_DIR/helper/root-tun.c
-[ -f "$HELPER_SRC" ] || { echo "missing $HELPER_SRC" >&2; exit 1; }
-HELPER_CC=$(find "$ANDROID_NDK/toolchains/llvm/prebuilt" -maxdepth 3 \
-  -name 'aarch64-linux-android26-clang' | head -1)
-[ -n "$HELPER_CC" ] || { echo "cannot find NDK clang in $ANDROID_NDK" >&2; exit 1; }
-"$HELPER_CC" -O2 -s -fPIE -pie \
-  -Wl,-z,max-page-size=16384 \
-  -o android/app/src/main/jniLibs/arm64-v8a/libbettbox-root-tunfd.so \
-  "$HELPER_SRC"
+for abi in "${TARGET_ABIS[@]}"; do
+  VENDOR_DIR=$REPO_DIR/vendor/$abi
+  VENDOR_LIBS=(
+    libhev-socks5-tunnel-cli.so
+    libhev-socks5-tproxy-cli.so
+    libbpf2socks.so
+  )
+  mkdir -p "android/app/src/main/jniLibs/$abi"
+  for lib in "${VENDOR_LIBS[@]}"; do
+    [ -f "$VENDOR_DIR/$lib" ] || { echo "missing $VENDOR_DIR/$lib" >&2; exit 1; }
+    cp "$VENDOR_DIR/$lib" "android/app/src/main/jniLibs/$abi/"
+  done
+
+  # Build the root TUN fd helper from source with the same NDK as the core.
+  HELPER_SRC=$REPO_DIR/helper/root-tun.c
+  [ -f "$HELPER_SRC" ] || { echo "missing $HELPER_SRC" >&2; exit 1; }
+  case "$abi" in
+    arm64-v8a) helper_cc=aarch64-linux-android26-clang ;;
+    armeabi-v7a) helper_cc=armv7a-linux-androideabi26-clang ;;
+    x86_64) helper_cc=x86_64-linux-android26-clang ;;
+    *) echo "unsupported ABI: $abi" >&2; exit 1 ;;
+  esac
+  HELPER_CC=$(find "$ANDROID_NDK/toolchains/llvm/prebuilt" -maxdepth 3 \
+    -name "$helper_cc" | head -1)
+  [ -n "$HELPER_CC" ] || { echo "cannot find NDK clang $helper_cc in $ANDROID_NDK" >&2; exit 1; }
+  "$HELPER_CC" -O2 -s -fPIE -pie \
+    -Wl,-z,max-page-size=16384 \
+    -o "android/app/src/main/jniLibs/$abi/libbettbox-root-tunfd.so" \
+    "$HELPER_SRC"
+done
 
 if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
   printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/keystore.jks
@@ -158,19 +216,37 @@ case "$ROOT_REV" in
   ''|*[!0-9]*|0) echo "invalid ROOT_REV: $ROOT_REV" >&2; exit 2 ;;
 esac
 export BETTBOX_ROOT_REV="$ROOT_REV"
-"$DART" run setup.dart android --arch arm64 --out core
+
+setup_args=()
+if [ "$STANDARD" = "true" ]; then
+  setup_args+=(--standard)
+fi
+for arch in "${SETUP_ARCHES[@]}"; do
+  "$DART" run setup.dart android --arch "$arch" "${setup_args[@]}" --out core
+done
 
 # Flutter's Gradle plugin rewrites defaultConfig.ndk.abiFilters in
-# afterEvaluate with every ABI Flutter supports, which re-adds the v7a/x86_64
-# plugin libraries that have no matching engine. This property makes the
-# plugin leave the filter from patches/0033 in place.
+# afterEvaluate with every ABI Flutter supports. This property makes the
+# plugin leave the patch's env-selected abiFilters in place.
 #
 # Pass the release tag's version as the build name. Upstream keeps the same
 # pubspec version (1.20.5+...) for prerelease tags, so relying on pubspec
 # would label v1.20.5-pre2 as 1.20.5 and collide with the final release.
-"$FLUTTER" build apk --release --target-platform android-arm64 --no-pub \
-  --build-name="$VERSION" \
+ABI_FILTERS=$(IFS=,; echo "${TARGET_ABIS[*]}")
+PLATFORMS=$(IFS=,; echo "${FLUTTER_PLATFORMS[*]}")
+export BETTBOX_ABI_FILTERS="$ABI_FILTERS"
+flutter_args=(
+  build apk --release
+  --target-platform "$PLATFORMS"
+  --no-pub
+  --build-name="$VERSION"
   --android-project-arg=disable-abi-filtering=true
+  --dart-define=APP_ENV="$APP_ENV"
+)
+if [ "$STANDARD" = "true" ]; then
+  flutter_args+=(--dart-define=APP_STANDARD=true)
+fi
+"$FLUTTER" "${flutter_args[@]}"
 
 # Android 15 can run with 16 KB pages; a library linked with the 4 KB default
 # is rejected at load/exec time. NDK 27 still defaults to 4 KB, so the helper
@@ -178,14 +254,17 @@ export BETTBOX_ROOT_REV="$ROOT_REV"
 "$REPO_DIR/scripts/check-apk-align.sh" \
   build/app/outputs/flutter-apk/app-release.apk
 
-# Full release checklist (identity, sole arm64 ABI, v2, zipalign, 16 KB ELF,
-# root helper). root.29-root.33 shipped a fat APK that advertised unusable
-# ABIs because this was only checked by hand before sending; run it here so
-# the build fails instead of the publish step.
-"$REPO_DIR/scripts/verify-apk.sh" \
+# Full release checklist (identity, exact ABI set, v2, zipalign, 16 KB ELF,
+# root helpers for every packaged ABI). The build fails here instead of the
+# publish step.
+"$REPO_DIR/scripts/verify-apk.sh" --abis "$ABI_FILTERS" \
   build/app/outputs/flutter-apk/app-release.apk
 
-APK_NAME=Bettbox-${VERSION}-root.${ROOT_REV}-arm64-v8a.apk
+VARIANT=android
+if [ "$STANDARD" = "true" ]; then
+  VARIANT=android-standard
+fi
+APK_NAME=Bettbox-${VERSION}-root.${ROOT_REV}-${VARIANT}-${ABI}.apk
 cp build/app/outputs/flutter-apk/app-release.apk "$DIST/$APK_NAME"
 (cd "$DIST" && sha256sum "$APK_NAME" > "$APK_NAME.sha256")
 echo "APK: $DIST/$APK_NAME"

@@ -1,4 +1,4 @@
-name: Build ROOT APK
+name: Build ROOT APKs
 
 on:
   schedule:
@@ -109,11 +109,63 @@ jobs:
           fi
           echo "build=true" >> "$GITHUB_OUTPUT"
 
+  # Host regressions that do not need a configured Android/Flutter tree run
+  # once, in parallel with the APK matrix.
+  test:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Host regression tests
+        run: |
+          bash scripts/test-hev-tproxy.sh
+          bash scripts/test-hev-tunnel.sh
+          bash scripts/test-hev-tproxy-shape.sh
+          bash scripts/test-root-dns6.sh
+          bash scripts/test-rule-batching.sh
+          bash scripts/test-stale-listener.sh
+          bash scripts/test-tether-sysctl.sh
+          bash scripts/test-ndk-match.sh
+
+  # Upstream ships 4 ABIs (arm64-v8a, armeabi-v7a, x86_64, universal) in two
+  # core flavors (regular "android" and "android-standard"). Build every
+  # variant in its own job so the matrix stays inside the runner timeout.
   build:
     needs: check
     if: needs.check.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            standard: false
+            variant: android
+          - abi: armeabi-v7a
+            standard: false
+            variant: android
+          - abi: x86_64
+            standard: false
+            variant: android
+          - abi: universal
+            standard: false
+            variant: android
+          - abi: arm64-v8a
+            standard: true
+            variant: android-standard
+          - abi: armeabi-v7a
+            standard: true
+            variant: android-standard
+          - abi: x86_64
+            standard: true
+            variant: android-standard
+          - abi: universal
+            standard: true
+            variant: android-standard
     steps:
       - uses: actions/checkout@v4
 
@@ -157,16 +209,6 @@ jobs:
           go-version: '1.26'
           cache: false
 
-      - name: Host UID/token regression tests
-        run: |
-          bash scripts/test-hev-tproxy.sh
-          bash scripts/test-hev-tunnel.sh
-          bash scripts/test-hev-tproxy-shape.sh
-          bash scripts/test-root-dns6.sh
-          bash scripts/test-rule-batching.sh
-          bash scripts/test-stale-listener.sh
-          bash scripts/test-tether-sysctl.sh
-
       - name: Cache Gradle and Go modules
         uses: actions/cache@v4
         with:
@@ -175,14 +217,17 @@ jobs:
             ~/.gradle/wrapper
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: root-build-${{ runner.os }}-${{ hashFiles('patches/**', 'scripts/**') }}
+          key: root-build-${{ matrix.variant }}-${{ matrix.abi }}-${{ runner.os }}-${{ hashFiles('patches/**', 'scripts/**', 'vendor/**') }}
           restore-keys: |
-            root-build-${{ runner.os }}-
+            root-build-${{ matrix.variant }}-${{ matrix.abi }}-${{ runner.os }}-
+            root-build-
 
       - name: Build
         env:
           TAG: ${{ needs.check.outputs.tag }}
           ROOT_REV: ${{ needs.check.outputs.root_rev }}
+          ABI: ${{ matrix.abi }}
+          STANDARD: ${{ matrix.standard }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -194,6 +239,7 @@ jobs:
           scripts/build.sh
 
       - name: Free disk space for the slim build
+        if: matrix.abi == 'arm64-v8a'
         run: |
           df -h /
           du -sh work/*/build work/*/.dart_tool 2>/dev/null || true
@@ -201,7 +247,9 @@ jobs:
           df -h /
 
       - name: Build slim APK
+        if: matrix.abi == 'arm64-v8a'
         env:
+          VARIANT: ${{ matrix.variant }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -209,36 +257,74 @@ jobs:
         run: |
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/bettbox-keystore.jks
           export ANDROID_KEYSTORE_FILE=/tmp/bettbox-keystore.jks
-          full=$(ls dist/Bettbox-*-root.*-arm64-v8a.apk | head -1)
+          full=$(ls "dist/Bettbox-"*-root.*-"$VARIANT"-arm64-v8a.apk | head -1)
+          [ -n "$full" ] || { echo "full APK for $VARIANT not found" >&2; exit 1; }
           scripts/slim-apk.sh "$full"
 
-      - name: Root UID parser regression
-        run: bash scripts/test-root-uid.sh
+      # These regressions inspect the patched source tree (or scripts inside
+      # it); run them once in the regular arm64 job after the build.
+      - name: Source-tree regression tests
+        if: matrix.abi == 'arm64-v8a' && matrix.standard == false
+        run: |
+          bash scripts/test-root-uid.sh
+          bash scripts/test-tun2socks-dns.sh
+          bash scripts/test-tun2socks-batch.sh
+          bash scripts/test-root-ipv6-failclose.sh
+          bash scripts/test-root-access.sh
+          bash scripts/test-root-capture-policy.sh
+          bash scripts/test-tether-clients.sh
 
-      - name: TUN2SOCKS DNS rule regression
-        run: bash scripts/test-tun2socks-dns.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ matrix.variant }}-${{ matrix.abi }}
+          path: |
+            dist/*.apk
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 7
 
-      - name: TUN2SOCKS rule batching regression
-        run: bash scripts/test-tun2socks-batch.sh
+  publish:
+    needs: [check, test, build]
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
 
-      - name: TUN(ROOT)/TUN2SOCKS IPv6 fail-close regression
-        run: bash scripts/test-root-ipv6-failclose.sh
-
-      - name: Root access-control regression
-        run: bash scripts/test-root-access.sh
-
-      - name: Root capture policy regression
-        run: bash scripts/test-root-capture-policy.sh
-
-      - name: Tether client parser regression
-        run: bash scripts/test-tether-clients.sh
-
-      - name: NDK match guard regression
-        run: bash scripts/test-ndk-match.sh
+      - name: Assemble checksums and verify asset set
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          ROOT_REV: ${{ needs.check.outputs.root_rev }}
+        run: |
+          cd dist
+          prefix="Bettbox-${VERSION}-root.${ROOT_REV}"
+          expected=(
+            "$prefix-android-arm64-v8a.apk"
+            "$prefix-android-armeabi-v7a.apk"
+            "$prefix-android-x86_64.apk"
+            "$prefix-android-universal.apk"
+            "$prefix-android-standard-arm64-v8a.apk"
+            "$prefix-android-standard-armeabi-v7a.apk"
+            "$prefix-android-standard-x86_64.apk"
+            "$prefix-android-standard-universal.apk"
+            "$prefix-android-arm64-v8a-slim.apk"
+            "$prefix-android-standard-arm64-v8a-slim.apk"
+          )
+          for f in "${expected[@]}"; do
+            [ -f "$f" ] || { echo "missing release asset: $f" >&2; exit 1; }
+            [ -f "$f.sha256" ] || { echo "missing checksum sidecar: $f.sha256" >&2; exit 1; }
+          done
+          sha256sum *.apk | sort -k2 > sha256sums.txt
+          ls -lh
+          cat sha256sums.txt
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.check.outputs.tag }}
           VERSION: ${{ needs.check.outputs.version }}
           ROOT_REV: ${{ needs.check.outputs.root_rev }}
@@ -259,7 +345,14 @@ jobs:
             echo "- 支持按应用分流，修改访问控制不需要重启代理"
             echo "- 只包含 ROOT 捕获相关补丁与订阅热重载顶部进度条，不携带其他通用功能或上游 bug 修复"
             echo "- 需要 root（su）"
-            echo "- 仅 arm64-v8a"
+            echo "- 完整构建上游 Android 全部 8 个变体（命名与上游一致，保留 -root.${ROOT_REV}）："
+            echo "  - \`Bettbox-${VERSION}-root.${ROOT_REV}-android-<abi>.apk\`（普通版）"
+            echo "  - \`Bettbox-${VERSION}-root.${ROOT_REV}-android-standard-<abi>.apk\`（standard 版）"
+            echo "  - ABI: arm64-v8a / armeabi-v7a / x86_64 / universal"
+            echo "- 另附 arm64-v8a 两种变体的 slim 安装包（Telegram 50 MiB 上限内）："
+            echo "  - \`Bettbox-${VERSION}-root.${ROOT_REV}-android-arm64-v8a-slim.apk\`"
+            echo "  - \`Bettbox-${VERSION}-root.${ROOT_REV}-android-standard-arm64-v8a-slim.apk\`"
+            echo "- 全部 ABI 的 ROOT helper 与核心均已打包，校验值见 \`sha256sums.txt\`"
             echo
             echo "构建补丁与已知限制见仓库根目录 README 与 VERSIONS.md。"
           } > release-notes.md
@@ -267,6 +360,6 @@ jobs:
           if [ "$PRERELEASE" = "true" ]; then
             prerelease_flag=(--prerelease)
           fi
-          gh release create "$RELEASE_TAG" dist/*.apk dist/*.sha256 \
+          gh release create "$RELEASE_TAG" dist/*.apk dist/*.sha256 dist/sha256sums.txt \
             --title "ROOT ${VERSION}-root.${ROOT_REV} (TUN(ROOT))" \
             --notes-file release-notes.md "${prerelease_flag[@]}"

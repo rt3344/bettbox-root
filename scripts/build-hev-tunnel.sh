@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rebuild the patched hev-socks5-tunnel helper shipped in
-# vendor/arm64-v8a/libhev-socks5-tunnel-cli.so.
+# vendor/<abi>/libhev-socks5-tunnel-cli.so (arm64-v8a, armeabi-v7a, x86_64).
 #
 # The helper is a patched upstream tree, not a fork: clone heiher's repo at
 # the pinned release tag, apply vendor/patches/hev-socks5-tunnel-uid-auth.patch,
@@ -21,7 +21,8 @@
 #
 # Environment:
 #   HEV_NDK       NDK root (default /usr/local/lib/android/sdk/ndk/30.0.16248370);
-#                 must stay 30.0.16248370 for the vendored hash to reproduce
+#                 must stay 30.0.16248370 for the vendored hashes to reproduce
+#   HEV_ABI       ABI to build: arm64-v8a (default), armeabi-v7a, x86_64
 #   WORK          scratch root (default <repo>/work)
 set -euo pipefail
 
@@ -36,15 +37,30 @@ LWIP_COMMIT=8115cd6150ab32500db3d4d8bd8ad7ec6648534c
 YAML_COMMIT=0c82efd10dc67b9e7f159d2c7f5d1dc3c1b5bc11
 NDK_VERSION=30.0.16248370
 API=26
-ABI=arm64-v8a
-# sha256 of the vendored binary with .note.gnu.build-id removed.
-# root.24: TUN2SOCKS UID/token attribution.
-EXPECTED_NORMALIZED=caec8c60143bd9947549a26c14a4fb472aa34c4f571b2757c44b8f46d6a5df7f
+ABI=${HEV_ABI:-arm64-v8a}
 
 PATCH=$REPO_DIR/vendor/patches/hev-socks5-tunnel-uid-auth.patch
-VENDORED=$REPO_DIR/vendor/arm64-v8a/libhev-socks5-tunnel-cli.so
 
 die() { echo "build-hev-tunnel: $*" >&2; exit 1; }
+
+# sha256 of each vendored binary with .note.gnu.build-id removed.
+# root.24: TUN2SOCKS UID/token attribution.
+# root.101: build every Android ABI shipped by the root line.
+case "$ABI" in
+  arm64-v8a)
+    EXPECTED_NORMALIZED=caec8c60143bd9947549a26c14a4fb472aa34c4f571b2757c44b8f46d6a5df7f
+    ;;
+  armeabi-v7a)
+    EXPECTED_NORMALIZED=d2134c19e38272e06ca6cdc2f9adbfc862b97dd3186baaa563a89329bb14e890
+    ;;
+  x86_64)
+    EXPECTED_NORMALIZED=587c3e4ed4735ab1f51d6ea149add90756a421d1d2f99f08e9bcaeff9de4876a
+    ;;
+  *)
+    die "unsupported ABI: $ABI (want arm64-v8a, armeabi-v7a, or x86_64)"
+    ;;
+esac
+VENDORED=$REPO_DIR/vendor/$ABI/libhev-socks5-tunnel-cli.so
 
 MODE=verify
 for arg in "$@"; do

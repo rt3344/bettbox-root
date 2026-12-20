@@ -26,8 +26,9 @@ rules and patch index, and `history/` for the 28 pre-import source commits.
   `tag=v1.20.5-pre2`) and `root_rev=<n>`; the run applies `patches/0001-…`
   to a clean upstream checkout, builds and verifies the full APK, frees the
   project build dir, builds the slim APK, runs the host regressions, and
-  publishes the `root-<tag>-r<n>` release with both APKs and their `.sha256`
-  sidecars (marking it `--prerelease` when upstream is a prerelease). The
+  publishes the `root-<tag>-r<n>` release with all 8 full APKs, both slim
+  APKs, their `.sha256` sidecars and `sha256sums.txt` (marking it
+  `--prerelease` when upstream is a prerelease). The
   30-minute schedule follows the newest published upstream release, including
   prereleases, reuses the current patch revision `root.N` (only the upstream
   version in front changes on an upstream release), and skips an upstream tag
@@ -47,14 +48,22 @@ rules and patch index, and `history/` for the 28 pre-import source commits.
   `patches/0002-root-fakeip-dns-hijack.patch` is the root.4 fake-IP fix
   (DNS gating + `:15353`, TUN2SOCKS DNS DNAT, TUN IPv6 DNS, unique TUN
   names). `patches/0003-root-resolve-process-owner.patch` is the root.5
-  process-lookup fix. The full 66-patch stack was rebased onto
+  process-lookup fix. The full 67-patch stack was rebased onto
   appshubcc/Bettbox v1.20.5-pre2 (`0574c713`) and verified with
   `git am --3way` on a fresh clone; the tree matches the rebased branch.
   CI also applies the same stack to v1.20.5 stable (`1424c808`) for the
-  `1.20.5-root.100` build.
+  `1.20.5-root.101` build.
 - `helper/root-tun.c` is compiled by `scripts/build.sh` into
-  `libbettbox-root-tunfd.so`.
-- `vendor/arm64-v8a/libhev-socks5-tunnel-cli.so` is the hev helper.
+  `libbettbox-root-tunfd.so` for each selected ABI.
+- `vendor/<abi>/libhev-socks5-tunnel-cli.so`, `libhev-socks5-tproxy-cli.so`
+  and `libbpf2socks.so` are the vendored helpers for `arm64-v8a`,
+  `armeabi-v7a` and `x86_64`; the universal APK packages all three sets.
+- CI builds the complete upstream Android matrix (8 variants: `android` and
+  `android-standard` × `arm64-v8a`, `armeabi-v7a`, `x86_64`, `universal`)
+  in separate jobs, plus arm64 slim APKs for both flavors. APK names follow
+  upstream with the root revision segment:
+  `Bettbox-<version>-root.<N>-android[-standard]-<abi>.apk`; the release
+  also carries the per-APK `.sha256` sidecars and a `sha256sums.txt`.
 - Signing: the release APK uses the debug key at
   `~/.config/.android/debug.keystore` (SHA-256
   857b5056…1278b9, alias androiddebugkey, password "android").

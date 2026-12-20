@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# slim-apk.sh — prepare the Telegram copy of the full arm64 release APK.
+# slim-apk.sh — prepare the Telegram copy of an arm64 ROOT release APK.
 #
-# root.34 (patch 0033) makes Gradle package only arm64-v8a, so a current full
-# APK has no v7a/x86_64 libraries left to strip. The script still removes them
-# when an older or differently configured build carries them (they cannot run
-# without an arm64 Flutter engine, so dropping them is safe), then re-aligns
-# (16 KB pages) and re-signs with the same key, so it still updates over
-# previous root builds and stays under the Bot API 50 MiB limit. The result
-# is then checked with the same release gate as the full APK
-# (verify-apk.sh --slim), so a bad strip/resign cannot reach Telegram.
+# Current builds already package only the selected ABI per variant, so an
+# arm64 APK has no v7a/x86_64 libraries to strip. The script still removes
+# foreign ABIs when an older or differently configured (universal) build
+# carries them, then re-aligns (16 KB pages) and re-signs with the same key,
+# so it still updates over previous root builds and stays under the Bot API
+# 50 MiB limit. The result is then checked with the same release gate as the
+# full APK (verify-apk.sh --slim), so a bad strip/resign cannot reach
+# Telegram.
 #
 # Usage:
 #   scripts/slim-apk.sh <full.apk> [out.apk]

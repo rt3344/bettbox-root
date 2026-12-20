@@ -1,0 +1,53 @@
+From e382d2e072d3e9578411bcc2247c2489231e5119 Mon Sep 17 00:00:00 2001
+From: BettboxRoot <bettbox-root@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 08:38:40 +0000
+Subject: [PATCH] root: select packaged ABIs per build
+
+---
+ android/app/build.gradle.kts | 18 ++++++++++++------
+ 1 file changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 9d00e73d..9c912b99 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -21,6 +21,13 @@ val isRelease = mStoreFile.exists() && mStorePassword != null && mKeyAlias != nu
+ val rootRev = (System.getenv("BETTBOX_ROOT_REV") ?: "1").toIntOrNull()
+     ?.coerceAtLeast(1) ?: 1
+ 
++// ABIs packaged by this build, set by scripts/build.sh. One ABI for the
++// per-ABI split APKs, or arm64-v8a,armeabi-v7a,x86_64 for the universal APK.
++val rootAbiFilters = (System.getenv("BETTBOX_ABI_FILTERS") ?: "arm64-v8a")
++    .split(",")
++    .map { it.trim() }
++    .filter { it.isNotEmpty() }
++
+ android {
+     namespace = "com.appshub.bettbox"
+     compileSdk = 36
+@@ -35,17 +42,16 @@ android {
+         applicationId = "com.appshub.bettbox"
+         minSdk = 24
+         targetSdk = 36
+-        // The root stack (helper, hev CLIs, bpf2socks) is arm64-only. Plugin
+-        // AARs also ship armeabi-v7a and x86_64 libraries; without a filter the
+-        // single fat APK advertises those ABIs while containing no Flutter
+-        // engine for them, so it installs on a 32-bit or x86_64 device and
+-        // crashes at startup.
++        // Package only the ABI(s) this build actually supplies an engine and
++        // root helpers for. A missing filter would let plugin AARs advertise
++        // ABIs with no Flutter engine, so the APK installs and crashes at
++        // startup.
+         //
+         // Flutter's Gradle plugin rewrites abiFilters in afterEvaluate with
+         // every supported ABI unless the build passes
+         // -Pdisable-abi-filtering=true; scripts/build.sh does.
+         ndk {
+-            abiFilters += "arm64-v8a"
++            abiFilters.addAll(rootAbiFilters)
+         }
+         // Independent root line. Upstream already uses date-based version
+         // codes near the Android maximum, so reserve a small patch offset
+-- 
+2.56.1
+

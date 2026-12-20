@@ -211,7 +211,16 @@ App 自身 UID 和 root 始终绕过捕获，避免核心自己的 dial 回环�
 - 包名 `com.appshub.bettbox.root`
 - `versionName = <上游版本>-root.<ROOT_REV>`（默认 root.1）
 - `versionCode = 上游 + ROOT_REV`
-- 仅 `arm64-v8a`
+- 完整构建上游 Android 全部 8 个变体：普通版（`android`）与
+  `standard` 版 × `arm64-v8a` / `armeabi-v7a` / `x86_64` / `universal`，
+  命名与上游一致，保留 root 版本段：
+  `Bettbox-<version>-root.<N>-android-<abi>.apk` 与
+  `Bettbox-<version>-root.<N>-android-standard-<abi>.apk`
+- 另外生成 arm64-v8a 两种变体的 slim 包
+  （`-android-arm64-v8a-slim.apk` / `-android-standard-arm64-v8a-slim.apk`），
+  供 Telegram 50 MiB 限制内发送
+- `standard` 版与上游一致，使用 `with_gvisor` 核心（armeabi-v7a 另加
+  `with_low_memory`）；普通版为上游默认裁剪核心
 
 ## 与上游的用户可见差异
 
@@ -277,12 +286,12 @@ mixed 监听保持不动，只换 root helper / TUN / iptables 规则。因此
 ```
 patches/                 补丁栈（当前基线上游 v1.20.5-pre2 / 0574c713）
 helper/root-tun.c        root helper 源码（TUN fd 交接 + REDIRECT/TPROXY/hybrid 规则，构建时用 NDK 编译）
-vendor/arm64-v8a/        hev 与 bpf2socks CLI（来源见 NOTICE.md）
+vendor/<abi>/            hev 与 bpf2socks CLI，按 ABI 分目录（arm64-v8a、armeabi-v7a、x86_64；来源见 NOTICE.md）
 vendor/patches/          bpf2socks（GPL-3.0）与 hev TPROXY/TUNNEL（MIT）的 UID/令牌认证补丁
 vendor/tests/            UID/令牌解析的主机回归测试（无需设备或 root）
 scripts/build.sh         拉取上游 tag → 打补丁 → 构建 helper 与 APK
-scripts/slim-apk.sh      剔除未使用的 v7a/x86 库并重签，生成 <50 MB 的 Telegram 可发版本
-scripts/check-apk-align.sh  校验 APK 内 arm64 原生库的 16 KB LOAD 对齐
+scripts/slim-apk.sh      重排/重签 arm64 包并校验，生成 <50 MB 的 Telegram 可发版本
+scripts/check-apk-align.sh  校验 APK 内 64 位原生库（arm64-v8a/x86_64）的 16 KB LOAD 对齐
 scripts/check-ndk-match.sh  校验 ANDROID_NDK 与 Gradle ndkVersion 一致
 scripts/verify-apk.sh    交付前校验：包名、ABI、v2 签名、zipalign、16 KB、helper、体积
 scripts/build-hev-tproxy.sh   从固定提交重建 hev TPROXY 二进制（可复现校验）
@@ -299,7 +308,7 @@ scripts/test-tether-clients.sh  热点客户端 `ip neigh` 解析主机回归（
 scripts/test-stale-listener.sh  陈旧 TPROXY 监听器回收（pid 文件 + /proc 扫描）主机回归
 scripts/test-rule-batching.sh  `iptables-restore` / `ip -batch` 批量规则写入主机回归
 scripts/test-ndk-match.sh    ANDROID_NDK 与 Gradle ndkVersion 一致性校验的主机回归（无需设备）
-.github/workflows/       每 30 分钟检查上游 release，自动构建并发布
+.github/workflows/       每 30 分钟检查上游 release，矩阵构建全部 8 个 Android 变体 + arm64 slim 并发布
 upstream-base            补丁栈对应的上游提交
 ```
 
@@ -321,38 +330,46 @@ export ANDROID_NDK=/path/to/android-sdk/ndk/28.2.13676358
 TAG=v1.20.4 scripts/build.sh
 TAG=v1.20.5-pre2 scripts/build.sh
 
-# 补丁栈变更才递增 root.N；只跟随上游版本时保持补丁版本不变
+# 只跟随上游版本时保持补丁版本不变
 TAG=v1.20.4 ROOT_REV=59 scripts/build.sh
+
+# 选择 ABI（arm64-v8a 默认 / armeabi-v7a / x86_64 / universal）
+# 与核心变体（STANDARD=true 为上游 standard 版）
+ABI=armeabi-v7a TAG=v1.20.5-pre2 ROOT_REV=101 scripts/build.sh
+ABI=universal STANDARD=true TAG=v1.20.5 ROOT_REV=101 scripts/build.sh
 
 # 或跟随最新 release（包含预发行版本）
 scripts/build.sh
 ```
 
-产物在 `dist/Bettbox-<version>-root.<ROOT_REV>-arm64-v8a.apk`，其中
-`<version>` 来自上游 tag（例如预发行版 `1.20.5-pre2-root.100`），不按
-pubspec 里的版本号截断。
-
-`build.sh` 依赖补丁 `0033-root-arm64-only.patch` 里的 `abiFilters =
-arm64-v8a`：Flutter 的 `--target-platform` 只决定引擎，插件自带的
-v7a/x86_64 库仍会被打进单一 APK，使安装包声明了没有引擎可用的 ABI。
-Flutter 的 Gradle 插件还会在 `afterEvaluate` 里把 `abiFilters` 重置为
-全部 ABI，所以 `build.sh` 必须同时传
-`-Pdisable-abi-filtering=true`（`--android-project-arg`）；两者缺一，
-full 就会重新声明三个 ABI。root.34 起 full 与 slim 都只声明
-arm64-v8a。发布前用同一份清单校验：
+产物在 `dist/Bettbox-<version>-root.<ROOT_REV>-android[-standard]-<ABI>.apk`，
+其中 `<version>` 来自上游 tag（例如预发行版 `1.20.5-pre2-root.101`），
+`<ABI>` 为 `arm64-v8a`、`armeabi-v7a`、`x86_64` 或 `universal`，命名与上游
+`Bettbox-<version>-android-<abi>.apk` 对齐。`build.sh` 会为所选 ABI 编译
+`libbettbox-root-tunfd.so`、复制对应 `vendor/<abi>/` 的三个 helper，并用
+`BETTBOX_ABI_FILTERS`（0083 补丁）控制 Gradle 的 `abiFilters`，同时传
+`--android-project-arg=disable-abi-filtering=true`，避免 Flutter 的
+Gradle 插件在 `afterEvaluate` 里把 `abiFilters` 重置为全部 ABI。CI 按
+上游矩阵构建全部 8 个变体（普通版/standard × 4 ABI），并另外为两个
+arm64-v8a 变体生成 slim 包。发布前用同一份清单校验：
 
 ```bash
-scripts/verify-apk.sh dist/Bettbox-1.20.4-root.34-arm64-v8a.apk
-scripts/slim-apk.sh  dist/Bettbox-1.20.4-root.34-arm64-v8a.apk
+scripts/verify-apk.sh --abis arm64-v8a dist/Bettbox-1.20.5-root.101-android-arm64-v8a.apk
+scripts/verify-apk.sh --abis arm64-v8a,armeabi-v7a,x86_64 \
+  dist/Bettbox-1.20.5-root.101-android-universal.apk
+scripts/slim-apk.sh dist/Bettbox-1.20.5-root.101-android-arm64-v8a.apk
 ```
 
-`verify-apk.sh` 检查包名、`<上游>-root.<n>` 版本名、唯一的 arm64-v8a
-ABI、v2 签名、`zipalign -P 16 4`、每个 arm64 库的 16 KB ELF 对齐、
-root helper 是否存在，`--slim` 额外检查 Telegram 的 50 MiB 上限。
-`build.sh` 在复制 full 产物前自动运行同一份清单（不含体积上限），
-`slim-apk.sh` 在重签后对 slim 产物自动运行 `--slim` 清单；两处
-校验失败都会中止构建，产物不会落盘。两个脚本都会在 APK 旁写入
-同名的 `.sha256` sidecar（内容为相对文件名），重跑时覆盖旧值。
+`verify-apk.sh` 检查包名、`<上游>-root.<n>` 版本名、指定 ABI 集合
+（`--abis`，默认 `arm64-v8a`）、v2 签名、`zipalign -P 16 4`、所有 64 位
+ABI（arm64-v8a / x86_64）原生库的 16 KB ELF 对齐，以及每个打包 ABI 的
+Flutter 引擎、核心库与全部四个 root helper（校验入口、`PT_INTERP` 与
+ELF 机器类型匹配 ABI）。`--slim` 额外检查 Telegram 的 50 MiB 上限并只
+接受 arm64-v8a。`build.sh` 在复制 full 产物前自动运行同一份清单（不含
+体积上限），`slim-apk.sh` 在重签后对 slim 产物自动运行 `--slim` 清单；
+两处校验失败都会中止构建，产物不会落盘。两个脚本都会在 APK 旁写入同名
+的 `.sha256` sidecar（内容为相对文件名），重跑时覆盖旧值；CI 发布时
+还会汇总全部 APK 生成与上游同名的 `sha256sums.txt`。
 
 ## 主机测试
 
@@ -389,7 +406,7 @@ release；发现新版本就自动构建并发布更新：
   跟随上游更新时保持不变（补丁栈变更才手动递增 `root_rev`）；
 - 上游为预发行版本时，GitHub release 同样以 `--prerelease` 发布，APK
   versionName 与文件名保留 tag 里的预发行后缀（例如
-  `1.20.5-pre2-root.100`）；
+  `1.20.5-pre2-root.101`）；
 - 已构建过的上游 tag（`root-<tag>` 或 `root-<tag>-rN`）跳过；
 - 也可以手动 `workflow_dispatch` 指定 `tag` 与 `root_rev` 重发。
 
@@ -451,7 +468,7 @@ git format-patch --binary --no-signature -o ../BettboxRoot/patches \
   排除；工作资料/多用户里的 App UID 与主用户不同，需在对应资料内配置；
 - root.32 的 root helper 误按 4KB 页对齐链接，Android 15 的 16KB 页
   设备上 TUN(ROOT) 可能启动失败并回退 TUN2SOCKS；root.33 起固定
-  16KB 对齐，并在构建时校验包内所有 arm64 原生库。
+  16KB 对齐，并在构建时校验包内所有 64 位（arm64-v8a / x86_64）原生库。
 - 热点共享捕获只覆盖上述接口转发的 TCP/UDP，不代理 ICMP；IPv4 DNS 被
   DNAT 到核心，IPv6 的链路本地/ULA DNS 与 DHCP、mDNS、组播等本地目标
   仍直连。MAC 过滤只决定客户端是否进入代理，不阻断其上网；客户端可
@@ -468,11 +485,13 @@ git format-patch --binary --no-signature -o ../BettboxRoot/patches \
 ## 许可
 
 - 上游 Bettbox：见其仓库许可证。
-- `vendor/arm64-v8a/libhev-socks5-tunnel-cli.so`：由
-  https://github.com/heiher/hev-socks5-tunnel 的 2.21.0 标签（MIT）加本地
-  UID 认证补丁后重新编译，源码固定提交与可复现哈希见 `vendor/NOTICE.md`。
-- `vendor/arm64-v8a/libhev-socks5-tproxy-cli.so`：由
-  https://github.com/heiher/hev-socks5-tproxy 的固定提交（MIT）加本地
-  UID 认证补丁后重新编译。
-- `vendor/arm64-v8a/libbpf2socks.so`：来自 Asterisk4Magisk/bpf2socks
-  （GPL-3.0），再分发 APK 时需保留来源说明并提供对应源码或书面要约。
+- `vendor/<abi>/libhev-socks5-tunnel-cli.so`（arm64-v8a、armeabi-v7a、
+  x86_64）：由 https://github.com/heiher/hev-socks5-tunnel 的 2.21.0 标签
+  （MIT）加本地 UID 认证补丁后重新编译，源码固定提交与可复现哈希见
+  `vendor/NOTICE.md`。
+- `vendor/<abi>/libhev-socks5-tproxy-cli.so`（arm64-v8a、armeabi-v7a、
+  x86_64）：由 https://github.com/heiher/hev-socks5-tproxy 的固定提交
+  （MIT）加本地 UID 认证补丁后重新编译。
+- `vendor/<abi>/libbpf2socks.so`（arm64-v8a、armeabi-v7a、x86_64）：来自
+  Asterisk4Magisk/bpf2socks（GPL-3.0），再分发 APK 时需保留来源说明并
+  提供对应源码或书面要约。
