@@ -47,11 +47,11 @@ rules and patch index, and `history/` for the 28 pre-import source commits.
   `patches/0002-root-fakeip-dns-hijack.patch` is the root.4 fake-IP fix
   (DNS gating + `:15353`, TUN2SOCKS DNS DNAT, TUN IPv6 DNS, unique TUN
   names). `patches/0003-root-resolve-process-owner.patch` is the root.5
-  process-lookup fix. The full 63-patch stack was rebased onto
+  process-lookup fix. The full 66-patch stack was rebased onto
   appshubcc/Bettbox v1.20.5-pre2 (`0574c713`) and verified with
   `git am --3way` on a fresh clone; the tree matches the rebased branch.
   CI also applies the same stack to v1.20.5 stable (`1424c808`) for the
-  `1.20.5-root.99` build.
+  `1.20.5-root.100` build.
 - `helper/root-tun.c` is compiled by `scripts/build.sh` into
   `libbettbox-root-tunfd.so`.
 - `vendor/arm64-v8a/libhev-socks5-tunnel-cli.so` is the hev helper.
@@ -2282,6 +2282,39 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   12:41:51 UTC 发送成功。两个 ~50 MiB APK 不能合并成相册
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
+
+## root.100 — 热切换 ROOT 后端时显示顶部循环加载条（2026-12-20）
+
+用户纠正：冷启动横条是原版自带，实际缺少的是**运行中热切换 ROOT
+后端**时的顶部横向加载条。`RootModeTypeItem` 运行中通过
+`AppController.switchRootBackend()` 调原生 `switchRootBackend`，该方法
+此前直接等待 MethodChannel 返回，从未置 `loadingProvider`，
+`CommonScaffold._buildLoading()` 因此不会画任何进度条；热切换本身要
+拆装捕获层，可能持续数秒到十几秒，用户只看到界面像卡住。
+
+改动（0080–0082）：
+
+- 0080 撤销 0079 的 `EntryLoadingGate` 后台返回条及其测试，应用从后台
+  返回不再额外弹 1200 ms 入口条。
+- 0081 撤销 0078 的 `startupLoading` 启动包装、`init()` 强制最短可见
+  逻辑与相关测试，恢复原版冷启动流程；保留 `LoopingLoadingBar` 和
+  `CommonScaffold._buildLoading()` 的普通加载状态循环条（
+  `AnimationBehavior.preserve`，系统关闭动画时仍可见），热重载继续画
+  6 dp 满格确定条。
+- 0082 新增 `lib/state/loading_pulse.dart`：`LoadingPulse.run()` 在异步
+  操作期间置 true，并用并行最短计时保证至少显示 1200 ms，操作更快时
+  等满再收起，超过或抛错也不会卡住；`AppController.switchRootBackend()`
+  用 `LoadingPulse` 包住原生热切换，设置/清理 `loadingProvider`，成功
+  时继续 `addCheckIpNumDebounce()`，并输出
+  `[app/RootSwitch] start backend=...` / `done backend=... ok=... elapsed=...ms`。
+- 新增 `test/state/loading_pulse_test.dart`（三项）；
+  `test/widgets/scaffold_test.dart` 覆盖 loadingProvider 显示循环条、桌面
+  隐藏与热重载满格条；`test/widgets/loading_bar_test.dart` 继续覆盖几何和
+  关闭动画时向右滑动。定向 `flutter test` 15 项全通过，`dart analyze` 无问题。
+- 66 个补丁在干净 v1.20.5-pre2（`0574c713`）与 v1.20.5（`1424c808`）
+  树 `git am --3way` 均通过，pre2 结果树与 rebased 树一致。
+- PENDING_PRE2
+- PENDING_STABLE
 
 ## root.99 — 从后台返回时也显示入口循环加载条（2026-12-20）
 

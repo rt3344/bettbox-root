@@ -1,0 +1,160 @@
+From 23a6c4d4eb3ff4cc52cad2ad0075e935f6c67613 Mon Sep 17 00:00:00 2001
+From: BettboxRoot <bettbox-root@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 08:26:38 +0000
+Subject: [PATCH] root: show the top loading bar while hot-switching the
+ backend
+
+---
+ lib/controller.dart                | 30 +++++++++++++++---
+ lib/state/loading_pulse.dart       | 27 ++++++++++++++++
+ test/state/loading_pulse_test.dart | 49 ++++++++++++++++++++++++++++++
+ 3 files changed, 102 insertions(+), 4 deletions(-)
+ create mode 100644 lib/state/loading_pulse.dart
+ create mode 100644 test/state/loading_pulse_test.dart
+
+diff --git a/lib/controller.dart b/lib/controller.dart
+index afcf5733..0da5f62c 100644
+--- a/lib/controller.dart
++++ b/lib/controller.dart
+@@ -13,6 +13,7 @@ import 'package:bett_box/plugins/app.dart';
+ import 'package:bett_box/plugins/service.dart' as vpn_service;
+ import 'package:bett_box/providers/providers.dart';
+ import 'package:bett_box/state.dart';
++import 'package:bett_box/state/loading_pulse.dart';
+ import 'package:bett_box/widgets/dialog.dart';
+ import 'package:bett_box/widgets/input.dart';
+ import 'package:collection/collection.dart';
+@@ -258,9 +259,29 @@ class AppController {
+   /// Returns false when the device had to fall back to a full restart
+   /// (hot swap failed or the proxy is not in a swappable state).
+   Future<bool> switchRootBackend(RootMode mode) async {
+-    final ok = await vpn_service.service?.switchRootBackend(mode.name) ?? false;
+-    if (ok) {
+-      addCheckIpNumDebounce();
++    final watch = Stopwatch()..start();
++    commonPrint.log('[app/RootSwitch] start backend=${mode.name}');
++    var ok = false;
++    try {
++      ok =
++          await LoadingPulse(
++            setLoading: (value) {
++              _ref.read(loadingProvider.notifier).value = value;
++            },
++          ).run(() async {
++            final result =
++                await vpn_service.service?.switchRootBackend(mode.name) ??
++                false;
++            if (result) {
++              addCheckIpNumDebounce();
++            }
++            return result;
++          });
++    } finally {
++      commonPrint.log(
++        '[app/RootSwitch] done backend=${mode.name} ok=$ok '
++        'elapsed=${watch.elapsedMilliseconds}ms',
++      );
+     }
+     return ok;
+   }
+@@ -733,7 +754,8 @@ class AppController {
+           commonPrint.log(
+             '[app/HotReload] done elapsed=${loadingWatch.elapsedMilliseconds}ms',
+           );
+-        }      }
++        }
++      }
+       _ref.read(logsProvider.notifier).clearCoreLogs();
+       _ref.read(requestsProvider.notifier).value = FixedList(maxLength);
+       globalState.computeHeightMapCache = {};
+diff --git a/lib/state/loading_pulse.dart b/lib/state/loading_pulse.dart
+new file mode 100644
+index 00000000..f525c510
+--- /dev/null
++++ b/lib/state/loading_pulse.dart
+@@ -0,0 +1,27 @@
++import 'dart:async';
++
++/// Keeps a loading flag on for at least [minVisible] while [run] executes.
++///
++/// Some hot operations return so quickly on already-satisfied requests that
++/// toggling a single loading flag would be invisible. The flag is still
++/// cleared in a `finally` block if the operation throws.
++class LoadingPulse {
++  const LoadingPulse({
++    required this.setLoading,
++    this.minVisible = const Duration(milliseconds: 1200),
++  });
++
++  final void Function(bool value) setLoading;
++  final Duration minVisible;
++
++  Future<T> run<T>(Future<T> Function() action) async {
++    final minimum = Future<void>.delayed(minVisible);
++    setLoading(true);
++    try {
++      return await action();
++    } finally {
++      await minimum;
++      setLoading(false);
++    }
++  }
++}
+diff --git a/test/state/loading_pulse_test.dart b/test/state/loading_pulse_test.dart
+new file mode 100644
+index 00000000..4ea02ab6
+--- /dev/null
++++ b/test/state/loading_pulse_test.dart
+@@ -0,0 +1,49 @@
++import 'package:bett_box/state/loading_pulse.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++void main() {
++  testWidgets('热切换期间保持加载状态并至少显示最短时长', (tester) async {
++    final states = <bool>[];
++    final pulse = LoadingPulse(setLoading: states.add);
++
++    final future = pulse.run(() async => true);
++    expect(states, [true]);
++
++    await tester.pump(const Duration(milliseconds: 1100));
++    expect(states, [true]);
++
++    await tester.pump(const Duration(milliseconds: 100));
++    expect(states, [true, false]);
++    expect(await future, isTrue);
++  });
++
++  testWidgets('热切换耗时超过最短时长时立即收起', (tester) async {
++    final states = <bool>[];
++    final pulse = LoadingPulse(setLoading: states.add);
++
++    final future = pulse.run(() async {
++      await Future<void>.delayed(const Duration(milliseconds: 1500));
++      return false;
++    });
++    expect(states, [true]);
++
++    await tester.pump(const Duration(milliseconds: 1500));
++    await tester.pump();
++    expect(states, [true, false]);
++    expect(await future, isFalse);
++  });
++
++  testWidgets('热切换抛错时仍会收起加载状态', (tester) async {
++    final states = <bool>[];
++    final pulse = LoadingPulse(setLoading: states.add);
++
++    final future = pulse.run<bool>(() async => throw StateError('switch'));
++    final expectation = expectLater(future, throwsStateError);
++    expect(states, [true]);
++
++    await tester.pump(const Duration(milliseconds: 1200));
++    await tester.pump();
++    expect(states, [true, false]);
++    await expectation;
++  });
++}
+-- 
+2.56.1
+

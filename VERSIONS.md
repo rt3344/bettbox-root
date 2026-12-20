@@ -1,13 +1,16 @@
 # 版本记录
 
 当前上游：appshubcc/Bettbox v1.20.5 正式版（`1424c808`，上游
-versionCode `2026121801`），已交付 `1.20.5-root.99`；补丁栈最初
+versionCode `2026121801`），已交付 `1.20.5-root.100`；补丁栈最初
 rebase 到预发行版 v1.20.5-pre2（`0574c713`，上游 versionCode
-`2026120901`），并在其与 v1.20.5 上均构建验证。当前补丁栈（0001–0079）
-已交付 `1.20.5-pre2-root.99` 与 `1.20.5-root.99`；上一个正式基线为
-v1.20.4（`5ddc7f0`），其 root.97 交付已发送。root.98（62 个补丁）
-交付后用户反馈入口横条仍未出现，追加 0079 后为 63 个补丁并递增为
-root.99；正式版跟随上游版本更新，补丁栈不变，沿用 root.99。
+`2026120901`），并在其与 v1.20.5 上均构建验证。当前补丁栈（0001–0082，
+66 个补丁文件）已交付 `1.20.5-pre2-root.100` 与 `1.20.5-root.100`；
+上一个正式基线为 v1.20.4（`5ddc7f0`），其 root.97 交付已发送。
+root.98/root.99 误加了冷启动与后台返回入口条，实际需求是热切换 ROOT
+后端时显示顶部循环加载条；0080 撤掉后台返回条、0081 撤掉冷启动强制
+包装（保留可见循环条组件）、0082 在热换后端期间置加载状态，共 66 个
+补丁并递增为 root.100；正式版跟随上游版本更新，补丁栈不变，沿用
+root.100。
 
 ## 规则
 
@@ -91,6 +94,9 @@ root.99；正式版跟随上游版本更新，补丁栈不变，沿用 root.99�
 | 0077 | `0077-root-cold-start-no-fallback.patch` | root: keep cold start on the selected backend |
 | 0078 | `0078-root-startup-looping-bar.patch` | root: show a looping bar while the app starts |
 | 0079 | `0079-root-entry-bar-on-resume.patch` | root: show the entry bar when a cached app returns |
+| 0080 | `0080-root-remove-resume-entry-bar.patch` | root: remove the resume-only entry bar |
+| 0081 | `0081-root-visible-looping-loading-bar.patch` | root: keep a visible looping bar for loading states |
+| 0082 | `0082-root-hot-switch-loading-bar.patch` | root: show the top loading bar while hot-switching the backend |
 
 root.59 起补丁栈只保留 ROOT 捕获相关改动。root.72 按运营者反馈恢复了
 0044（订阅热重载顶部进度条）；root.95 新增 0074，给该进度条加最短可见
@@ -105,12 +111,17 @@ root.98 新增 0078：进入应用初始化期间在移动端顶栏显示向右�
 加载条（`startupLoading` + `LoopingLoadingBar`），最短可见 1200 ms，
 系统关闭动画时仍继续滑动；普通 `loadingProvider` 状态也复用该循环条。
 root.99 新增 0079：Android 缓存 Flutter engine 时，从后台/最近任务再次
-进入不会重跑 Dart 初始化，启动条因此不再出现；`EntryLoadingGate` 监听
-`paused`/`hidden` 后的 `resumed`，短暂复用 `startupLoading` 显示入口条
-1200 ms，初次冷启动和仅 `inactive`（如下拉通知栏）不触发，也不会提前
-收起仍在进行的冷启动。
+进入不会重跑 Dart 初始化；`EntryLoadingGate` 监听 `paused`/`hidden` 后的
+`resumed`，短暂复用 `startupLoading` 显示入口条 1200 ms。
+root.100 纠正误读：用户要的是热切换 ROOT 后端时显示顶部循环加载条，
+冷启动横条本就是原版自带。0080 撤销 0079 的后台返回条；0081 去掉
+0078 的 `startupLoading` 包装，恢复原版冷启动流程但保留不受系统关闭
+动画影响的 `LoopingLoadingBar`；0082 在
+`AppController.switchRootBackend()` 调用原生热换期间用 `LoadingPulse`
+置 `loadingProvider`（最短可见 1200 ms，异常也会收起）并写
+`[app/RootSwitch] start/done` 日志。
 其余 0046、0048–0062 仍从补丁栈删除，编号保留不复用，被删内容见下表
-「已移除的通用补丁」。新补丁从 0080 起继续递增。
+「已移除的通用补丁」。新补丁从 0083 起继续递增。
 
 ## 已移除的通用补丁（root.59）
 
@@ -221,6 +232,28 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.100（2026-12-20），tag `root.100`，上游 v1.20.5（正式版）与
+v1.20.5-pre2（预发行版）：
+
+- 纠正需求：热换 ROOT 后端时顶部没有横向循环加载条；冷启动横条是
+  原版自带，不应改动入口流程。
+- 0080 移除 0079 的后台返回入口条（`EntryLoadingGate` 及测试）。
+- 0081 移除 0078 的 `startupLoading` 包装与 `init()` 强制最少 1200 ms
+  逻辑，恢复原版冷启动；保留 `LoopingLoadingBar`，让普通 `loadingProvider`
+  加载状态在系统关闭动画时仍能显示循环滑动条，热重载继续用满格确定条。
+- 0082 修复热换后端无反馈：`AppController.switchRootBackend()` 在调用原生
+  `switchRootBackend` 前把 `loadingProvider` 置 true，`LoadingPulse` 保证
+  最短可见 1200 ms 并在成功、失败或异常时都收起；成功仍刷新 IP 检测，
+  写 `[app/RootSwitch] start backend=...` / `done backend=... ok=...` 日志。
+- 新增 `test/state/loading_pulse_test.dart`（最短可见、耗时更长立即收起、
+  异常清理）；`test/widgets/scaffold_test.dart` 覆盖普通 loading 状态显示
+  循环条、桌面隐藏、热重载满格条；定向 15 项 Flutter 测试与 `dart analyze`
+  全通过。
+- 66 个补丁在干净 v1.20.5-pre2（`0574c713`）与 v1.20.5（`1424c808`）
+  树 `git am --3way` 均通过，pre2 结果树与 rebased 树一致。
+- PENDING_PRE2
+- PENDING_STABLE
 
 root.99（2026-12-20），tag `root.99`，上游 v1.20.5（正式版）与
 v1.20.5-pre2（预发行版）：
