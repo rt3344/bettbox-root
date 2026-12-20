@@ -2292,7 +2292,139 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
-## root.100 — 热切换 ROOT 后端时显示顶部循环加载条（2026-12-20）
+## root.101 — 构建上游全部 Android 变体与 ABI 过滤（2026-12-20）
+
+目标：除普通 arm64 full/slim 外，把上游 Android 版本矩阵全部构造并发布
+（普通 `android` 与 `standard` × `arm64-v8a` / `armeabi-v7a` / `x86_64` /
+`universal`）。standard 版带 gVisor，arm64 约 57 MiB，超过 Telegram 单文件
+50 MiB 上限，因此只为普通 arm64 生成 slim；9 个全量 APK、9 个 `.sha256`
+sidecar 与 `sha256sums.txt` 全部放入 release。
+
+改动：
+
+- 新增 `patches/0083-root-select-abi-filters.patch`：Gradle 的
+  `ndk.abiFilters` 不再写死 `arm64-v8a`，改为读取
+  `BETTBOX_ABI_FILTERS`（逗号分隔，默认 `arm64-v8a`）。单 ABI 构建传一个
+  ABI，universal 传 `arm64-v8a,armeabi-v7a,x86_64`；仍配合
+  `-Pdisable-abi-filtering=true`，避免插件 AAR 带入没有 Flutter 引擎的 ABI。
+- `scripts/build.sh` 支持 `ABI=arm64-v8a|armeabi-v7a|x86_64|universal`
+  与 `STANDARD=true|false`：普通版传 `--dart-define=APP_ENV=pre|stable`，
+  standard 追加 `APP_STANDARD=true`，产物沿用上游文件名并带 root 修订号：
+  `Bettbox-<upstream>-root.<N>-android[-standard]-<abi>.apk`。
+  `APP_ASSET_SUFFIX` 仍不设置，因此应用内更新继续关闭。
+- 构建并 vendored `armeabi-v7a` / `x86_64` 的 `libhev-socks5-tunnel-cli.so`、
+  `libhev-socks5-tproxy-cli.so`、`libbpf2socks.so`（均为 16 KB 对齐的 PIE
+  可执行 helper）；`build-hev-tunnel.sh` / `build-hev-tproxy.sh` 按 ABI
+  构建，`root-tun.c` 由 `build.sh` 为所选 ABI 编译。
+- `scripts/slim-apk.sh` 对任意 full APK 生成同目录 `*-slim.apk`（剔除非
+  arm64 库并压缩资源，仍保留可执行 helper 与 16 KB 对齐）；CI 只在普通
+  arm64 任务调用一次。standard 不生成 slim。
+- `.github/workflows/build.yml`：`build` job 改为 8 项矩阵
+  （`variant/android|android-standard` × `abi/arm64-v8a|armeabi-v7a|x86_64|universal`
+  与 `standard/false|true` 一一对应），`test` 跑主机回归，`publish`
+  检查 9 个 APK + 9 个 `.sha256` + `sha256sums.txt` 齐全后发布
+  `root-<tag>-r<N>`，上游为预发行版时加 `--prerelease`。
+- `scripts/verify-apk.sh` 扩展发布门槛：支持 `--abis CSV`、`--slim` 与
+  大小上限，检查包名、versionName/versionCode、ABI 集合、v2 签名、16 KB
+  zip/ELF 对齐、四个 exec helper 的 PIE 形状与 `arm64-v8a` 的 root helper；
+  `scripts/check-apk-align.sh` 适配多 ABI。
+- root.100 的 0078–0082（顶部循环加载条 / 热切 ROOT 后端进度条）未单独
+  发布，与 0083 合并为 root.101；root.100 的 CI 在发布前取消，无 release
+  或 tag。
+
+验证（2026-12-20）：
+
+- 67 个补丁（0001–0083）在干净 v1.20.5-pre2（`0574c713`）与 v1.20.5
+  （`1424c808`）树 `git am --3way` 均通过。
+- 预发行版 CI run `50604278614`（head `1693894`）check + test + 8 个
+  build + publish 全部 success；`09:11:02 UTC` 发布 GitHub pre-release
+  `root-v1.20.5-pre2-r101`。
+- 正式版 CI run `50605816677`（head `1693894`）check + test + 8 个
+  build + publish 全部 success；`09:24:13 UTC` 发布
+  `root-v1.20.5-r101`（非 prerelease）。
+- 两个 release 的全部 APK、`.sha256` sidecar 与 `sha256sums.txt` 均已
+  下载：`sha256sum -c sha256sums.txt` 与逐个 sidecar 校验全部 OK。
+- 全部 18 个 APK 分别通过 `scripts/verify-apk.sh`：
+  - 预发行版 9 个：package `com.appshub.bettbox.root`，versionName
+    `1.20.5-pre2-root.101`，versionCode `2026121002`；
+  - 正式版 9 个：versionName `1.20.5-root.101`，versionCode
+    `2026121902`；
+  - 共同项：v2 签名（slim 另有 v3），cert SHA-256
+    `857b50567c1c95dfccb7f1c4468c2d930c769accc99eec03de90349f0b1278b9`，
+    `zipalign -P 16 4`，64 位库 16 KB ELF 对齐，四个 exec helper 均为
+    入口非 0 的 PIE，ABI 集合与变体一致，slim 49469799 B ≤ 52428800 B。
+  - 普通版 `libmeta.so` tags：
+    `no_easytier,no_tailscale,no_zerotier,no_fake_tcp,with_low_memory`；
+    standard `libmeta.so` tags：`with_gvisor`。
+  - 普通 arm64、slim、standard arm64 的 `libapp.so` 均含
+    `[app/RootSwitch] start backend=` 与 `[app/RootSwitch] done backend=`；
+    所有 normal/standard APK 内置对应 ABI 的 Flutter `libapp.so`。
+- 已发送产物（bot5，单文件分别发送；两个 ~50 MiB 文件不能合并成相册）：
+  - 预发行版 full `Bettbox-1.20.5-pre2-root.101-android-arm64-v8a.apk`，
+    49,362,952 B，sha256
+    `f2269a75149e5bf0004e3ff794f2937920e9f32b755d65d232892076a9e3abd7`，
+    `09:13:00 UTC` 发送成功；
+  - 预发行版 slim `Bettbox-1.20.5-pre2-root.101-android-arm64-v8a-slim.apk`，
+    49,416,551 B，sha256
+    `dacf87b31e0ec793d70f16398b10ccf83b8e1cece2d590aa6f92d4d15eb610b5`，
+    `09:13:03 UTC` 发送成功；
+  - 正式版 full `Bettbox-1.20.5-root.101-android-arm64-v8a.apk`，
+    49,416,056 B，sha256
+    `a1f581771b0fe637047082fd376595190fc4c6de6ccac01c1d52e165ac75a0e0`，
+    `09:26:11 UTC` 发送成功；
+  - 正式版 slim `Bettbox-1.20.5-root.101-android-arm64-v8a-slim.apk`，
+    49,469,799 B，sha256
+    `0c4753243e03a4a869b92ea459c35ab86a864e875251e7523880583bd201a0d7`，
+    `09:26:14 UTC` 发送成功。
+- 完整发布资产清单（每个 APK 均附同名 `.sha256` sidecar）：
+  - `root-v1.20.5-pre2-r101`（`sha256sums.txt` sha256
+    `e74ac3f2356dd423279ceebf38f80456f5aeedbfdeb58d8abb4e9980125efa0c`）：
+    - `Bettbox-1.20.5-pre2-root.101-android-arm64-v8a.apk` — 49,362,952 B —
+      `f2269a75149e5bf0004e3ff794f2937920e9f32b755d65d232892076a9e3abd7`
+    - `Bettbox-1.20.5-pre2-root.101-android-arm64-v8a-slim.apk` — 49,416,551 B —
+      `dacf87b31e0ec793d70f16398b10ccf83b8e1cece2d590aa6f92d4d15eb610b5`
+    - `Bettbox-1.20.5-pre2-root.101-android-armeabi-v7a.apk` — 49,952,804 B —
+      `dc9e251a7daa81342a7a85ae0b46d8ed224539b3e4f246174002564169c71a95`
+    - `Bettbox-1.20.5-pre2-root.101-android-x86_64.apk` — 51,329,158 B —
+      `6d69939c4c8be2aae10115d34f85b9f9b758421705aed47b9594d3b33d464c9e`
+    - `Bettbox-1.20.5-pre2-root.101-android-universal.apk` — 115,127,188 B —
+      `a73628a8fa6219c44c1d85b10470474183ecc81a907f5cf1cb9037bdb4e6d6af`
+    - `Bettbox-1.20.5-pre2-root.101-android-standard-arm64-v8a.apk` —
+      57,546,988 B —
+      `cd71ee95755f4306ea0463d73a2afa8e1c565ca28f47241262cf39f7b66fa99`
+    - `Bettbox-1.20.5-pre2-root.101-android-standard-armeabi-v7a.apk` —
+      57,872,412 B —
+      `fe04f9d24fc3d9d2c747e4c30b8d442ac60b54e526c6888012b7d330ef2a78c1`
+    - `Bettbox-1.20.5-pre2-root.101-android-standard-x86_64.apk` —
+      59,837,710 B —
+      `7853e80d5bd5131610fce4b7c464b6e827526df5d64fe938cc3cf3f463fc90e5`
+    - `Bettbox-1.20.5-pre2-root.101-android-standard-universal.apk` —
+      139,739,328 B —
+      `13e04382a93fe543e4d2981094044b812d83750573f795bb85f9f872819c611d`
+  - `root-v1.20.5-r101`（`sha256sums.txt` sha256
+    `93fd107937436cc3942d10b5484e599459a424b78a3d11a5cf221b9560231db8`）：
+    - `Bettbox-1.20.5-root.101-android-arm64-v8a.apk` — 49,416,056 B —
+      `a1f581771b0fe637047082fd376595190fc4c6de6ccac01c1d52e165ac75a0e0`
+    - `Bettbox-1.20.5-root.101-android-arm64-v8a-slim.apk` — 49,469,799 B —
+      `0c4753243e03a4a869b92ea459c35ab86a864e875251e7523880583bd201a0d7`
+    - `Bettbox-1.20.5-root.101-android-armeabi-v7a.apk` — 50,012,128 B —
+      `cd2805801a553bbc9fa917fe5b983ab4ce49ee1a0733d2082c7b8b8190b72e58`
+    - `Bettbox-1.20.5-root.101-android-x86_64.apk` — 51,390,114 B —
+      `421d50fe23116c0c9b799772c86aebe48895ea7d09faf242f58959f3fd73bd77`
+    - `Bettbox-1.20.5-root.101-android-universal.apk` — 115,300,860 B —
+      `de9919ee15e1e9f81ea36245bfd208598b52ed6aac69ed5604b35cd2b03ac82d`
+    - `Bettbox-1.20.5-root.101-android-standard-arm64-v8a.apk` — 57,597,060 B —
+      `36f0466f521ef3de0b44c0e9e3dc5b32dda417acf4ce88e45012d3a8132b31d8`
+    - `Bettbox-1.20.5-root.101-android-standard-armeabi-v7a.apk` —
+      57,930,952 B —
+      `050f27da2341d8f870be5c1f9da66648fcc48360da713911a2d02a9f7fe2912e`
+    - `Bettbox-1.20.5-root.101-android-standard-x86_64.apk` — 59,900,110 B —
+      `309de5fe92f792bfc3729f88ba1a0138e2c3f9883581a2c5772acfe0627bafe9`
+    - `Bettbox-1.20.5-root.101-android-standard-universal.apk` —
+      139,910,632 B —
+      `d362c04b61884ab93dd656f8c3d473a732ec30d5c3e19591f0ec27eba9264fc2`
+
+## root.100 — 热切换 ROOT 后端时显示顶部循环加载条（未发布，并入 root.101）
 
 用户纠正：冷启动横条是原版自带，实际缺少的是**运行中热切换 ROOT
 后端**时的顶部横向加载条。`RootModeTypeItem` 运行中通过
@@ -2322,8 +2454,9 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   关闭动画时向右滑动。定向 `flutter test` 15 项全通过，`dart analyze` 无问题。
 - 66 个补丁在干净 v1.20.5-pre2（`0574c713`）与 v1.20.5（`1424c808`）
   树 `git am --3way` 均通过，pre2 结果树与 rebased 树一致。
-- PENDING_PRE2
-- PENDING_STABLE
+- root.100 的 CI 在发布前取消，没有生成 release 或 tag；上述补丁随后
+  与新补丁 0083（按构建选择 ABI、完整上游 Android 变体矩阵）一起作为
+  root.101 交付。
 
 ## root.99 — 从后台返回时也显示入口循环加载条（2026-12-20）
 

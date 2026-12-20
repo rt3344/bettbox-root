@@ -1,7 +1,8 @@
 # 版本记录
 
 当前上游：appshubcc/Bettbox v1.20.5 正式版（`1424c808`，上游
-versionCode `2026121801`），已交付 `1.20.5-root.99`；补丁栈最初
+versionCode `2026121801`），已交付 `1.20.5-root.101` 与
+`1.20.5-pre2-root.101`（tag `root.101`）；补丁栈最初
 rebase 到预发行版 v1.20.5-pre2（`0574c713`，上游 versionCode
 `2026120901`），并在其与 v1.20.5 上均构建验证。root.100 的补丁
 （0078–0082）已合入当前补丁栈，但该版 CI 未完成、没有发布或交付；
@@ -242,8 +243,57 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
-root.100（2026-12-20），tag `root.100`，上游 v1.20.5（正式版）与
+root.101（2026-12-20），tag `root.101`，上游 v1.20.5（正式版）与
 v1.20.5-pre2（预发行版）：
+
+- 新增 0083：Gradle 的 ABI 过滤由 `BETTBOX_ABI_FILTERS` 决定（替换
+  0033 写死的 arm64-v8a），`scripts/build.sh` 支持
+  `ABI=arm64-v8a|armeabi-v7a|x86_64|universal` 与 `STANDARD=true|false`，
+  补齐 armeabi-v7a / x86_64 的 vendored helper；CI 改为 8 项矩阵
+  （`android` / `android-standard` × 3 个 ABI + universal），仅普通
+  arm64 任务额外构建 slim APK。发布包含 9 个 APK、9 个 `.sha256`
+  sidecar 与 `sha256sums.txt`；普通 arm64 发送 full 与 slim，standard
+  APK（arm64 约 57 MiB）超过 Telegram 50 MiB 单文件上限，因此不生成
+  standard slim。`APP_ASSET_SUFFIX` 保持不设置，应用内更新仍关闭。
+- 新补丁 0083 与前版 root.100 的 0078–0082 合并交付（root.100 未单独
+  发布）；67 个补丁（0001–0083）在干净 v1.20.5-pre2（`0574c713`）与
+  v1.20.5（`1424c808`）树 `git am --3way` 均通过。
+- 预发行版 CI run `50604278614`（head `1693894`）check + test + 8 个
+  build + publish 全绿，`09:11:02 UTC` 发布 GitHub pre-release
+  `root-v1.20.5-pre2-r101`：
+  - full `Bettbox-1.20.5-pre2-root.101-android-arm64-v8a.apk`，
+    49362952 B，sha256
+    `f2269a75149e5bf0004e3ff794f2937920e9f32b755d65d232892076a9e3abd7`
+  - slim `Bettbox-1.20.5-pre2-root.101-android-arm64-v8a-slim.apk`，
+    49416551 B，sha256
+    `dacf87b31e0ec793d70f16398b10ccf83b8e1cece2d590aa6f92d4d15eb610b5`
+  - versionName `1.20.5-pre2-root.101`，versionCode `2026121002`
+  - bot5 于 2026-12-20 `09:13:00 / 09:13:03 UTC` 分别发送 full 与 slim。
+- 正式版 CI run `50605816677`（head `1693894`）check + test + 8 个
+  build + publish 全绿，`09:24:13 UTC` 发布 `root-v1.20.5-r101`：
+  - full `Bettbox-1.20.5-root.101-android-arm64-v8a.apk`，49416056 B，
+    sha256
+    `a1f581771b0fe637047082fd376595190fc4c6de6ccac01c1d52e165ac75a0e0`
+  - slim `Bettbox-1.20.5-root.101-android-arm64-v8a-slim.apk`，49469799 B，
+    sha256
+    `0c4753243e03a4a869b92ea459c35ab86a864e875251e7523880583bd201a0d7`
+  - versionName `1.20.5-root.101`，versionCode `2026121902`
+  - bot5 于 2026-12-20 `09:26:11 / 09:26:14 UTC` 分别发送 full 与 slim。
+- 其余 7 个矩阵 APK（普通 armeabi-v7a / x86_64 / universal 与
+  standard arm64 / armeabi-v7a / x86_64 / universal）在同一
+  release 中，完整文件名、大小与 sha256 见 `BUILD-NOTES.md` root.101
+  节。两个 release 的 `sha256sums.txt`、18 个 `.sha256` sidecar 与全部
+  18 个 APK 均已下载校验；`scripts/verify-apk.sh` 对 9 个 pre2 与 9 个
+  stable APK 全部通过（包名 `com.appshub.bettbox.root`、v2 签名、cert
+  SHA-256 `857b5056…1278b9`、`zipalign -P 16 4`、64 位 ELF 16 KB 对齐、
+  四个 exec helper 均为 PIE 且入口非 0、slim ≤ 52428800 B）。
+- `libapp.so` 已确认含 `[app/RootSwitch] start backend=`；`libmeta.so`
+  普通版 tag `no_easytier,no_tailscale,no_zerotier,no_fake_tcp,with_low_memory`，
+  standard tag `with_gvisor`。
+
+root.100（未发布，并入 root.101）：上游 v1.20.5 与 v1.20.5-pre2 的
+0078–0082 修复热切换 ROOT 后端顶部加载条，CI 在发布前取消，没有
+release 或 tag；这些补丁与 root.101 的 0083 一起发布。
 
 - 纠正需求：热换 ROOT 后端时顶部没有横向循环加载条；冷启动横条是
   原版自带，不应改动入口流程。
@@ -261,8 +311,6 @@ v1.20.5-pre2（预发行版）：
   全通过。
 - 66 个补丁在干净 v1.20.5-pre2（`0574c713`）与 v1.20.5（`1424c808`）
   树 `git am --3way` 均通过，pre2 结果树与 rebased 树一致。
-- PENDING_PRE2
-- PENDING_STABLE
 
 root.99（2026-12-20），tag `root.99`，上游 v1.20.5（正式版）与
 v1.20.5-pre2（预发行版）：
