@@ -1,13 +1,13 @@
 # 版本记录
 
 当前上游：appshubcc/Bettbox v1.20.5 正式版（`1424c808`，上游
-versionCode `2026121801`），已交付 `1.20.5-root.98`；补丁栈最初
+versionCode `2026121801`），已交付 `1.20.5-root.99`；补丁栈最初
 rebase 到预发行版 v1.20.5-pre2（`0574c713`，上游 versionCode
-`2026120901`），并在其与 v1.20.5 上均构建验证。当前补丁栈（0001–0078）
-已交付 `1.20.5-pre2-root.98` 与 `1.20.5-root.98`；上一个正式基线为
-v1.20.4（`5ddc7f0`），其 root.97 交付已发送。预发行版先以 root.97
-构建过（61 个补丁），追加 0078 后为 62 个补丁并递增为 root.98；
-正式版跟随上游版本更新，补丁栈不变，沿用 root.98。
+`2026120901`），并在其与 v1.20.5 上均构建验证。当前补丁栈（0001–0079）
+已交付 `1.20.5-pre2-root.99` 与 `1.20.5-root.99`；上一个正式基线为
+v1.20.4（`5ddc7f0`），其 root.97 交付已发送。root.98（62 个补丁）
+交付后用户反馈入口横条仍未出现，追加 0079 后为 63 个补丁并递增为
+root.99；正式版跟随上游版本更新，补丁栈不变，沿用 root.99。
 
 ## 规则
 
@@ -221,6 +221,40 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.99（2026-12-20），tag `root.99`，上游 v1.20.5（正式版）与
+v1.20.5-pre2（预发行版）：
+
+- 新增 0079：`EntryLoadingGate` 监听 `paused`/`hidden` 后的 `resumed`，
+  在 Android 缓存 Flutter engine 的应用重新进入前台时复用
+  `startupLoading` 显示 1200 ms 的 `LoopingLoadingBar`；初次冷启动、
+  仅 `inactive` 不触发，冷启动进行中返回不提前收起，`dispose` 清理
+  timer；触发时记录 `[app/Entry] foreground bar start duration=1200ms`。
+- 新增状态与组件回归测试：生命周期转移/最短可见/再次进入重新计时/
+  冷启动保护，以及真实 `CommonScaffold` 顶栏后台返回出现循环条并收起；
+  `dart analyze` 与定向 17 项 Flutter 测试全通过。
+- 63 个补丁在干净 v1.20.5-pre2 树与 v1.20.5 树 `git am --3way` 均通过，
+  对应源文件与 rebased 树一致。
+- 预发行版 CI run `50567337457`（head `02b3203`）check + build 全绿，
+  `02:02:14 UTC` 发布 GitHub pre-release `root-v1.20.5-pre2-r99`：
+  - full `Bettbox-1.20.5-pre2-root.99-arm64-v8a.apk`，49364072 B，sha256
+    `94e5215c0e828b3a7ff592142c996d2794f23b23b089f9ded0758b8d6d282c18`
+  - slim `Bettbox-1.20.5-pre2-root.99-arm64-v8a-slim.apk`，49416551 B，
+    sha256 `49dcb21096419dbfdd89e973af854e85e1a8d515da095ce6871162d4e0b42e0d`
+  - versionName `1.20.5-pre2-root.99`，versionCode `2026121000`
+  - bot5 于 2026-12-20 `02:04:09 / 02:04:12 UTC` 分别发送 full 与 slim。
+- 正式版 CI run `50567346815`（head `02b3203`）check + build 全绿，
+  `02:12:25 UTC` 发布 `root-v1.20.5-r99`：
+  - full `Bettbox-1.20.5-root.99-arm64-v8a.apk`，49416688 B，sha256
+    `c9ab981128f8e0447dc6c8d83249e523d505eff9344de0521c7a4b09d6b3e425`
+  - slim `Bettbox-1.20.5-root.99-arm64-v8a-slim.apk`，49469799 B，
+    sha256 `1c253728ca8d9fb90d766ab3de8473ffef22739a00522af7a4925ef2a9f25544`
+  - versionName `1.20.5-root.99`，versionCode `2026121900`
+  - bot5 于 2026-12-20 `02:12:57 / 02:13:00 UTC` 分别发送 full 与 slim。
+- 全部产物 cert SHA-256 `857b5056…1278b9`，full/slim 均通过
+  `verify-apk.sh`；`libapp.so` 含 `EntryLoadingGate`、
+  `[app/Entry] foreground bar start duration=1200ms` 与
+  `LoopingLoadingBar`。
 
 root.98（2026-12-18），tag `root.98`，上游 v1.20.5（正式版）与
 v1.20.5-pre2（预发行版）：

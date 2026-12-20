@@ -329,7 +329,7 @@ scripts/build.sh
 ```
 
 产物在 `dist/Bettbox-<version>-root.<ROOT_REV>-arm64-v8a.apk`，其中
-`<version>` 来自上游 tag（例如预发行版 `1.20.5-pre2-root.98`），不按
+`<version>` 来自上游 tag（例如预发行版 `1.20.5-pre2-root.99`），不按
 pubspec 里的版本号截断。
 
 `build.sh` 依赖补丁 `0033-root-arm64-only.patch` 里的 `abiFilters =
@@ -389,7 +389,7 @@ release；发现新版本就自动构建并发布更新：
   跟随上游更新时保持不变（补丁栈变更才手动递增 `root_rev`）；
 - 上游为预发行版本时，GitHub release 同样以 `--prerelease` 发布，APK
   versionName 与文件名保留 tag 里的预发行后缀（例如
-  `1.20.5-pre2-root.98`）；
+  `1.20.5-pre2-root.99`）；
 - 已构建过的上游 tag（`root-<tag>` 或 `root-<tag>-rN`）跳过；
 - 也可以手动 `workflow_dispatch` 指定 `tag` 与 `root_rev` 重发。
 

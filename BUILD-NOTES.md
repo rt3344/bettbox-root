@@ -47,11 +47,11 @@ rules and patch index, and `history/` for the 28 pre-import source commits.
   `patches/0002-root-fakeip-dns-hijack.patch` is the root.4 fake-IP fix
   (DNS gating + `:15353`, TUN2SOCKS DNS DNAT, TUN IPv6 DNS, unique TUN
   names). `patches/0003-root-resolve-process-owner.patch` is the root.5
-  process-lookup fix. The full 62-patch stack was rebased onto
+  process-lookup fix. The full 63-patch stack was rebased onto
   appshubcc/Bettbox v1.20.5-pre2 (`0574c713`) and verified with
   `git am --3way` on a fresh clone; the tree matches the rebased branch.
   CI also applies the same stack to v1.20.5 stable (`1424c808`) for the
-  `1.20.5-root.98` build.
+  `1.20.5-root.99` build.
 - `helper/root-tun.c` is compiled by `scripts/build.sh` into
   `libbettbox-root-tunfd.so`.
 - `vendor/arm64-v8a/libhev-socks5-tunnel-cli.so` is the hev helper.
@@ -2282,6 +2282,61 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   12:41:51 UTC 发送成功。两个 ~50 MiB APK 不能合并成相册
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
+
+## root.99 — 从后台返回时也显示入口循环加载条（2026-12-20）
+
+基于 root.98 交付后用户反馈「还是没有」继续排查：0078 只在 Dart 冷启动的
+`AppController.init()` 期间置 `startupLoading`。Android 的
+`MainActivity` 缓存 Flutter engine（`MAIN_ENGINE_ID`，
+`shouldDestroyEngineWithHost() = false`），按返回键/回桌面只是把任务移到
+后台；从最近任务或桌面再次进入时不会重跑 Dart `main()`/初始化流程，
+`startupLoading` 不会重新置 true，入口横条因此不出现。
+
+改动（0079，`lib/state/entry_loading.dart`、`lib/application.dart`）：
+
+- 新增 `EntryLoadingGate`：仅当生命周期先经过 `paused` 或 `hidden` 再回到
+  `resumed` 时，复用 `globalState.startupLoading` 显示入口条并保持 1200 ms；
+  初次冷启动（没有后台转移）和仅 `inactive`（下拉通知栏/弹窗）不触发。
+- 冷启动仍在进行（`startupLoading` 已为 true）时返回前台不重复触发也不
+  提前收起；入口条显示中再次切后台返回会重新计满 1200 ms；`dispose`
+  取消 timer，并只在 gate 自己持有加载状态时复位。
+- `ApplicationState` 在 `initState` 创建 gate、`dispose` 释放；触发时写
+  `[app/Entry] foreground bar start duration=1200ms`。
+- 新增 `test/state/entry_loading_test.dart`（生命周期转移、最短可见、再次
+  进入重新计时、冷启动保护）与 `test/widgets/entry_loading_bar_test.dart`
+  （真实 `CommonScaffold` 顶栏在后台返回后出现 `LoopingLoadingBar`，
+  1200 ms 后收起）。
+
+验证（2026-12-20）：
+
+- `dart analyze` 对改动与新增测试文件无问题；定向 `flutter test` 运行
+  `entry_loading_test.dart`、`entry_loading_bar_test.dart`、
+  `loading_bar_test.dart`、`scaffold_test.dart` 共 17 项全通过
+  （整仓 `flutter test` 另有 16 项基线失败，来自缺失生成资产/原生库等，
+  与本次 Dart 改动无关）。
+- 63 个补丁在干净 v1.20.5-pre2（`0574c713`）与 v1.20.5（`1424c808`）
+  树 `git am --3way` 均通过，对应源文件与 rebased 树一致。
+- 预发行版 CI run `50567337457`（head `02b3203`）check + build 全绿，
+  2026-12-20 `02:02:14 UTC` 发布 GitHub pre-release
+  `root-v1.20.5-pre2-r99`；full `Bettbox-1.20.5-pre2-root.99-arm64-v8a.apk`
+  49364072 B，sha256
+  `94e5215c0e828b3a7ff592142c996d2794f23b23b089f9ded0758b8d6d282c18`；
+  slim `Bettbox-1.20.5-pre2-root.99-arm64-v8a-slim.apk`，49416551 B，
+  sha256 `49dcb21096419dbfdd89e973af854e85e1a8d515da095ce6871162d4e0b42e0d`；
+  versionName `1.20.5-pre2-root.99`，versionCode `2026121000`；bot5 于
+  `02:04:09 / 02:04:12 UTC` 分别发送 full 与 slim。
+- 正式版 CI run `50567346815`（head `02b3203`）check + build 全绿，
+  2026-12-20 `02:12:25 UTC` 发布 `root-v1.20.5-r99`；full
+  `Bettbox-1.20.5-root.99-arm64-v8a.apk`，49416688 B，sha256
+  `c9ab981128f8e0447dc6c8d83249e523d505eff9344de0521c7a4b09d6b3e425`；
+  slim `Bettbox-1.20.5-root.99-arm64-v8a-slim.apk`，49469799 B，sha256
+  `1c253728ca8d9fb90d766ab3de8473ffef22739a00522af7a4925ef2a9f25544`；
+  versionName `1.20.5-root.99`，versionCode `2026121900`；bot5 于
+  `02:12:57 / 02:13:00 UTC` 分别发送 full 与 slim。
+- 全部产物 cert SHA-256 `857b5056…1278b9`，full/slim 均通过
+  `verify-apk.sh`；`libapp.so` 已确认包含 `EntryLoadingGate`、
+  `[app/Entry] foreground bar start duration=1200ms` 与
+  `LoopingLoadingBar`。
 
 ## root.98 — 进入应用时的横向循环加载条（2026-12-18）
 
