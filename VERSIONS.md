@@ -8,7 +8,7 @@ rebase 到预发行版 v1.20.5-pre2（`0574c713`，上游 versionCode
 当前补丁栈共 67 个补丁文件（0001–0083），新补丁 0083 让 Gradle 按
 构建参数选择 ABI，CI 改为矩阵构建上游 Android 全部 8 个变体
 （android / android-standard × arm64-v8a / armeabi-v7a / x86_64 /
-universal）并为两种 arm64 变体生成 slim 包，因此递增为 root.101；
+universal）并为普通版 arm64 生成 slim 包，因此递增为 root.101；
 上游版本跟随更新但补丁栈不变时沿用同一个 root.N。上一个正式基线为
 v1.20.4（`5ddc7f0`），其 root.97 交付已发送。
 root.98/root.99 误加了冷启动与后台返回入口条，实际需求是热切换 ROOT

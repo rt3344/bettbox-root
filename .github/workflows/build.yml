@@ -239,15 +239,18 @@ jobs:
           scripts/build.sh
 
       - name: Free disk space for the slim build
-        if: matrix.abi == 'arm64-v8a'
+        if: matrix.abi == 'arm64-v8a' && matrix.standard == false
         run: |
           df -h /
           du -sh work/*/build work/*/.dart_tool 2>/dev/null || true
           rm -rf work/Bettbox-*/build work/Bettbox-*/.dart_tool
           df -h /
 
+      # Only the regular arm64 build fits Telegram's 50 MiB limit; the
+      # standard flavor adds gVisor and is ~57 MiB even after stripping, so
+      # it is published as full APK only.
       - name: Build slim APK
-        if: matrix.abi == 'arm64-v8a'
+        if: matrix.abi == 'arm64-v8a' && matrix.standard == false
         env:
           VARIANT: ${{ matrix.variant }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -311,7 +314,6 @@ jobs:
             "$prefix-android-standard-x86_64.apk"
             "$prefix-android-standard-universal.apk"
             "$prefix-android-arm64-v8a-slim.apk"
-            "$prefix-android-standard-arm64-v8a-slim.apk"
           )
           for f in "${expected[@]}"; do
             [ -f "$f" ] || { echo "missing release asset: $f" >&2; exit 1; }
@@ -349,9 +351,9 @@ jobs:
             echo "  - \`Bettbox-${VERSION}-root.${ROOT_REV}-android-<abi>.apk\`（普通版）"
             echo "  - \`Bettbox-${VERSION}-root.${ROOT_REV}-android-standard-<abi>.apk\`（standard 版）"
             echo "  - ABI: arm64-v8a / armeabi-v7a / x86_64 / universal"
-            echo "- 另附 arm64-v8a 两种变体的 slim 安装包（Telegram 50 MiB 上限内）："
+            echo "- 另附 arm64-v8a 普通版 slim 安装包（Telegram 50 MiB 上限内）："
             echo "  - \`Bettbox-${VERSION}-root.${ROOT_REV}-android-arm64-v8a-slim.apk\`"
-            echo "  - \`Bettbox-${VERSION}-root.${ROOT_REV}-android-standard-arm64-v8a-slim.apk\`"
+            echo "  - standard 版含 gVisor，体积超过 50 MiB，仅提供 full APK"
             echo "- 全部 ABI 的 ROOT helper 与核心均已打包，校验值见 \`sha256sums.txt\`"
             echo
             echo "构建补丁与已知限制见仓库根目录 README 与 VERSIONS.md。"

@@ -26,8 +26,8 @@ rules and patch index, and `history/` for the 28 pre-import source commits.
   `tag=v1.20.5-pre2`) and `root_rev=<n>`; the run applies `patches/0001-…`
   to a clean upstream checkout, builds and verifies the full APK, frees the
   project build dir, builds the slim APK, runs the host regressions, and
-  publishes the `root-<tag>-r<n>` release with all 8 full APKs, both slim
-  APKs, their `.sha256` sidecars and `sha256sums.txt` (marking it
+  publishes the `root-<tag>-r<n>` release with all 8 full APKs, the regular
+  arm64 slim APK, their `.sha256` sidecars and `sha256sums.txt` (marking it
   `--prerelease` when upstream is a prerelease). The
   30-minute schedule follows the newest published upstream release, including
   prereleases, reuses the current patch revision `root.N` (only the upstream
@@ -60,7 +60,7 @@ rules and patch index, and `history/` for the 28 pre-import source commits.
   `armeabi-v7a` and `x86_64`; the universal APK packages all three sets.
 - CI builds the complete upstream Android matrix (8 variants: `android` and
   `android-standard` × `arm64-v8a`, `armeabi-v7a`, `x86_64`, `universal`)
-  in separate jobs, plus arm64 slim APKs for both flavors. APK names follow
+  in separate jobs, plus an arm64 slim APK for the regular flavor. APK names follow
   upstream with the root revision segment:
   `Bettbox-<version>-root.<N>-android[-standard]-<abi>.apk`; the release
   also carries the per-APK `.sha256` sidecars and a `sha256sums.txt`.

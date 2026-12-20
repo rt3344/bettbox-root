@@ -216,9 +216,9 @@ App 自身 UID 和 root 始终绕过捕获，避免核心自己的 dial 回环�
   命名与上游一致，保留 root 版本段：
   `Bettbox-<version>-root.<N>-android-<abi>.apk` 与
   `Bettbox-<version>-root.<N>-android-standard-<abi>.apk`
-- 另外生成 arm64-v8a 两种变体的 slim 包
-  （`-android-arm64-v8a-slim.apk` / `-android-standard-arm64-v8a-slim.apk`），
-  供 Telegram 50 MiB 限制内发送
+- 另外生成 arm64-v8a 普通版的 slim 包
+  （`-android-arm64-v8a-slim.apk`），供 Telegram 50 MiB 限制内发送；
+  `standard` 版体积超过 50 MiB，仅发布 full APK
 - `standard` 版与上游一致，使用 `with_gvisor` 核心（armeabi-v7a 另加
   `with_low_memory`）；普通版为上游默认裁剪核心
 
@@ -350,8 +350,9 @@ scripts/build.sh
 `BETTBOX_ABI_FILTERS`（0083 补丁）控制 Gradle 的 `abiFilters`，同时传
 `--android-project-arg=disable-abi-filtering=true`，避免 Flutter 的
 Gradle 插件在 `afterEvaluate` 里把 `abiFilters` 重置为全部 ABI。CI 按
-上游矩阵构建全部 8 个变体（普通版/standard × 4 ABI），并另外为两个
-arm64-v8a 变体生成 slim 包。发布前用同一份清单校验：
+上游矩阵构建全部 8 个变体（普通版/standard × 4 ABI），并另外为
+普通版 arm64-v8a 生成 slim 包（standard 超过 Telegram 50 MiB 上限，
+只发布 full）。发布前用同一份清单校验：
 
 ```bash
 scripts/verify-apk.sh --abis arm64-v8a dist/Bettbox-1.20.5-root.101-android-arm64-v8a.apk
