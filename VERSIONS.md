@@ -90,6 +90,7 @@ v1.20.4（`5ddc7f0`），其 root.97 交付已发送。预发行版先以 root.9
 | 0076 | `0076-root-tether-stale-status-and-rule-count.patch` | root: clear a stale tether status and count rules with trailing space |
 | 0077 | `0077-root-cold-start-no-fallback.patch` | root: keep cold start on the selected backend |
 | 0078 | `0078-root-startup-looping-bar.patch` | root: show a looping bar while the app starts |
+| 0079 | `0079-root-entry-bar-on-resume.patch` | root: show the entry bar when a cached app returns |
 
 root.59 起补丁栈只保留 ROOT 捕获相关改动。root.72 按运营者反馈恢复了
 0044（订阅热重载顶部进度条）；root.95 新增 0074，给该进度条加最短可见
@@ -103,8 +104,13 @@ root.59 起补丁栈只保留 ROOT 捕获相关改动。root.72 按运营者反�
 root.98 新增 0078：进入应用初始化期间在移动端顶栏显示向右循环滑动的
 加载条（`startupLoading` + `LoopingLoadingBar`），最短可见 1200 ms，
 系统关闭动画时仍继续滑动；普通 `loadingProvider` 状态也复用该循环条。
+root.99 新增 0079：Android 缓存 Flutter engine 时，从后台/最近任务再次
+进入不会重跑 Dart 初始化，启动条因此不再出现；`EntryLoadingGate` 监听
+`paused`/`hidden` 后的 `resumed`，短暂复用 `startupLoading` 显示入口条
+1200 ms，初次冷启动和仅 `inactive`（如下拉通知栏）不触发，也不会提前
+收起仍在进行的冷启动。
 其余 0046、0048–0062 仍从补丁栈删除，编号保留不复用，被删内容见下表
-「已移除的通用补丁」。新补丁从 0079 起继续递增。
+「已移除的通用补丁」。新补丁从 0080 起继续递增。
 
 ## 已移除的通用补丁（root.59）
 

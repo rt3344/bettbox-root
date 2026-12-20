@@ -1,0 +1,311 @@
+From c383f8f4815773f5a08121edc368769b929237a0 Mon Sep 17 00:00:00 2001
+From: BettboxRoot <bettbox-root@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 01:50:24 +0000
+Subject: [PATCH] root: show the entry bar when a cached app returns
+
+---
+ lib/application.dart                     | 10 +++
+ lib/state/entry_loading.dart             | 65 ++++++++++++++++
+ test/state/entry_loading_test.dart       | 66 ++++++++++++++++
+ test/widgets/entry_loading_bar_test.dart | 98 ++++++++++++++++++++++++
+ 4 files changed, 239 insertions(+)
+ create mode 100644 lib/state/entry_loading.dart
+ create mode 100644 test/state/entry_loading_test.dart
+ create mode 100644 test/widgets/entry_loading_bar_test.dart
+
+diff --git a/lib/application.dart b/lib/application.dart
+index 8a2d0320..65eab1d4 100644
+--- a/lib/application.dart
++++ b/lib/application.dart
+@@ -13,6 +13,7 @@ import 'package:bett_box/models/models.dart';
+ import 'package:bett_box/plugins/app.dart';
+ import 'package:bett_box/providers/providers.dart';
+ import 'package:bett_box/state.dart';
++import 'package:bett_box/state/entry_loading.dart';
+ import 'package:bett_box/widgets/sidebar.dart';
+ import 'package:bett_box/widgets/wallpaper.dart';
+ import 'package:material_ui/material_ui.dart';
+@@ -31,6 +32,7 @@ class Application extends ConsumerStatefulWidget {
+ class ApplicationState extends ConsumerState<Application>
+     with WidgetsBindingObserver {
+   Timer? _autoUpdateProfilesTaskTimer;
++  late final EntryLoadingGate _entryLoadingGate;
+ 
+   final _pageTransitionsTheme = const PageTransitionsTheme(
+     builders: <TargetPlatform, PageTransitionsBuilder>{
+@@ -212,6 +214,7 @@ class ApplicationState extends ConsumerState<Application>
+   @override
+   void initState() {
+     super.initState();
++    _entryLoadingGate = EntryLoadingGate(loading: globalState.startupLoading);
+     WidgetsBinding.instance.addObserver(this);
+     if (system.isAndroid) {
+       unawaited(SystemNavigator.setFrameworkHandlesBack(true));
+@@ -272,6 +275,12 @@ class ApplicationState extends ConsumerState<Application>
+ 
+   @override
+   void didChangeAppLifecycleState(AppLifecycleState state) {
++    if (_entryLoadingGate.handleLifecycleState(state)) {
++      commonPrint.log(
++        '[app/Entry] foreground bar start '
++        'duration=${_entryLoadingGate.visibleDuration.inMilliseconds}ms',
++      );
++    }
+     _syncAutoUpdateTasks();
+   }
+ 
+@@ -447,6 +456,7 @@ class ApplicationState extends ConsumerState<Application>
+ 
+   @override
+   void dispose() {
++    _entryLoadingGate.dispose();
+     globalState.backgroundMode.removeListener(_syncAutoUpdateTasks);
+     WidgetsBinding.instance.removeObserver(this);
+     linkManager.destroy();
+diff --git a/lib/state/entry_loading.dart b/lib/state/entry_loading.dart
+new file mode 100644
+index 00000000..0b272d91
+--- /dev/null
++++ b/lib/state/entry_loading.dart
+@@ -0,0 +1,65 @@
++import 'dart:async';
++
++import 'package:flutter/widgets.dart';
++
++/// Shows the top entry bar when a cached app returns to the foreground.
++///
++/// Android keeps the Flutter engine alive, so `AppControllerStartup.init`
++/// only runs after a cold process start. Re-entering an already initialized
++/// app from recents or the launcher would otherwise never rebuild the entry
++/// progress bar.
++class EntryLoadingGate {
++  EntryLoadingGate({
++    required this.loading,
++    this.visibleDuration = const Duration(milliseconds: 1200),
++  });
++
++  final ValueNotifier<bool> loading;
++  final Duration visibleDuration;
++
++  bool _wasBackgrounded = false;
++  bool _showing = false;
++  Timer? _timer;
++
++  /// Handles one lifecycle transition and returns whether it started the bar.
++  bool handleLifecycleState(AppLifecycleState state) {
++    if (state == AppLifecycleState.paused ||
++        state == AppLifecycleState.hidden) {
++      _wasBackgrounded = true;
++      return false;
++    }
++    if (state != AppLifecycleState.resumed || !_wasBackgrounded) {
++      return false;
++    }
++    _wasBackgrounded = false;
++    if (_showing) {
++      _startTimer();
++      return false;
++    }
++    if (loading.value) {
++      return false;
++    }
++    _showing = true;
++    loading.value = true;
++    _startTimer();
++    return true;
++  }
++
++  void _startTimer() {
++    _timer?.cancel();
++    _timer = Timer(visibleDuration, () {
++      _timer = null;
++      _showing = false;
++      loading.value = false;
++    });
++  }
++
++  void dispose() {
++    _timer?.cancel();
++    _timer = null;
++    if (_showing) {
++      _showing = false;
++      loading.value = false;
++    }
++  }
++}
+diff --git a/test/state/entry_loading_test.dart b/test/state/entry_loading_test.dart
+new file mode 100644
+index 00000000..63ebd027
+--- /dev/null
++++ b/test/state/entry_loading_test.dart
+@@ -0,0 +1,66 @@
++import 'package:bett_box/state/entry_loading.dart';
++import 'package:flutter/widgets.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++void main() {
++  testWidgets('从后台返回时显示入口加载条并在最短时长后收起', (tester) async {
++    final loading = ValueNotifier(false);
++    final gate = EntryLoadingGate(loading: loading);
++    addTearDown(gate.dispose);
++    addTearDown(loading.dispose);
++
++    expect(gate.handleLifecycleState(AppLifecycleState.inactive), isFalse);
++    expect(gate.handleLifecycleState(AppLifecycleState.resumed), isFalse);
++    expect(loading.value, isFalse);
++
++    expect(gate.handleLifecycleState(AppLifecycleState.hidden), isFalse);
++    expect(gate.handleLifecycleState(AppLifecycleState.paused), isFalse);
++    expect(gate.handleLifecycleState(AppLifecycleState.hidden), isFalse);
++    expect(gate.handleLifecycleState(AppLifecycleState.inactive), isFalse);
++    expect(gate.handleLifecycleState(AppLifecycleState.resumed), isTrue);
++    expect(loading.value, isTrue);
++
++    await tester.pump(const Duration(milliseconds: 1100));
++    expect(loading.value, isTrue);
++    await tester.pump(const Duration(milliseconds: 100));
++    expect(loading.value, isFalse);
++    await tester.pump(const Duration(milliseconds: 1200));
++    expect(loading.value, isFalse);
++  });
++
++  testWidgets('再次进入前台会重新计算最短可见时长', (tester) async {
++    final loading = ValueNotifier(false);
++    final gate = EntryLoadingGate(loading: loading);
++    addTearDown(gate.dispose);
++    addTearDown(loading.dispose);
++
++    gate.handleLifecycleState(AppLifecycleState.paused);
++    expect(gate.handleLifecycleState(AppLifecycleState.resumed), isTrue);
++    expect(loading.value, isTrue);
++
++    await tester.pump(const Duration(milliseconds: 800));
++    gate.handleLifecycleState(AppLifecycleState.paused);
++    expect(gate.handleLifecycleState(AppLifecycleState.resumed), isFalse);
++    expect(loading.value, isTrue);
++
++    await tester.pump(const Duration(milliseconds: 800));
++    expect(loading.value, isTrue);
++    await tester.pump(const Duration(milliseconds: 400));
++    expect(loading.value, isFalse);
++  });
++
++  testWidgets('启动加载进行中时前台恢复不会提前收起启动条', (tester) async {
++    final loading = ValueNotifier(true);
++    final gate = EntryLoadingGate(loading: loading);
++    addTearDown(gate.dispose);
++    addTearDown(loading.dispose);
++
++    gate.handleLifecycleState(AppLifecycleState.paused);
++    expect(gate.handleLifecycleState(AppLifecycleState.resumed), isFalse);
++    await tester.pump(const Duration(seconds: 5));
++    expect(loading.value, isTrue);
++
++    gate.dispose();
++    expect(loading.value, isTrue);
++  });
++}
+diff --git a/test/widgets/entry_loading_bar_test.dart b/test/widgets/entry_loading_bar_test.dart
+new file mode 100644
+index 00000000..d097c514
+--- /dev/null
++++ b/test/widgets/entry_loading_bar_test.dart
+@@ -0,0 +1,98 @@
++import 'package:bett_box/common/common.dart';
++import 'package:bett_box/models/models.dart';
++import 'package:bett_box/providers/providers.dart';
++import 'package:bett_box/state.dart';
++import 'package:bett_box/state/entry_loading.dart';
++import 'package:bett_box/widgets/loading_bar.dart';
++import 'package:bett_box/widgets/scaffold.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:material_ui/material_ui.dart';
++
++class _LifecycleHost extends StatefulWidget {
++  final ValueNotifier<bool> loading;
++
++  const _LifecycleHost({required this.loading});
++
++  @override
++  State<_LifecycleHost> createState() => _LifecycleHostState();
++}
++
++class _LifecycleHostState extends State<_LifecycleHost>
++    with WidgetsBindingObserver {
++  late final EntryLoadingGate _gate = EntryLoadingGate(
++    loading: widget.loading,
++  );
++
++  @override
++  void initState() {
++    super.initState();
++    WidgetsBinding.instance.addObserver(this);
++  }
++
++  @override
++  void didChangeAppLifecycleState(AppLifecycleState state) {
++    _gate.handleLifecycleState(state);
++  }
++
++  @override
++  void dispose() {
++    _gate.dispose();
++    WidgetsBinding.instance.removeObserver(this);
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    return CommonScaffold(title: 'title', body: const SizedBox.expand());
++  }
++}
++
++void main() {
++  setUp(() {
++    globalState.hotReloading.value = false;
++    globalState.startupLoading.value = false;
++    globalState.appState = AppState(
++      brightness: Brightness.light,
++      version: 0,
++      viewSize: const Size(360, 800),
++      requests: FixedList(maxLength),
++      logs: FixedList(maxLogLength),
++      traffics: FixedList(30),
++      totalTraffic: Traffic(),
++      systemUiOverlayStyle: const SystemUiOverlayStyle(),
++    );
++  });
++
++  testWidgets('后台返回时顶栏出现循环加载条，1200 ms 后收起', (tester) async {
++    final loading = globalState.startupLoading;
++    addTearDown(() => loading.value = false);
++    await tester.pumpWidget(
++      ProviderScope(
++        overrides: [isMobileViewProvider.overrideWith((ref) => true)],
++        child: MaterialApp(home: _LifecycleHost(loading: loading)),
++      ),
++    );
++    await tester.pump();
++    expect(find.byType(LoopingLoadingBar), findsNothing);
++
++    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
++    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
++    await tester.pump();
++    expect(find.byType(LoopingLoadingBar), findsNothing);
++
++    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
++    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
++    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
++    await tester.pump();
++    expect(find.byType(LoopingLoadingBar), findsOneWidget);
++    expect(loading.value, isTrue);
++
++    await tester.pump(const Duration(milliseconds: 1100));
++    expect(find.byType(LoopingLoadingBar), findsOneWidget);
++    await tester.pump(const Duration(milliseconds: 100));
++    expect(find.byType(LoopingLoadingBar), findsNothing);
++    expect(loading.value, isFalse);
++  });
++}
