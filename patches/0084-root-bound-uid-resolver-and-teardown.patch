@@ -1,0 +1,734 @@
+From b2dfe70469d0b1fe95092ed992c9d2bb8acf4e42 Mon Sep 17 00:00:00 2001
+From: rt3344 <369265147+rt3344@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 09:52:39 +0000
+Subject: [PATCH] root: bound UID resolver work and stop waiting in teardown
+
+The ROOT /proc/net resolver held one synchronized lock across the su shell query. Every new connection waited behind that query (or its timeout and respawn), the Go callback semaphore queued unbounded inbound goroutines, and tun close waited for four permits behind the same queue, so REDIRECT stalled, Go heap grew, and stopping the proxy hung.
+
+- RootUidLookup coalesces concurrent misses into one shell query, waits at most 100 ms per caller then fails open, backs off for 1 s after a failed query, caches snapshots for 50 ms and wakes every waiter on stop without waiting for shell I/O.
+- RootUidResolver delegates to it and keeps shell creation/closure off the lookup path; stop closes the shell handle without blocking on query threads.
+- TunHandler uses TryAcquire on the resolver path so excess flow lookups fail open instead of queueing inline, keeps protect on its own cancelable semaphore, and closes through callbackGate: the hook is removed first, close returns immediately, and the JNI global ref is released only after active callbacks drain.
+---
+ .../appshub/bettbox/plugins/RootUidLookup.kt  | 181 ++++++++++++++++
+ .../bettbox/plugins/RootUidResolver.kt        | 195 +++++++++++-------
+ core/callback_gate.go                         |  68 ++++++
+ core/lib_android.go                           | 104 +++++++---
+ 4 files changed, 444 insertions(+), 104 deletions(-)
+ create mode 100644 android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidLookup.kt
+ create mode 100644 core/callback_gate.go
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidLookup.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidLookup.kt
+new file mode 100644
+index 00000000..db6b9e56
+--- /dev/null
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidLookup.kt
+@@ -0,0 +1,181 @@
++package com.appshub.bettbox.plugins
++
++import java.net.InetSocketAddress
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.LinkedBlockingQueue
++import java.util.concurrent.TimeUnit
++import kotlin.concurrent.thread
++
++/**
++ * Bounded, coalesced /proc/net snapshot lookups for [RootUidResolver].
++ *
++ * The core calls the process resolver synchronously on every new connection.
++ * Doing the root shell I/O under one caller-held lock serialized the whole
++ * traffic path: while one query ran (or timed out and respawned `su`), every
++ * other connection queued behind it, and a stop waiting for that lock hung
++ * the UI. This class keeps the lookup path fail-open and bounded instead:
++ *
++ *  - callers never hold a lock while a shell query runs;
++ *  - concurrent misses for the same protocol share one in-flight query;
++ *  - each caller waits at most [lookupWaitMs] for that query, then returns
++ *    -1 so the core can route the connection normally;
++ *  - a failed/timed-out query starts a [failureBackoffMs] cooldown so a
++ *    broken `su` is not respawned for every connection;
++ *  - [stop] wakes every waiter, clears the cache and never waits for I/O.
++ *
++ * Kept free of Android imports so scripts/test-root-uid-lookup.sh can compile
++ * it with kotlinc and exercise the real lookup state machine on the host.
++ */
++internal class RootUidLookup(
++    private val queryTimeoutMs: Long,
++    private val lookupWaitMs: Long,
++    private val cacheValidMs: Long,
++    private val failureBackoffMs: Long,
++    private val clock: () -> Long,
++    private val query: (kind: Char, timeoutMs: Long) -> RootUidProc.Snapshot?,
++) {
++    private class Cached(
++        val snapshot: RootUidProc.Snapshot,
++        val at: Long,
++    )
++
++    private class Job(val kind: Char) {
++        val done = CountDownLatch(1)
++
++        @Volatile
++        var snapshot: RootUidProc.Snapshot? = null
++    }
++
++    private val lock = Any()
++    private val queue = LinkedBlockingQueue<Job>()
++    private var stopped = false
++    private var tcp: Cached? = null
++    private var udp: Cached? = null
++    private var running: Job? = null
++    private var queuedTcp: Job? = null
++    private var queuedUdp: Job? = null
++    private var backoffUntil = 0L
++    private var worker: Thread? = null
++
++    fun lookup(
++        source: InetSocketAddress,
++        target: InetSocketAddress?,
++        protocol: Int,
++    ): Int {
++        val address = source.address ?: return -1
++        val targetAddress = target?.address
++        val targetPort = target?.port ?: 0
++        val isTcp = protocol == 6
++        val isUdp = !isTcp
++        val kind = if (isTcp) 't' else 'u'
++        val now = clock()
++        val job: Job = synchronized(lock) {
++            if (stopped) return -1
++            val cached = if (isTcp) tcp else udp
++            if (cached != null && now - cached.at <= cacheValidMs) {
++                val uid = cached.snapshot.lookup(
++                    address, source.port, targetAddress, targetPort, isUdp,
++                )
++                if (uid >= 0) return uid
++            }
++            if (now < backoffUntil) return -1
++            val existing = running?.takeIf { it.kind == kind }
++                ?: if (isTcp) queuedTcp else queuedUdp
++            existing ?: enqueueLocked(kind)
++        }
++        val completed = try {
++            job.done.await(lookupWaitMs, TimeUnit.MILLISECONDS)
++        } catch (e: InterruptedException) {
++            Thread.currentThread().interrupt()
++            return -1
++        }
++        if (!completed) return -1
++        synchronized(lock) {
++            if (stopped) return -1
++            val snapshot = job.snapshot ?: return -1
++            return snapshot.lookup(
++                address, source.port, targetAddress, targetPort, isUdp,
++            )
++        }
++    }
++
++    fun stop() {
++        val waking = ArrayList<Job>(3)
++        val w: Thread?
++        synchronized(lock) {
++            if (stopped) return
++            stopped = true
++            tcp = null
++            udp = null
++            backoffUntil = 0L
++            running?.let { it.snapshot = null; waking.add(it) }
++            queuedTcp?.let { it.snapshot = null; waking.add(it) }
++            queuedUdp?.let { it.snapshot = null; waking.add(it) }
++            running = null
++            queuedTcp = null
++            queuedUdp = null
++            queue.clear()
++            for (job in waking) {
++                job.done.countDown()
++            }
++            w = worker
++            worker = null
++        }
++        w?.interrupt()
++    }
++
++    private fun enqueueLocked(kind: Char): Job {
++        val job = Job(kind)
++        if (kind == 't') {
++            queuedTcp = job
++        } else {
++            queuedUdp = job
++        }
++        queue.offer(job)
++        if (worker == null) {
++            worker = thread(name = "RootUidQuery", isDaemon = true) { workerLoop() }
++        }
++        return job
++    }
++
++    private fun workerLoop() {
++        while (true) {
++            if (synchronized(lock) { stopped }) return
++            val job = try {
++                queue.take()
++            } catch (e: InterruptedException) {
++                return
++            }
++            synchronized(lock) {
++                if (stopped) return
++                if (job.kind == 't') {
++                    if (queuedTcp === job) queuedTcp = null
++                } else {
++                    if (queuedUdp === job) queuedUdp = null
++                }
++                running = job
++            }
++            val result = try {
++                query(job.kind, queryTimeoutMs)
++            } catch (_: Throwable) {
++                null
++            }
++            synchronized(lock) {
++                if (running === job) running = null
++                if (!stopped) {
++                    if (result != null) {
++                        val cached = Cached(result, clock())
++                        if (job.kind == 't') tcp = cached else udp = cached
++                        backoffUntil = 0L
++                    } else {
++                        backoffUntil = clock() + failureBackoffMs
++                    }
++                    job.snapshot = result
++                } else {
++                    job.snapshot = null
++                }
++                job.done.countDown()
++            }
++        }
++    }
++}
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
+index 29620409..5f0941b4 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootUidResolver.kt
+@@ -26,11 +26,10 @@ import kotlin.concurrent.thread
+  * from /proc/net/{tcp,tcp6,udp,udp6} with the root shell, then mapped back to
+  * a package name by VpnPlugin.
+  *
+- * The core resolves the process right after a socket is created, so a
+- * background poll would normally miss the socket. Keep one persistent `su`
+- * shell and query it on demand (the request is a single line, the reply is
+- * the two matching /proc files), which costs a few milliseconds per new
+- * connection instead of the ~50 ms of spawning `su` every time.
++ * The shell is persistent, but lookups are bounded and coalesced through
++ * [RootUidLookup]: a busy or dead root shell must never serialize the traffic
++ * path or make teardown wait behind a queued resolver call. A query timeout
++ * or shell failure fails open and starts a short backoff before respawning su.
+  *
+  * The actual table parsing lives in [RootUidProc]: it prefers the full
+  * local/remote tuple, skips dead TIME_WAIT rows (they carry uid 0 and would
+@@ -48,7 +47,9 @@ object RootUidResolver {
+     private const val TAG = "RootUidResolver"
+     private const val SHELL_READY_TIMEOUT_MS = 1_000L
+     private const val QUERY_TIMEOUT_MS = 400L
++    private const val LOOKUP_WAIT_MS = 100L
+     private const val CACHE_VALID_MS = 50L
++    private const val FAILURE_BACKOFF_MS = 1_000L
+     private const val EOF = "\u0000eof"
+     private const val READY = "@@r"
+ 
+@@ -70,93 +71,90 @@ object RootUidResolver {
+         val writer: BufferedWriter,
+         val queue: LinkedBlockingQueue<String>,
+         val ready: CountDownLatch,
+-    )
++    ) {
++        val closed = AtomicBoolean(false)
++    }
+ 
+-    private val enabled = AtomicBoolean(false)
+-    private val lock = Any()
++    private val lifecycleLock = Any()
++    private val shellSpawnLock = Any()
++
++    @Volatile private var enabled = false
++    @Volatile private var engine: RootUidLookup? = null
+     private var shell: Shell? = null
+     private val missCount = AtomicLong()
+-
+-    @Volatile private var tcpCache: RootUidProc.Snapshot? = null
+-    @Volatile private var tcpCacheAt = 0L
+-    @Volatile private var udpCache: RootUidProc.Snapshot? = null
+-    @Volatile private var udpCacheAt = 0L
++    private val lastMissLogAt = AtomicLong(-1_000L)
+ 
+     fun ensureStarted(@Suppress("UNUSED_PARAMETER") context: Context) {
+-        if (!enabled.compareAndSet(false, true)) return
++        synchronized(lifecycleLock) {
++            if (enabled) return
++            enabled = true
++            engine = RootUidLookup(
++                queryTimeoutMs = QUERY_TIMEOUT_MS,
++                lookupWaitMs = LOOKUP_WAIT_MS,
++                cacheValidMs = CACHE_VALID_MS,
++                failureBackoffMs = FAILURE_BACKOFF_MS,
++                clock = { SystemClock.elapsedRealtime() },
++                query = { kind, timeoutMs -> queryShell(kind, timeoutMs) },
++            )
++        }
+         // Pre-open the root shell so the first connection does not pay the
+         // su startup cost. Wait for the read loop as well: otherwise a burst
+         // of connections during startup can time out and stay unattributed.
+         thread(name = "RootUidResolver", isDaemon = true) {
+-            val sh = synchronized(lock) {
+-                if (enabled.get()) ensureShell() else null
+-            }
+-            sh?.ready?.await(SHELL_READY_TIMEOUT_MS, TimeUnit.MILLISECONDS)
++            if (!enabled) return@thread
++            val sh = ensureShell() ?: return@thread
++            sh.ready.await(SHELL_READY_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+         }
+     }
+ 
+     fun stop() {
+-        if (!enabled.compareAndSet(true, false)) return
+-        synchronized(lock) { closeShell() }
+-        tcpCache = null
+-        udpCache = null
++        val previousEngine: RootUidLookup?
++        val previousShell: Shell?
++        synchronized(lifecycleLock) {
++            if (!enabled) return
++            enabled = false
++            previousEngine = engine
++            engine = null
++            previousShell = shell
++            shell = null
++        }
++        // Wake resolver callers first, then drop the shell without waiting for
++        // an in-flight query: closing the pipe/destroying su unblocks it.
++        previousEngine?.stop()
++        closeShellHandle(previousShell)
+     }
+ 
+     /**
+      * Returns the owning UID for [source], or -1 when it cannot be resolved.
+      * [target] is only used to disambiguate a reused local port; it may be
+-     * null or unresolved.
++     * null or unresolved. Bounded by [LOOKUP_WAIT_MS], never blocks on shell
++     * I/O and never serializes concurrent callers.
+      */
+     fun lookup(
+         source: InetSocketAddress,
+         target: InetSocketAddress?,
+         protocol: Int,
+     ): Int {
+-        if (!enabled.get()) return -1
+-        val address = source.address ?: return -1
+-        val targetAddress = target?.address
+-        val targetPort = target?.port ?: 0
+-        val isTcp = protocol == 6
+-        val udp = !isTcp
+-        synchronized(lock) {
+-            if (!enabled.get()) return -1
+-            val now = SystemClock.elapsedRealtime()
+-            val cached = if (isTcp) tcpCache else udpCache
+-            val cachedAt = if (isTcp) tcpCacheAt else udpCacheAt
+-            if (cached != null && now - cachedAt <= CACHE_VALID_MS) {
+-                val uid = cached.lookup(
+-                    address, source.port, targetAddress, targetPort, udp,
+-                )
+-                if (uid >= 0) return uid
+-            }
+-            val snapshot = query(if (isTcp) 't' else 'u') ?: return -1
+-            if (isTcp) {
+-                tcpCache = snapshot
+-                tcpCacheAt = SystemClock.elapsedRealtime()
+-            } else {
+-                udpCache = snapshot
+-                udpCacheAt = SystemClock.elapsedRealtime()
+-            }
+-            val uid = snapshot.lookup(
+-                address, source.port, targetAddress, targetPort, udp,
+-            )
+-            if (uid < 0) {
+-                logMiss(if (isTcp) "tcp" else "udp", source, target)
+-            }
+-            return uid
++        if (!enabled) return -1
++        val lookupEngine = engine ?: return -1
++        val uid = lookupEngine.lookup(source, target, protocol)
++        if (uid < 0) {
++            logMiss(if (protocol == 6) "tcp" else "udp", source, target)
+         }
++        return uid
+     }
+ 
+-    private fun query(kind: Char): RootUidProc.Snapshot? {
++    private fun queryShell(kind: Char, timeoutMs: Long): RootUidProc.Snapshot? {
++        if (!enabled) return null
+         val sh = ensureShell() ?: return null
+         try {
+             if (!sh.ready.await(SHELL_READY_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                 Log.w(TAG, "root uid shell did not become ready")
+-                closeShell()
++                invalidateShell(sh)
+                 return null
+             }
+             if (!sh.process.isAlive) {
+-                closeShell()
++                invalidateShell(sh)
+                 return null
+             }
+             sh.queue.clear()
+@@ -165,17 +163,17 @@ object RootUidResolver {
+             sh.writer.flush()
+             val lines = ArrayList<String>(1024)
+             var started = false
+-            val deadline = SystemClock.elapsedRealtime() + QUERY_TIMEOUT_MS
++            val deadline = SystemClock.elapsedRealtime() + timeoutMs
+             while (true) {
+                 val remain = deadline - SystemClock.elapsedRealtime()
+                 if (remain <= 0) {
+-                    closeShell()
++                    invalidateShell(sh)
+                     return null
+                 }
+                 when (val line = sh.queue.poll(remain, TimeUnit.MILLISECONDS)) {
+                     null -> continue
+                     EOF -> {
+-                        closeShell()
++                        invalidateShell(sh)
+                         return null
+                     }
+                     "@@s" -> started = true
+@@ -185,18 +183,52 @@ object RootUidResolver {
+             }
+         } catch (e: InterruptedException) {
+             Thread.currentThread().interrupt()
+-            closeShell()
++            invalidateShell(sh)
+             return null
+         } catch (e: Throwable) {
+             Log.w(TAG, "root uid query failed: ${e.message}")
+-            closeShell()
++            invalidateShell(sh)
+             return null
+         }
+     }
+ 
+     private fun ensureShell(): Shell? {
+-        shell?.let { if (it.process.isAlive) return it }
+-        closeShell()
++        val stale: Shell?
++        synchronized(lifecycleLock) {
++            if (!enabled) return null
++            val current = shell
++            if (current != null && current.process.isAlive) return current
++            stale = current
++            shell = null
++        }
++        closeShellHandle(stale)
++
++        return synchronized(shellSpawnLock) {
++            val current = synchronized(lifecycleLock) {
++                if (!enabled) return null
++                shell
++            }
++            if (current != null && current.process.isAlive) {
++                current
++            } else {
++                val created = startShell() ?: return null
++                var accepted: Shell? = null
++                var discarded: Shell? = null
++                synchronized(lifecycleLock) {
++                    if (enabled && shell == null) {
++                        shell = created
++                        accepted = created
++                    } else {
++                        discarded = created
++                    }
++                }
++                closeShellHandle(discarded)
++                accepted
++            }
++        }
++    }
++
++    private fun startShell(): Shell? {
+         return try {
+             val process = ProcessBuilder("su", "-c", SHELL).start()
+             val queue = LinkedBlockingQueue<String>()
+@@ -206,7 +238,6 @@ object RootUidResolver {
+                 queue,
+                 CountDownLatch(1),
+             )
+-            shell = sh
+             thread(name = "RootUidResolverIo", isDaemon = true) {
+                 try {
+                     BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+@@ -228,17 +259,22 @@ object RootUidResolver {
+             sh
+         } catch (e: Throwable) {
+             Log.w(TAG, "cannot start root uid shell: ${e.message}")
+-            closeShell()
+             null
+         }
+     }
+ 
+-    private fun closeShell() {
+-        val sh = shell
+-        shell = null
+-        sh?.ready?.countDown()
+-        runCatching { sh?.writer?.close() }
+-        runCatching { sh?.process?.destroy() }
++    private fun invalidateShell(sh: Shell) {
++        synchronized(lifecycleLock) {
++            if (shell === sh) shell = null
++        }
++        closeShellHandle(sh)
++    }
++
++    private fun closeShellHandle(sh: Shell?) {
++        if (sh == null || !sh.closed.compareAndSet(false, true)) return
++        sh.ready.countDown()
++        runCatching { sh.writer.close() }
++        runCatching { sh.process.destroy() }
+     }
+ 
+     private fun logMiss(
+@@ -247,10 +283,13 @@ object RootUidResolver {
+         target: InetSocketAddress?,
+     ) {
+         val count = missCount.incrementAndGet()
+-        if (count <= 20L || count % 100L == 0L) {
+-            val from = "${source.address?.hostAddress}:${source.port}"
+-            val to = target?.address?.let { "${it.hostAddress}:${target.port}" } ?: "?"
+-            Log.w(TAG, "no uid for $protocol $from -> $to (miss #$count)")
+-        }
++        if (count > 20L && count % 100L != 0L) return
++        val now = SystemClock.elapsedRealtime()
++        val last = lastMissLogAt.get()
++        if (now - last < 1_000L) return
++        if (!lastMissLogAt.compareAndSet(last, now)) return
++        val from = "${source.address?.hostAddress}:${source.port}"
++        val to = target?.address?.let { "${it.hostAddress}:${target.port}" } ?: "?"
++        Log.w(TAG, "no uid for $protocol $from -> $to (miss #$count)")
+     }
+ }
+diff --git a/core/callback_gate.go b/core/callback_gate.go
+new file mode 100644
+index 00000000..5fc54e77
+--- /dev/null
++++ b/core/callback_gate.go
+@@ -0,0 +1,68 @@
++package main
++
++import "sync"
++
++// callbackGate tracks callbacks currently executing into the JNI layer so a
++// close can refuse new work and release the global callback reference once the
++// in-flight calls drain. close itself never waits: queued resolver callers are
++// dropped before they can enter, and protect waiters are cancelled separately.
++type callbackGate struct {
++	mu     sync.Mutex
++	active int
++	closed bool
++	done   chan struct{}
++}
++
++func newCallbackGate() *callbackGate {
++	return &callbackGate{done: make(chan struct{})}
++}
++
++func (g *callbackGate) enter() bool {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	if g.closed {
++		return false
++	}
++	g.active++
++	return true
++}
++
++func (g *callbackGate) leave() {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	if g.active > 0 {
++		g.active--
++	}
++	if g.closed && g.active == 0 {
++		g.closeDoneLocked()
++	}
++}
++
++// close marks the gate closed and returns a channel that is closed once every
++// callback that already entered has called leave. It returns immediately even
++// while callbacks are still running.
++func (g *callbackGate) close() <-chan struct{} {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	if !g.closed {
++		g.closed = true
++		if g.active == 0 {
++			g.closeDoneLocked()
++		}
++	}
++	return g.done
++}
++
++func (g *callbackGate) isClosed() bool {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	return g.closed
++}
++
++func (g *callbackGate) closeDoneLocked() {
++	select {
++	case <-g.done:
++	default:
++		close(g.done)
++	}
++}
+diff --git a/core/lib_android.go b/core/lib_android.go
+index 4bbe11a5..aabb524b 100644
+--- a/core/lib_android.go
++++ b/core/lib_android.go
+@@ -37,28 +37,76 @@ import (
+ type TunHandler struct {
+ 	listener *sing_tun.Listener
+ 	callback unsafe.Pointer
+-
+-	limit *semaphore.Weighted
++	gate     *callbackGate
++
++	// protectLimit bounds blocking JNI protect callbacks. A closing handler
++	// cancels waiters through ctx instead of waiting for the queue to drain.
++	protectLimit *semaphore.Weighted
++	ctx          context.Context
++	cancel       context.CancelFunc
++
++	// resolveLimit is only ever tried, never queued: process attribution is
++	// best-effort and must not stall inbound connections or teardown.
++	resolveLimit *semaphore.Weighted
++	closeOnce    sync.Once
++}
++
++func newTunHandler(callback unsafe.Pointer) *TunHandler {
++	ctx, cancel := context.WithCancel(context.Background())
++	return &TunHandler{
++		callback:     callback,
++		gate:         newCallbackGate(),
++		protectLimit: semaphore.NewWeighted(4),
++		ctx:          ctx,
++		cancel:       cancel,
++		resolveLimit: semaphore.NewWeighted(4),
++	}
+ }
+ 
+ func (t *TunHandler) close() {
+-	_ = t.limit.Acquire(context.TODO(), 4)
+-	defer t.limit.Release(4)
+-	removeTunHook()
+-	if t.listener != nil {
+-		_ = t.listener.Close()
+-	}
+-
+-	if t.callback != nil {
+-		releaseObject(t.callback)
+-	}
+-	t.callback = nil
+-	t.listener = nil
++	t.closeOnce.Do(func() {
++		// Remove the global hook before any JNI release so new metadata
++		// lookups stop loading this handler.
++		removeTunHook()
++		t.cancel()
++		if t.listener != nil {
++			_ = t.listener.Close()
++			t.listener = nil
++		}
++		done := t.gate.close()
++		cb := t.callback
++		if cb == nil {
++			return
++		}
++		release := func() {
++			t.callback = nil
++			releaseObject(cb)
++		}
++		select {
++		case <-done:
++			release()
++		default:
++			// Never block stop on in-flight JNI calls. The callback global ref
++			// stays valid until every active call leaves the gate, then is
++			// released off the teardown path.
++			go func() {
++				<-done
++				release()
++			}()
++		}
++	})
+ }
+ 
+ func (t *TunHandler) handleProtect(fd int) {
+-	_ = t.limit.Acquire(context.Background(), 1)
+-	defer t.limit.Release(1)
++	if err := t.protectLimit.Acquire(t.ctx, 1); err != nil {
++		return
++	}
++	defer t.protectLimit.Release(1)
++
++	if !t.gate.enter() {
++		return
++	}
++	defer t.gate.leave()
+ 
+ 	cb := t.callback
+ 	if cb == nil {
+@@ -76,8 +124,18 @@ func (t *TunHandler) handleResolveProcess(source, target net.Addr) string {
+ // UID (the bpf2socks SOCKS5 bridge) skip the /proc/net socket lookup. A
+ // negative hint keeps the historical behaviour.
+ func (t *TunHandler) handleResolveProcessWithUid(source, target net.Addr, uidHint int) string {
+-	_ = t.limit.Acquire(context.Background(), 1)
+-	defer t.limit.Release(1)
++	// Resolver callbacks run inline on the connection path. TryAcquire makes
++	// an overloaded resolver fail open immediately instead of queueing every
++	// inbound connection behind a slow root shell lookup.
++	if !t.resolveLimit.TryAcquire(1) {
++		return ""
++	}
++	defer t.resolveLimit.Release(1)
++
++	if !t.gate.enter() {
++		return ""
++	}
++	defer t.gate.leave()
+ 
+ 	// Root REDIRECT installs the hook without a sing-tun listener; only the
+ 	// callback is required. It can also be cleared by a concurrent close().
+@@ -202,10 +260,7 @@ func handleStartTun(fd int, callback unsafe.Pointer) bool {
+ 			releaseObject(callback)
+ 			return false
+ 		}
+-		handler := &TunHandler{
+-			callback: callback,
+-			limit:    semaphore.NewWeighted(4),
+-		}
++		handler := newTunHandler(callback)
+ 		tunHandler.Store(handler)
+ 		initTunHook()
+ 		resetOverlays(tunnel.Proxies(), tunnel.Providers())
+@@ -227,10 +282,7 @@ func handleStartTun(fd int, callback unsafe.Pointer) bool {
+ 		// lookup still has to be installed: the redir listener sees the
+ 		// original client socket, and the Kotlin side resolves its owner
+ 		// through the root /proc/net map. Keep the JNI callback for that hook.
+-		handler := &TunHandler{
+-			callback: callback,
+-			limit:    semaphore.NewWeighted(4),
+-		}
++		handler := newTunHandler(callback)
+ 		tunHandler.Store(handler)
+ 		initTunHook()
+ 	} else {
+-- 
+2.56.1
+

@@ -25,6 +25,9 @@ Bettbox 的 **ROOT 模式补丁仓库**。它不是 fork：仓库里没有上游
   列表的进程/应用图标也通过 root shell 读取 `/proc/net` 的 UID 映射还原。
   查找先按完整四元组匹配，再按源地址/端口兜底；TIME_WAIT 等 inode 0 的
   死行会被跳过，绑定 `0.0.0.0`/`::` 的 UDP（QUIC 常见）按本地端口归属。
+  root.102 起查询有界且失败开放：并发未命中合并为一次 shell 查询，
+  每个连接最多等待 100 ms，查询失败后退避 1 s，停止时立即唤醒等待者，
+  不再排队阻塞流量或关闭流程。
 - **TUN2SOCKS**（`rootModeType=tun2socks`，兼容线路）：hev-socks5-tunnel
   在 root 侧创建 TUN，把流量交给 Bettbox 进程内核心的 mixed 端口。hev 会把
   DNS 当普通 SOCKS UDP 转发，因此脚本额外在 nat OUTPUT 把 IPv4/IPv6 的 :53

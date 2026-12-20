@@ -270,6 +270,7 @@ jobs:
         if: matrix.abi == 'arm64-v8a' && matrix.standard == false
         run: |
           bash scripts/test-root-uid.sh
+          bash scripts/test-root-uid-lookup.sh
           bash scripts/test-tun2socks-dns.sh
           bash scripts/test-tun2socks-batch.sh
           bash scripts/test-root-ipv6-failclose.sh

@@ -1,15 +1,17 @@
 # 版本记录
 
 当前上游：appshubcc/Bettbox v1.20.5 正式版（`1424c808`，上游
-versionCode `2026121801`），已交付 `1.20.5-root.101` 与
-`1.20.5-pre2-root.101`（tag `root.101`）；补丁栈最初
+versionCode `2026121801`），上一版已交付 `1.20.5-root.101` 与
+`1.20.5-pre2-root.101`（tag `root.101`）；当前补丁栈共 68 个补丁文件
+（0001–0084），新增 0084 为 ROOT /proc/net UID 查询加并发合并、有界
+fail-open 与失败退避，并让 Go 回调关闭不再等待信号量队列，因此递增为
+root.102，将在 v1.20.5 与 v1.20.5-pre2 上构建验证。补丁栈最初
 rebase 到预发行版 v1.20.5-pre2（`0574c713`，上游 versionCode
 `2026120901`），并在其与 v1.20.5 上均构建验证。root.100 的补丁
-（0078–0082）已合入当前补丁栈，但该版 CI 未完成、没有发布或交付；
-当前补丁栈共 67 个补丁文件（0001–0083），新补丁 0083 让 Gradle 按
-构建参数选择 ABI，CI 改为矩阵构建上游 Android 全部 8 个变体
-（android / android-standard × arm64-v8a / armeabi-v7a / x86_64 /
-universal）并为普通版 arm64 生成 slim 包，因此递增为 root.101；
+（0078–0082）已合入补丁栈，但该版 CI 未完成、没有发布或交付；
+root.101 的 0083 让 Gradle 按构建参数选择 ABI，CI 改为矩阵构建上游
+Android 全部 8 个变体（android / android-standard × arm64-v8a /
+armeabi-v7a / x86_64 / universal）并为普通版 arm64 生成 slim 包；
 上游版本跟随更新但补丁栈不变时沿用同一个 root.N。上一个正式基线为
 v1.20.4（`5ddc7f0`），其 root.97 交付已发送。
 root.98/root.99 误加了冷启动与后台返回入口条，实际需求是热切换 ROOT
@@ -102,6 +104,7 @@ root.98/root.99 误加了冷启动与后台返回入口条，实际需求是热�
 | 0081 | `0081-root-visible-looping-loading-bar.patch` | root: keep a visible looping bar for loading states |
 | 0082 | `0082-root-hot-switch-loading-bar.patch` | root: show the top loading bar while hot-switching the backend |
 | 0083 | `0083-root-select-abi-filters.patch` | root: select packaged ABIs per build (arm64-v8a / armeabi-v7a / x86_64 / universal) |
+| 0084 | `0084-root-bound-uid-resolver-and-teardown.patch` | root: bound UID resolver work and stop waiting in teardown |
 
 root.59 起补丁栈只保留 ROOT 捕获相关改动。root.72 按运营者反馈恢复了
 0044（订阅热重载顶部进度条）；root.95 新增 0074，给该进度条加最短可见
@@ -130,6 +133,12 @@ root.101 新增 0083：把 0033 写死的 `abiFilters = arm64-v8a` 改为从
 ABI；补充 armeabi-v7a / x86_64 的 vendored helper，构建脚本与 CI 按
 上游矩阵生成全部 8 个 Android 变体、沿用上游命名并汇总
 `sha256sums.txt`。
+root.102 新增 0084：ROOT 进程归属查询不再在一把锁内同步等待 root
+shell；`RootUidLookup` 合并并发未命中、每次最多等待 100 ms 后
+fail-open、查询失败后退避 1 s，停止时立即唤醒等待者；Go `TunHandler`
+对解析回调只做 `TryAcquire` 不再排队，`protect` 使用独立可取消信号量，
+关闭先移除 hook、立即返回并用 `callbackGate` 等活跃回调退出后再释放
+JNI 全局引用，修复 REDIRECT 断流、内存堆积与关闭无响应。
 其余 0046、0048–0062 仍从补丁栈删除，编号保留不复用，被删内容见下表
 「已移除的通用补丁」。
 
