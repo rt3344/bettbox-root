@@ -2292,6 +2292,151 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
 
+## root.102 — 有界合并 UID 查询与非阻塞关闭（2026-12-20 / 2026-12-21）
+
+用户报告（full 版）：REDIRECT 运行一段时间后可能断流，进程内存增长到约
+100 MB；尝试切换后端会恢复（实际又未切换），此时尝试关闭会无响应。
+
+根因：
+
+- `RootUidResolver.lookup()` 在 `synchronized(lock)` 内同步执行 root
+  shell 的 `/proc/net/{tcp,tcp6,udp,udp6}` 查询（50 ms 快照缓存，
+  400/1000 ms 查询超时）。Go 核心在每条新连接建立后同步解析进程 UID；
+  一旦某次 `su` 查询变慢或超时重启，所有连接都排在同一把锁后。
+- Go `TunHandler` 在这条解析回调路径上先 `Acquire` 一个 4 许可信号量，
+  阻塞在慢查询期间占住许可，后续回调排队；`close()` 又要取得 4 个许可，
+  排在已经排队的回调后面，导致关闭线程挂住；积压的回调与连接状态同时
+  造成 Go 堆持续增长。
+- 活跃 JNI 回调仍可能访问 callback 的全局引用，直接关闭会在回调退出前
+  释放引用；需要在移除 hook 后等待活跃回调自然退出再释放。
+
+改动（`patches/0084-root-bound-uid-resolver-and-teardown.patch`，4 个
+文件）：
+
+- 新增 `android/.../plugins/RootUidLookup.kt`：按 TCP/UDP 单飞合并并发
+  未命中；每个调用方最多等待 100 ms，超时返回 `-1` 让连接正常走；
+  查询失败或超时后 1 s 内直接退避，不再为每条连接重启 `su`；50 ms
+  快照缓存；`stop()` 立即唤醒所有等待者、清空缓存并丢弃正在运行的
+  查询结果，不等待 shell I/O。
+- `RootUidResolver.kt` 委托 `RootUidLookup`，不再持有跨 shell 查询的锁；
+  `stop()` 先唤醒等待者，再关闭 shell handle，不等待查询线程结束。
+- 新增 `core/callback_gate.go`：计数活跃 JNI 回调；`enter()` 在关闭后
+  直接拒绝，`close()` 标记关闭后立即返回 `done` channel，最后一个活跃
+  回调 `leave()` 时才关闭 `done`；`close()` 幂等可并发调用。
+- `core/lib_android.go`：解析进程 UID 的路径改用
+  `resolveLimit.TryAcquire(1)`，拿不到许可立即 fail-open，不再排队；
+  `protect` 使用独立的可取消 `protectLimit.Acquire(t.ctx, 1)` 并持有
+  callback gate；`TunHandler.close()` 先移除 tun hook、取消上下文、立即
+  返回，释放 JNI 全局引用的 goroutine 等待 `gate.close()` 的 `done` 后
+  再执行，避免阻塞关闭也避免 use-after-free。
+- 新增宿主回归 `scripts/tests/RootUidLookupTest.kt`（29 项：
+  `RootUidLookup` 并发合并、100 ms 有界 fail-open、1 s 失败退避、
+  50 ms 缓存与 `stop()` 唤醒）、`scripts/tests/CallbackGateTest.go`
+  （3 项：无活跃回调立即完成、关闭不阻塞活跃回调、等待所有活跃回调
+  退出后完成且并发幂等），由 `scripts/test-root-uid-lookup.sh` 编译/运行
+  真实源码并校验 `lib_android.go` / `RootUidResolver.kt` 接线；已接入
+  `.github/workflows/build.yml` 的源树回归。
+
+验证（2026-12-20 预发行版 / 2026-12-21 正式版）：
+
+- 预发行版 CI run `50610477990`（head `5dc1402`）check + test + 8 个
+  build + publish 全部 success；`2026-12-20 10:10:42 UTC` 发布
+  GitHub pre-release `root-v1.20.5-pre2-r102`，9 个 APK、9 个 `.sha256`
+  sidecar 与 `sha256sums.txt`（sha256
+  `80f6c39fe2c1c2edd31bbb45c32cc12df8467fe0d3bd24ba1db385552d43648b`）。
+- 正式版 CI run `50707852618`（head `5dc1402`）check + test + 8 个
+  build + publish 全部 success；`2026-12-21 01:40:51 UTC` 发布
+  `root-v1.20.5-r102`（非 prerelease），9 个 APK、9 个 `.sha256` sidecar
+  与 `sha256sums.txt`（sha256
+  `ca6a41845822029f9a0e9e069616503bad70dad6ea831e39908d9d45d2d4b904`）。
+- 两个 release 的 19 个资产均已下载：`sha256sum -c sha256sums.txt` 与
+  逐个 sidecar 校验全部 OK；18 个 APK 分别通过 `scripts/verify-apk.sh`：
+  - 预发行版 9 个：package `com.appshub.bettbox.root`，versionName
+    `1.20.5-pre2-root.102`，versionCode `2026121003`；
+  - 正式版 9 个：versionName `1.20.5-root.102`，versionCode
+    `2026121903`；
+  - 共同项：v2 签名（slim 另有 v3），cert SHA-256
+    `857b50567c1c95dfccb7f1c4468c2d930c769accc99eec03de90349f0b1278b9`，
+    `zipalign -P 16 4`，64 位库 16 KB ELF 对齐，四个 exec helper 均为
+    入口非 0 的 PIE，ABI 集合与变体一致，slim ≤ 52428800 B。
+  - 普通版 `libmeta.so` tags：
+    `no_easytier,no_tailscale,no_zerotier,no_fake_tcp,with_low_memory`；
+    standard `libmeta.so` tags：`with_gvisor`。
+  - 预发行版与正式版的普通 arm64 full/slim `classes.dex` 均含
+    `RootUidLookup` / `RootUidResolver`。
+- 已发送产物（bot5，单文件分别发送；两个 ~50 MiB 文件不能合并成相册）：
+  - 预发行版 full `Bettbox-1.20.5-pre2-root.102-android-arm64-v8a.apk`，
+    49,367,420 B，sha256
+    `cf173af8ca6aaf262a2556e5e3e53ab8f4a952c8e103b414fdcd0f3d43e7f49a`，
+    `2026-12-21 01:34:53 UTC` 发送成功；
+  - 预发行版 slim
+    `Bettbox-1.20.5-pre2-root.102-android-arm64-v8a-slim.apk`，
+    49,420,647 B，sha256
+    `2a3de87468f263440017ae37429a15d0fa76c2fb09e8126e809acb70416ac806`，
+    `2026-12-21 01:34:58 UTC` 发送成功；
+  - 正式版 full `Bettbox-1.20.5-root.102-android-arm64-v8a.apk`，
+    49,428,528 B，sha256
+    `a3510d01d60a4ae188dc6f146e089b82b938808b8c3d1cc27f0a507f221d9d51`，
+    `2026-12-21 01:44:38 UTC` 发送成功；
+  - 正式版 slim `Bettbox-1.20.5-root.102-android-arm64-v8a-slim.apk`，
+    49,482,087 B，sha256
+    `1721dab96e4a3a0817c08fe12eca1ed456e1165a479c5dd47d2c6f09e7c5af0f`，
+    `2026-12-21 01:44:41 UTC` 发送成功。
+- slim 比 full 约大 53 KiB（pre2 +53,227 B、stable +53,559 B）：当前
+  full 已只含 `arm64-v8a`，没有多余 ABI 可删；`slim-apk.sh` 重新
+  `zipalign` + `apksigner sign` 后带上了 v1 JAR 签名条目
+  `META-INF/MANIFEST.MF`、`ANDROIDD.SF`、`ANDROIDD.RSA`（压缩后约
+  57 KB），同时少了 SourceStamp（签名块净小 8 KiB），所以体积净增约
+  53 KiB；功能相同且仍低于 Bot API 50 MiB 上限。
+- 完整发布资产清单（每个 APK 均附同名 `.sha256` sidecar）：
+  - `root-v1.20.5-pre2-r102`（`sha256sums.txt` sha256
+    `80f6c39fe2c1c2edd31bbb45c32cc12df8467fe0d3bd24ba1db385552d43648b`）：
+    - `Bettbox-1.20.5-pre2-root.102-android-arm64-v8a.apk` — 49,367,420 B —
+      `cf173af8ca6aaf262a2556e5e3e53ab8f4a952c8e103b414fdcd0f3d43e7f49a`
+    - `Bettbox-1.20.5-pre2-root.102-android-arm64-v8a-slim.apk` —
+      49,420,647 B —
+      `2a3de87468f263440017ae37429a15d0fa76c2fb09e8126e809acb70416ac806`
+    - `Bettbox-1.20.5-pre2-root.102-android-armeabi-v7a.apk` — 49,957,944 B —
+      `c94f2de512b42569b6727e8ca5d6d8855965ea73ce15b984a2cff4e4fa4273ef`
+    - `Bettbox-1.20.5-pre2-root.102-android-x86_64.apk` — 51,333,402 B —
+      `19bb2382d0d33c83a38981511a5e8365502453e812365c290bdd1015e4fa8d6d`
+    - `Bettbox-1.20.5-pre2-root.102-android-universal.apk` — 115,138,460 B —
+      `c137ee7c6f7de60696650cfa2e47d49faa973e03c9cd6a85f22ed5af8aa7cec9`
+    - `Bettbox-1.20.5-pre2-root.102-android-standard-arm64-v8a.apk` —
+      57,550,344 B —
+      `b38391f9a174e5bdb238e94e3eb1f43cb4033bdae73a500fef48954617401ba9`
+    - `Bettbox-1.20.5-pre2-root.102-android-standard-armeabi-v7a.apk` —
+      57,876,964 B —
+      `4750e7ab612cf790613dc91f8be1f93d8a950063c95b87a09088b5ac12e95ff6`
+    - `Bettbox-1.20.5-pre2-root.102-android-standard-x86_64.apk` —
+      59,841,274 B —
+      `efd59cdb9f7466abee838f1444575f71e0446b253093ca9c463bb4ef7102c51b`
+    - `Bettbox-1.20.5-pre2-root.102-android-standard-universal.apk` —
+      139,748,332 B —
+      `bbdf7f86a8080509398935d5e8950bd6021218c5b3cbfb60917d1a3c36103405`
+  - `root-v1.20.5-r102`（`sha256sums.txt` sha256
+    `ca6a41845822029f9a0e9e069616503bad70dad6ea831e39908d9d45d2d4b904`）：
+    - `Bettbox-1.20.5-root.102-android-arm64-v8a.apk` — 49,428,528 B —
+      `a3510d01d60a4ae188dc6f146e089b82b938808b8c3d1cc27f0a507f221d9d51`
+    - `Bettbox-1.20.5-root.102-android-arm64-v8a-slim.apk` — 49,482,087 B —
+      `1721dab96e4a3a0817c08fe12eca1ed456e1165a479c5dd47d2c6f09e7c5af0f`
+    - `Bettbox-1.20.5-root.102-android-armeabi-v7a.apk` — 50,024,480 B —
+      `736b0ac6ad6117a1d749919b817ca6b85951fb08a41c2ab9b921d881a9853098`
+    - `Bettbox-1.20.5-root.102-android-x86_64.apk` — 51,401,654 B —
+      `dbd5a858db06377c675310e1543b1fadfbc5e219335b75bf0d5f311efe83e4f2`
+    - `Bettbox-1.20.5-root.102-android-universal.apk` — 115,316,840 B —
+      `b65990f09015e1ee791f7b12f6b632bc340938a46a7a0de296fcc4b57df6e9f2`
+    - `Bettbox-1.20.5-root.102-android-standard-arm64-v8a.apk` — 57,611,484 B —
+      `8b3b3d23dff84e94e1dc478b69b85f68638158a4564bf452160d02d2fea163ad`
+    - `Bettbox-1.20.5-root.102-android-standard-armeabi-v7a.apk` —
+      57,943,636 B —
+      `9dc699eea5c8bd5823615b4db5e7c7802e8275b1000520e64f20da411a3c275c`
+    - `Bettbox-1.20.5-root.102-android-standard-x86_64.apk` — 59,910,790 B —
+      `e4f10eded545c660b4eda23bf30e8a9d6d0b6dccb9ede97ee2add913b491f8ea`
+    - `Bettbox-1.20.5-root.102-android-standard-universal.apk` —
+      139,928,112 B —
+      `800f988c239eeadd854e4b2ebf406b1eb959e88fb5e4aad31ad6b0ebbf8b638e`
+
 ## root.101 — 构建上游全部 Android 变体与 ABI 过滤（2026-12-20）
 
 目标：除普通 arm64 full/slim 外，把上游 Android 版本矩阵全部构造并发布

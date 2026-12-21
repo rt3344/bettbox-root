@@ -1,11 +1,12 @@
 # 版本记录
 
 当前上游：appshubcc/Bettbox v1.20.5 正式版（`1424c808`，上游
-versionCode `2026121801`），上一版已交付 `1.20.5-root.101` 与
-`1.20.5-pre2-root.101`（tag `root.101`）；当前补丁栈共 68 个补丁文件
+versionCode `2026121801`），已交付 `1.20.5-root.102` 与
+`1.20.5-pre2-root.102`（tag `root.102`）；当前补丁栈共 68 个补丁文件
 （0001–0084），新增 0084 为 ROOT /proc/net UID 查询加并发合并、有界
-fail-open 与失败退避，并让 Go 回调关闭不再等待信号量队列，因此递增为
-root.102，将在 v1.20.5 与 v1.20.5-pre2 上构建验证。补丁栈最初
+fail-open 与失败退避，并让 Go 回调关闭不再等待信号量队列，因此从
+root.101 递增为 root.102，已在 v1.20.5 与 v1.20.5-pre2 上构建、校验并
+交付。补丁栈最初
 rebase 到预发行版 v1.20.5-pre2（`0574c713`，上游 versionCode
 `2026120901`），并在其与 v1.20.5 上均构建验证。root.100 的补丁
 （0078–0082）已合入补丁栈，但该版 CI 未完成、没有发布或交付；
@@ -251,6 +252,65 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.102（预发行版 2026-12-20、正式版 2026-12-21），tag `root.102`，
+上游 v1.20.5（正式版）与 v1.20.5-pre2（预发行版）：
+
+- 新增 0084：`RootUidLookup` 把 ROOT `/proc/net` 查询从调用线程的
+  `synchronized` 锁中移出，按协议合并并发未命中，每个连接最多等待
+  100 ms 后 fail-open，查询失败后退避 1 s，缓存快照 50 ms，`stop()`
+  立即唤醒所有等待者；`RootUidResolver` 只委托查询并在停止时非阻塞关闭
+  shell。Go `TunHandler` 的解析回调改用 `TryAcquire(1)` 不再排队，
+  `protect` 使用独立可取消信号量；`close()` 先移除 hook、取消上下文并
+  立即返回，由 `callbackGate` 等活跃回调退出后再释放 JNI 全局引用，修复
+  REDIRECT 运行一段时间后断流、Go 堆约 100 MB 增长及关闭无响应。
+- 新增宿主回归 `scripts/test-root-uid-lookup.sh`：用 `kotlinc` 编译真实
+  `RootUidProc.kt` + `RootUidLookup.kt` 并运行
+  `scripts/tests/RootUidLookupTest.kt` 的 29 项行为检查，同时运行
+  `scripts/tests/CallbackGateTest.go` 并检查 `lib_android.go` 的
+  `TryAcquire` / gate / 关闭顺序接线；已接入 `.github/workflows/build.yml`
+  源树回归；CI 的 check 与 test job 也全部成功。
+- 预发行版 CI run `50610477990`（head `5dc1402`）check + test + 8 个
+  build + publish 全绿，`2026-12-20 10:10:42 UTC` 发布 GitHub pre-release
+  `root-v1.20.5-pre2-r102`：
+  - full `Bettbox-1.20.5-pre2-root.102-android-arm64-v8a.apk`，
+    49367420 B，sha256
+    `cf173af8ca6aaf262a2556e5e3e53ab8f4a952c8e103b414fdcd0f3d43e7f49a`
+  - slim `Bettbox-1.20.5-pre2-root.102-android-arm64-v8a-slim.apk`，
+    49420647 B，sha256
+    `2a3de87468f263440017ae37429a15d0fa76c2fb09e8126e809acb70416ac806`
+  - versionName `1.20.5-pre2-root.102`，versionCode `2026121003`
+  - bot5 于 2026-12-21 `01:34:53 / 01:34:58 UTC` 分别发送 full 与 slim。
+- 正式版 CI run `50707852618`（head `5dc1402`）check + test + 8 个
+  build + publish 全绿，`2026-12-21 01:40:51 UTC` 发布
+  `root-v1.20.5-r102`（非 prerelease）：
+  - full `Bettbox-1.20.5-root.102-android-arm64-v8a.apk`，49428528 B，
+    sha256
+    `a3510d01d60a4ae188dc6f146e089b82b938808b8c3d1cc27f0a507f221d9d51`
+  - slim `Bettbox-1.20.5-root.102-android-arm64-v8a-slim.apk`，49482087 B，
+    sha256
+    `1721dab96e4a3a0817c08fe12eca1ed456e1165a479c5dd47d2c6f09e7c5af0f`
+  - versionName `1.20.5-root.102`，versionCode `2026121903`
+  - bot5 于 2026-12-21 `01:44:38 / 01:44:41 UTC` 分别发送 full 与 slim。
+- 其余 7 个矩阵 APK（普通 armeabi-v7a / x86_64 / universal 与
+  standard arm64 / armeabi-v7a / x86_64 / universal）在同一
+  release 中，完整文件名、大小与 sha256 见 `BUILD-NOTES.md` root.102
+  节。两个 release 的 `sha256sums.txt`（pre2
+  `80f6c39f…43648b`，stable `ca6a4184…4b904`）、18 个 `.sha256`
+  sidecar 与全部 18 个 APK 均已下载校验；`scripts/verify-apk.sh` 对
+  9 个 pre2 与 9 个 stable APK 全部通过（包名
+  `com.appshub.bettbox.root`、v2 签名且 slim 另有 v3、cert SHA-256
+  `857b5056…1278b9`、`zipalign -P 16 4`、64 位 ELF 16 KB 对齐、四个
+  exec helper 均为入口非 0 的 PIE、slim ≤ 52428800 B）。
+- 普通版 `libmeta.so` tags 为
+  `no_easytier,no_tailscale,no_zerotier,no_fake_tcp,with_low_memory`，
+  standard 为 `with_gvisor`；pre2 与 stable 的普通 arm64 full/slim
+  `classes.dex` 均含 `RootUidLookup` / `RootUidResolver`。
+- slim 比 full 约大 53 KiB（pre2 +53227 B、stable +53559 B）并非打包了
+  更多 ABI：当前 full 已是单 ABI，slim 重新 `zipalign` + `apksigner sign`
+  增加 `META-INF/MANIFEST.MF`、`*.SF`、`*.RSA` JAR 签名条目（压缩后约
+  57 KB），签名块因去掉 SourceStamp、增加 v3 反而缩小 8 KiB，净增约
+  53 KiB；仍低于 Bot API 50 MiB 上限。
 
 root.101（2026-12-20），tag `root.101`，上游 v1.20.5（正式版）与
 v1.20.5-pre2（预发行版）：
