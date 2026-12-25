@@ -93,6 +93,12 @@ TUN 复用核心自己的 TUN 栈，REDIRECT/hybrid 的 IPv4 TCP 保留原始五
 TUN2SOCKS、TPROXY/hybrid 的 TCP/UDP 与 BPF2SOCKS 由 hev/bpf2socks 用
 `uid:` SOCKS5 用户名（附带 helper 每次启动生成的令牌）交给核心。
 
+root.103 起，关闭访问控制（`all` / 全局模式）时 UID 0 的 DNS 查询不再
+被 `RETURN` 放行：TUN(ROOT)、TUN2SOCKS 与 REDIRECT/hybrid 的 DNS 劫持链
+把 UID 0 的 UDP/TCP :53 和捕获 UID 一样 DNAT 到 fake-IP/DNS，并在安装后
+复核；allow/deny 模式仍保留 UID 0 的 `RETURN` 豁免。这修复了规则/全局
+模式下 Google Play 更新等由 root UID 发出的解析绕过 fake-IP 而卡住的问题。
+
 ### 局域网直连（root.73）
 
 六个后端都会在捕获前放行同一组本地目标：RFC1918（`10/8`、`172.16/12`、
@@ -182,13 +188,18 @@ UID，生成捕获区间后写入 `filesDir/root/access-*`，六个后端共用�
 - BPF2SOCKS：写入 bpf2socks 原生 `policy.mode`（0 黑名单 / 1 白名单 /
   2 全局）、`policy.uids` 与 `policy.bypassUids`（始终含 App 自身 UID）。
 
-App 自身 UID 和 root 始终绕过捕获，避免核心自己的 dial 回环。白名单为空
-表示「不捕获任何 App」，而不是回退到全部。
+App 自身 UID 始终绕过捕获，避免核心自己的 dial 回环。root UID 的普通流量
+也绕过捕获，但 root.103 起在访问控制关闭（`all`，全量捕获）时 UID 0 的
+DNS 查询会像其他被捕获 UID 一样进入 fake-IP/DNS；allow/deny 模式仍保留
+UID 0 的放行。白名单为空表示「不捕获任何 App」，而不是回退到全部。
 
-从 root.29 起，修改访问列表后不需要手动重连：退出访问控制页时，若
-`enable`、模式、白名单或黑名单真的发生变化，App 会在后台重装一次捕获
-层（核心、fake-IP/DNS 缓存与 mixed 监听保持运行），约 300 ms 后生效；
-正在传输的连接会断开并自动重连。只改排序/过滤条件不会触发重装；代理
+从 root.29 起，修改访问列表后不需要手动重连：若 `enable`、模式、白名单
+或黑名单真的发生变化，App 会在后台重装一次捕获层（核心、fake-IP/DNS
+缓存与 mixed 监听保持运行），约 300 ms 后生效；正在传输的连接会断开并
+自动重连。root.103 起改由 VPN 设置 provider 在有效选择变化时防抖 300 ms
+触发，不再依赖离开访问控制页，并只比较实际生效的选择（关闭开关时忽略
+模式和两份列表，启用时只比较当前模式的活动列表）；只改排序、过滤条件、
+手动输入或非活动列表不会触发重装，在页面内连续勾选也只重装一次。代理
 未运行时只保存选择，下次启动生效。
 
 启动时如果首选后端不可用（例如 SELinux 拒绝 TUN fd 交接），App 会记住
@@ -219,9 +230,8 @@ App 自身 UID 和 root 始终绕过捕获，避免核心自己的 dial 回环�
   命名与上游一致，保留 root 版本段：
   `Bettbox-<version>-root.<N>-android-<abi>.apk` 与
   `Bettbox-<version>-root.<N>-android-standard-<abi>.apk`
-- 另外生成 arm64-v8a 普通版的 slim 包
-  （`-android-arm64-v8a-slim.apk`），供 Telegram 50 MiB 限制内发送；
-  `standard` 版体积超过 50 MiB，仅发布 full APK
+- root.103 起移除 slim 包，只发布上述 8 个上游矩阵 APK，不再生成
+  `-slim.apk`
 - `standard` 版与上游一致，使用 `with_gvisor` 核心（armeabi-v7a 另加
   `with_low_memory`）；普通版为上游默认裁剪核心
 
@@ -238,11 +248,11 @@ App 自身 UID 和 root 始终绕过捕获，避免核心自己的 dial 回环�
   成功才保存选择；失败保留原后端。请求 `redir` 而当前网络纯 IPv6 时，
   实际使用 TUN2SOCKS，但设置仍保留用户选择；IPv4 恢复后不会自动切回，
   重启代理或手动切换时按当时网络重新判断。
-- **访问控制**：ROOT 模式下按应用分流真正生效。离开访问控制页时，只有
-  `enable`、模式、白名单或黑名单发生变化才会在 300ms 后热重载捕获层，
-  不再弹「重启 VPN」；代理未运行时只保存，下次启动生效。只改排序或
-  过滤条件不触发。VpnService 模式仍按原版提示重启（应用列表在
-  `VpnService.Builder` 中固定）。
+- **访问控制**：ROOT 模式下按应用分流真正生效。root.103 起 provider 在
+  有效选择变化时防抖 300ms 热重载捕获层（不再等离开页面），只比较实际
+  生效的选择，不再弹「重启 VPN」；代理未运行时只保存，下次启动生效。
+  只改排序、过滤、手动输入或非活动列表不触发。VpnService 模式仍按原版
+  提示重启（应用列表在 `VpnService.Builder` 中固定）。
 - **应用名**：release 为 `Bettbox Root`，debug 为 `Bettbox Root Debug`，
   Quick Settings tile 使用同一名称。
 - **重启提示**：仅后端类型变化触发的热切换不再提示「重启 VPN」；
@@ -292,11 +302,10 @@ helper/root-tun.c        root helper 源码（TUN fd 交接 + REDIRECT/TPROXY/hy
 vendor/<abi>/            hev 与 bpf2socks CLI，按 ABI 分目录（arm64-v8a、armeabi-v7a、x86_64；来源见 NOTICE.md）
 vendor/patches/          bpf2socks（GPL-3.0）与 hev TPROXY/TUNNEL（MIT）的 UID/令牌认证补丁
 vendor/tests/            UID/令牌解析的主机回归测试（无需设备或 root）
-scripts/build.sh         拉取上游 tag → 打补丁 → 构建 helper 与 APK
-scripts/slim-apk.sh      重排/重签 arm64 包并校验，生成 <50 MB 的 Telegram 可发版本
+scripts/build.sh         拉取上游 tag → 打补丁 → 构建 helper 与 APK（要求 release 签名）
 scripts/check-apk-align.sh  校验 APK 内 64 位原生库（arm64-v8a/x86_64）的 16 KB LOAD 对齐
 scripts/check-ndk-match.sh  校验 ANDROID_NDK 与 Gradle ndkVersion 一致
-scripts/verify-apk.sh    交付前校验：包名、ABI、v2 签名、zipalign、16 KB、helper、体积
+scripts/verify-apk.sh    交付前校验：包名、ABI、v2 签名、release 证书、zipalign、16 KB、helper
 scripts/build-hev-tproxy.sh   从固定提交重建 hev TPROXY 二进制（可复现校验）
 scripts/build-hev-tunnel.sh  从固定提交重建 hev-socks5-tunnel 二进制（可复现校验）
 scripts/test-hev-tproxy.sh    准备打过补丁的 hev TPROXY 树并运行 UID/令牌主机测试
@@ -311,7 +320,7 @@ scripts/test-tether-clients.sh  热点客户端 `ip neigh` 解析主机回归（
 scripts/test-stale-listener.sh  陈旧 TPROXY 监听器回收（pid 文件 + /proc 扫描）主机回归
 scripts/test-rule-batching.sh  `iptables-restore` / `ip -batch` 批量规则写入主机回归
 scripts/test-ndk-match.sh    ANDROID_NDK 与 Gradle ndkVersion 一致性校验的主机回归（无需设备）
-.github/workflows/       每 30 分钟检查上游 release，矩阵构建全部 8 个 Android 变体 + arm64 slim 并发布
+.github/workflows/       每 30 分钟检查上游 release，矩阵构建全部 8 个 Android 变体并发布
 upstream-base            补丁栈对应的上游提交
 ```
 
@@ -323,6 +332,13 @@ Go（`setup.dart` 构建核心用）。
 ```bash
 export JAVA_HOME=/path/to/jdk21
 export ANDROID_NDK=/path/to/android-sdk/ndk/28.2.13676358
+
+# root.103 起必须提供 release keystore（4096-bit RSA，alias bettbox-release），
+# build.sh 与 Gradle release 构建都不再回退 debug 签名。
+export ANDROID_KEYSTORE_BASE64="$(base64 -w0 /path/to/bettbox-release.jks)"
+export ANDROID_KEYSTORE_PASSWORD='...'
+export ANDROID_KEY_ALIAS=bettbox-release
+export ANDROID_KEY_PASSWORD='...'
 
 # build.sh 要求 ANDROID_NDK 与 app/build.gradle.kts 的 ndkVersion 一致：
 # root helper 由 ANDROID_NDK 编译，其余原生库由 Gradle 的 NDK 编译；
@@ -338,12 +354,18 @@ TAG=v1.20.4 ROOT_REV=59 scripts/build.sh
 
 # 选择 ABI（arm64-v8a 默认 / armeabi-v7a / x86_64 / universal）
 # 与核心变体（STANDARD=true 为上游 standard 版）
-ABI=armeabi-v7a TAG=v1.20.5-pre2 ROOT_REV=101 scripts/build.sh
-ABI=universal STANDARD=true TAG=v1.20.5 ROOT_REV=101 scripts/build.sh
+ABI=armeabi-v7a TAG=v1.20.5-pre2 ROOT_REV=103 scripts/build.sh
+ABI=universal STANDARD=true TAG=v1.20.5 ROOT_REV=103 scripts/build.sh
 
 # 或跟随最新 release（包含预发行版本）
 scripts/build.sh
 ```
+
+root.103 的新 release 证书 SHA-256 为
+`d7602d9794a27dc7a7b0a7eec20f3a1099930d0dae5b3864f7385d621ba8201d`
+（有效期至 2054-05-12）；私钥与密码不进入仓库。它与 `root.102` 及更早
+版本使用的旧 debug 证书（`857b5056…1278b9`）不同，安装 `root.103` 前必须
+先卸载旧版，本地配置与数据会一起丢失。
 
 产物在 `dist/Bettbox-<version>-root.<ROOT_REV>-android[-standard]-<ABI>.apk`，
 其中 `<version>` 来自上游 tag（例如预发行版 `1.20.5-pre2-root.101`），
@@ -353,27 +375,24 @@ scripts/build.sh
 `BETTBOX_ABI_FILTERS`（0083 补丁）控制 Gradle 的 `abiFilters`，同时传
 `--android-project-arg=disable-abi-filtering=true`，避免 Flutter 的
 Gradle 插件在 `afterEvaluate` 里把 `abiFilters` 重置为全部 ABI。CI 按
-上游矩阵构建全部 8 个变体（普通版/standard × 4 ABI），并另外为
-普通版 arm64-v8a 生成 slim 包（standard 超过 Telegram 50 MiB 上限，
-只发布 full）。发布前用同一份清单校验：
+上游矩阵构建全部 8 个变体（普通版/standard × 4 ABI），root.103 起不再
+生成 slim 包。发布前用同一份清单校验：
 
 ```bash
-scripts/verify-apk.sh --abis arm64-v8a dist/Bettbox-1.20.5-root.101-android-arm64-v8a.apk
+scripts/verify-apk.sh --abis arm64-v8a dist/Bettbox-1.20.5-root.103-android-arm64-v8a.apk
 scripts/verify-apk.sh --abis arm64-v8a,armeabi-v7a,x86_64 \
-  dist/Bettbox-1.20.5-root.101-android-universal.apk
-scripts/slim-apk.sh dist/Bettbox-1.20.5-root.101-android-arm64-v8a.apk
+  dist/Bettbox-1.20.5-root.103-android-universal.apk
 ```
 
 `verify-apk.sh` 检查包名、`<上游>-root.<n>` 版本名、指定 ABI 集合
-（`--abis`，默认 `arm64-v8a`）、v2 签名、`zipalign -P 16 4`、所有 64 位
-ABI（arm64-v8a / x86_64）原生库的 16 KB ELF 对齐，以及每个打包 ABI 的
+（`--abis`，默认 `arm64-v8a`）、v2 签名与 root.103 release 证书
+（SHA-256 `d7602d97…8201d`）、`zipalign -P 16 4`、所有 64 位 ABI
+（arm64-v8a / x86_64）原生库的 16 KB ELF 对齐，以及每个打包 ABI 的
 Flutter 引擎、核心库与全部四个 root helper（校验入口、`PT_INTERP` 与
-ELF 机器类型匹配 ABI）。`--slim` 额外检查 Telegram 的 50 MiB 上限并只
-接受 arm64-v8a。`build.sh` 在复制 full 产物前自动运行同一份清单（不含
-体积上限），`slim-apk.sh` 在重签后对 slim 产物自动运行 `--slim` 清单；
-两处校验失败都会中止构建，产物不会落盘。两个脚本都会在 APK 旁写入同名
-的 `.sha256` sidecar（内容为相对文件名），重跑时覆盖旧值；CI 发布时
-还会汇总全部 APK 生成与上游同名的 `sha256sums.txt`。
+ELF 机器类型匹配 ABI）。`build.sh` 在复制产物前自动运行同一份清单，
+校验失败会中止构建，产物不会落盘。`build.sh` 会在 APK 旁写入同名的
+`.sha256` sidecar（内容为相对文件名），重跑时覆盖旧值；CI 发布时还会
+汇总全部 APK 生成与上游同名的 `sha256sums.txt`。
 
 ## 主机测试
 
@@ -394,9 +413,10 @@ TCP/UDP、IPv4/IPv6（含通配地址绑定与 IPv4-mapped）的
 生成与拒绝路径。`WORK` 可覆盖源码树与构建产物目录。CI 的 `build.yml`
 会在每次打包前运行两个脚本，补丁导致回归时直接失败。
 
-签名：不设置 `ANDROID_KEYSTORE_BASE64` 等变量时使用 debug 签名；设置后
-使用 `ANDROID_KEYSTORE_BASE64`（base64 的 jks）、`ANDROID_KEYSTORE_PASSWORD`、
-`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 生成正式签名。
+签名：root.103 起必须设置 `ANDROID_KEYSTORE_BASE64`（base64 的 jks）、
+`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`
+生成 release 签名；缺少任一项时 `scripts/build.sh` 直接失败，Gradle 的
+release 任务也不会回退 debug 签名。
 
 ## 跟随上游更新
 
@@ -434,12 +454,14 @@ git format-patch --binary --no-signature -o ../BettboxRoot/patches \
 
 | Secret | 用途 |
 | --- | --- |
-| `ANDROID_KEYSTORE_BASE64` | base64 编码的 release jks（可选） |
-| `ANDROID_KEYSTORE_PASSWORD` | keystore 密码 |
-| `ANDROID_KEY_ALIAS` | key alias |
-| `ANDROID_KEY_PASSWORD` | key 密码 |
+| `ANDROID_KEYSTORE_BASE64` | base64 编码的 release jks（必填） |
+| `ANDROID_KEYSTORE_PASSWORD` | keystore 密码（必填） |
+| `ANDROID_KEY_ALIAS` | key alias（当前 `bettbox-release`，必填） |
+| `ANDROID_KEY_PASSWORD` | key 密码（必填） |
 
-未配置时 CI 产物为 debug 签名，可直接安装但不建议长期分发。
+未配置时 `scripts/build.sh` 与 Gradle 的 release 任务都会失败，不再生成
+debug 签名产物。当前 release 证书 SHA-256 为 `d7602d97…8201d`，与
+root.102 及更早版本不同；从旧版升级必须先卸载。
 
 ## 已知限制
 
@@ -464,10 +486,11 @@ git format-patch --binary --no-signature -o ../BettboxRoot/patches \
   socket；连接在核心查询前已关闭，或 UID 没有对应包名（isolated/system）
   时仍可能为空。UDP 绑定通配地址时按本地端口兜底，`SO_REUSEPORT` 共用
   同一端口时可能取到其中一个所有者；
-- 按应用分流在连接建立时写入。root.29 起退出访问控制页会自动重装捕获
-  层使其生效，但重装瞬间的现有连接会断开重连；代理未运行时仍在下一次
-  启动生效。BPF2SOCKS 的 UID 列表上限为 8192（含绕过 UID），其余后端
-  为 1024 个连续区间；
+- 按应用分流在连接建立时写入。root.29 起会自动重装捕获层使其生效；
+  root.103 起由 provider 在有效选择变化后防抖热重载，但重装瞬间的现有
+  连接会断开重连，排序/过滤/手动文本等展示性改动不触发重装；代理未运行
+  时仍在下一次启动生效。BPF2SOCKS 的 UID 列表上限为 8192（含绕过 UID），
+  其余后端为 1024 个连续区间；
 - 分流以 UID 为单位：声明了同一 `sharedUserId` 的多个包会一起被选中或
   排除；工作资料/多用户里的 App UID 与主用户不同，需在对应资料内配置；
 - root.32 的 root helper 误按 4KB 页对齐链接，Android 15 的 16KB 页

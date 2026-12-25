@@ -8,14 +8,10 @@
 # regression fails here instead of on a device.
 #
 # Usage:
-#   scripts/verify-apk.sh [--slim] [--abis CSV] [--max-bytes N] <apk>
+#   scripts/verify-apk.sh [--abis CSV] <apk>
 #
-#   --slim         Telegram slim build: additionally require the size cap and
-#                  only the arm64-v8a ABI.
 #   --abis CSV     expected native-code ABIs (default: arm64-v8a), e.g.
 #                  arm64-v8a,armeabi-v7a,x86_64 for the universal APK.
-#   --max-bytes N  hard size limit in bytes (--slim implies 52428800, the
-#                  Telegram Bot API 50 MiB upload cap).
 #
 # Environment:
 #   ANDROID_BUILD_TOOLS  build-tools directory (default: newest under
@@ -27,27 +23,21 @@ set -euo pipefail
 
 REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 PACKAGE=com.appshub.bettbox.root
-TELEGRAM_MAX=52428800
+# certificate SHA-256 of the root.103 release keystore (4096-bit RSA).
+RELEASE_CERT_SHA256=d7602d9794a27dc7a7b0a7eec20f3a1099930d0dae5b3864f7385d621ba8201d
 
-MAX_BYTES=
-SLIM=0
 EXPECTED_ABIS=arm64-v8a
 APK=
 while [ $# -gt 0 ]; do
   case "$1" in
-    --slim) SLIM=1; shift ;;
     --abis) EXPECTED_ABIS=${2:?--abis needs a value}; shift 2 ;;
-    --max-bytes) MAX_BYTES=${2:?--max-bytes needs a value}; shift 2 ;;
     -h|--help) sed -n '2,/^$/p' "$0"; exit 0 ;;
     --*) echo "unknown option: $1" >&2; exit 2 ;;
     *) APK=$1; shift ;;
   esac
 done
-[ -n "$APK" ] || { echo "usage: $0 [--slim] [--abis CSV] [--max-bytes N] <apk>" >&2; exit 2; }
+[ -n "$APK" ] || { echo "usage: $0 [--abis CSV] <apk>" >&2; exit 2; }
 [ -f "$APK" ] || { echo "verify-apk: not found: $APK" >&2; exit 2; }
-if [ "$SLIM" -eq 1 ] && [ -z "$MAX_BYTES" ]; then
-  MAX_BYTES=$TELEGRAM_MAX
-fi
 
 expected_sorted=$(printf '%s\n' "$EXPECTED_ABIS" | tr ',' '\n' | sed '/^$/d' | sort -u \
   | tr '\n' ',' | sed 's/,$//')
@@ -58,11 +48,6 @@ for abi in ${expected_sorted//,/ }; do
     *) echo "verify-apk: unsupported ABI '$abi'" >&2; exit 2 ;;
   esac
 done
-if [ "$SLIM" -eq 1 ] && [ "$expected_sorted" != arm64-v8a ]; then
-  echo "verify-apk: --slim only supports arm64-v8a" >&2
-  exit 2
-fi
-
 SDK=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}
 BT=${ANDROID_BUILD_TOOLS:-}
 if [ -z "$BT" ]; then
@@ -129,8 +114,18 @@ if [ -n "$SIG" ]; then
   else
     bad "no v2 signature"
   fi
-  cert=$(printf '%s\n' "$SIG" | sed -n 's/^.*certificate SHA-256 digest: //p' | head -1)
-  [ -n "$cert" ] && echo "cert $cert"
+  cert=$(printf '%s\n' "$SIG" | sed -n 's/^.*certificate SHA-256 digest: //p' | head -1 \
+    | tr 'A-F' 'a-f' | tr -d ':')
+  if [ -n "$cert" ]; then
+    echo "cert $cert"
+    if [ "$cert" = "$RELEASE_CERT_SHA256" ]; then
+      ok "release certificate"
+    else
+      bad "certificate $cert is not the release certificate (want $RELEASE_CERT_SHA256)"
+    fi
+  else
+    bad "no certificate SHA-256 digest"
+  fi
   if printf '%s\n' "$SIG" | grep -q 'v3 scheme (APK Signature Scheme v3): true'; then
     echo "note v3 signature present"
   fi
@@ -168,8 +163,8 @@ check_required_lib() {
   bad "missing lib/$abi/$lib"
 }
 
-# The helpers are exec'd as root; a slim build that drops one silently
-# disables its backend. They must also be PIE executables, not DSOs:
+# The helpers are exec'd as root; a build that drops one silently disables
+# its backend. They must also be PIE executables, not DSOs:
 # root.23-root.39 shipped the TPROXY helper as a shared library and every
 # TPROXY start died with SIGILL (status 4) after execv().
 check_helper() {
@@ -221,15 +216,6 @@ for abi in ${expected_sorted//,/ }; do
     ok "root helper $abi present ($helper_sha)"
   fi
 done
-
-if [ -n "$MAX_BYTES" ]; then
-  if [ "$SIZE" -le "$MAX_BYTES" ]; then
-    ok "size cap $SIZE <= $MAX_BYTES"
-  else
-    bad "size $SIZE exceeds cap $MAX_BYTES"
-  fi
-fi
-[ "$SLIM" -eq 1 ] && echo "mode slim"
 
 [ "$fail" -eq 0 ] || { echo "verify-apk: FAILED" >&2; exit 1; }
 echo "verify-apk: ok"

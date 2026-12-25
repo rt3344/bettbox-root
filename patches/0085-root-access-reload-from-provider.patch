@@ -1,0 +1,255 @@
+From eb1b2a374ce4c5ac715c82c22299cc163e3529b3 Mon Sep 17 00:00:00 2001
+From: rt3344 <369265147+rt3344@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:06:46 +0000
+Subject: [PATCH 85/88] root: apply access-control changes from provider
+ updates
+
+Leaving the access page was the only trigger for scheduleRootAccessReload(),
+so changing the selection (or the list arriving from another route) could
+leave the live capture stale until the page was disposed. Move the trigger
+into VpnSetting.onUpdate and debounce it there.
+
+Compare only what the root helper actually installs: disabled access control
+is capture-all and ignores mode and both lists, enabled access control uses
+only the active ordered list. RootCapturePolicy exposes the same effective
+model and the service/transition decisions used by the native supervisor.
+Sorting, filtering, manual text and edits to the inactive list no longer
+replace a live capture, and the VpnService restart prompt still appears for
+real VpnService access changes.
+---
+ .../bettbox/plugins/RootCapturePolicy.kt      | 82 +++++++++++++++++++
+ lib/controller.dart                           |  8 +-
+ lib/manager/vpn_manager.dart                  | 11 ++-
+ lib/models/config.dart                        | 13 +++
+ lib/providers/config.dart                     |  4 +
+ lib/views/access.dart                         | 18 ----
+ 6 files changed, 112 insertions(+), 24 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+index 5beca8e1..cc9b5593 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
+@@ -44,6 +44,88 @@ internal object RootCapturePolicy {
+      */
+     private val UID_RESOLVER_BACKENDS = setOf("tun", "redir", "tproxy", "hybrid")
+ 
++    /**
++     * Whether [backend] names a capture implementation the supervisor knows.
++     * A null backend means the default and is accepted by [RootPlugin].
++     */
++    fun isKnownBackend(backend: String?): Boolean = backend in KNOWN_BACKENDS
++
++    /** Android service class that owns the current proxy transport. */
++    enum class ServiceKind { VPN, CORE }
++
++    /**
++     * The service Android must bind for [enable]/[rootMode].
++     *
++     * The system VPN needs a VpnService to establish a tunnel; ROOT capture
++     * and disabled proxy use the plain foreground service.
++     */
++    fun serviceKind(enable: Boolean, rootMode: Boolean): ServiceKind =
++        if (enable && !rootMode) ServiceKind.VPN else ServiceKind.CORE
++
++    /**
++     * Whether moving from the previous options to the next ones changes the
++     * service class or transport owner and therefore requires a complete
++     * teardown before binding the new service. A null previous value is the
++     * first start and has nothing to tear down.
++     */
++    fun transitionNeedsTeardown(
++        previousEnable: Boolean?,
++        previousRootMode: Boolean?,
++        enable: Boolean,
++        rootMode: Boolean,
++    ): Boolean = previousEnable != null &&
++        (previousEnable != enable || previousRootMode != rootMode)
++
++    /** Effective access-control mode exposed to the host regression. */
++    enum class AccessMode { ALL, ALLOW, DENY }
++
++    data class EffectiveAccess(
++        val mode: AccessMode,
++        val packages: List<String>,
++    )
++
++    /**
++     * The access selection the root helper actually installs.
++     *
++     * Mirrors RootAccess.build: disabling access control (or simply not
++     * enabling it) captures everything, ignoring the mode and both lists;
++     * acceptSelected uses only acceptList; rejectSelected uses only
++     * rejectList. Presentation-only differences and edits to the inactive
++     * list therefore must not replace a live capture.
++     */
++    fun effectiveAccess(
++        enable: Boolean,
++        acceptSelected: Boolean,
++        acceptList: List<String>,
++        rejectList: List<String>,
++    ): EffectiveAccess {
++        if (!enable) return EffectiveAccess(AccessMode.ALL, emptyList())
++        return if (acceptSelected) {
++            EffectiveAccess(AccessMode.ALLOW, acceptList)
++        } else {
++            EffectiveAccess(AccessMode.DENY, rejectList)
++        }
++    }
++
++    /**
++     * Whether two access-control settings install the same capture rules.
++     *
++     * Order is significant here because the app-side list is ordered; it is
++     * harmless to reinstall on a reorder, while ignoring an inactive list or
++     * the mode of a disabled selection avoids needless live reloads.
++     */
++    fun sameEffectiveAccess(
++        aEnable: Boolean,
++        aAcceptSelected: Boolean,
++        aAcceptList: List<String>,
++        aRejectList: List<String>,
++        bEnable: Boolean,
++        bAcceptSelected: Boolean,
++        bAcceptList: List<String>,
++        bRejectList: List<String>,
++    ): Boolean = effectiveAccess(aEnable, aAcceptSelected, aAcceptList, aRejectList) ==
++        effectiveAccess(bEnable, bAcceptSelected, bAcceptList, bRejectList)
++
+     /** Backends to try, preferred first, without duplicates. */
+     fun attemptOrder(preferred: String?): List<String> {
+         val first = preferred?.takeIf { it.isNotBlank() }
+diff --git a/lib/controller.dart b/lib/controller.dart
+index 0da5f62c..b5737a62 100644
+--- a/lib/controller.dart
++++ b/lib/controller.dart
+@@ -290,9 +290,11 @@ class AppController {
+ 
+   /// Applies an edited ROOT access selection without a full proxy restart.
+   ///
+-  /// Called when the access page is left. The native side reinstalls only
+-  /// the capture layer; the core and its fake-IP/DNS caches stay alive, so
+-  /// in-flight connections reconnect but the proxy does not restart.
++  /// Called by the VPN setting provider whenever the effective ROOT access
++  /// selection changes and debounced so a burst of edits only reinstalls once.
++  /// The native side reinstalls only the capture layer; the core and its
++  /// fake-IP/DNS caches stay alive, so in-flight connections reconnect but the
++  /// proxy does not restart.
+   void scheduleRootAccessReload() {
+     _rootAccessReloadTimer?.cancel();
+     _rootAccessReloadTimer = Timer(const Duration(milliseconds: 300), () {
+diff --git a/lib/manager/vpn_manager.dart b/lib/manager/vpn_manager.dart
+index 3902c89e..d30b08b2 100644
+--- a/lib/manager/vpn_manager.dart
++++ b/lib/manager/vpn_manager.dart
+@@ -62,11 +62,16 @@ class _VpnContainerState extends ConsumerState<VpnManager> {
+ 
+       // ROOT access-control edits are applied by reinstalling the capture
+       // layer while the core keeps running. The VpnService path still needs
+-      // a restart because the app list is fixed in the Builder.
+-      final onlyRootAccessChanged =
+-          nextProps.rootMode &&
++      // a restart because the app list is fixed in the Builder. Presentation
++      // only edits (sort/filter/manual text) never need a restart.
++      final onlyAccessControlChanged =
+           prevProps.copyWith(accessControl: nextProps.accessControl) ==
+           nextProps;
++      final accessSelectionUnchanged = prevProps.accessControl
++          .sameRootSelection(nextProps.accessControl);
++      final onlyRootAccessChanged =
++          onlyAccessControlChanged &&
++          (nextProps.rootMode || accessSelectionUnchanged);
+ 
+       if (onlySmartAutoStopChanged ||
+           onlyQuickResponseChanged ||
+diff --git a/lib/models/config.dart b/lib/models/config.dart
+index c5e7c821..0fd55b50 100644
+--- a/lib/models/config.dart
++++ b/lib/models/config.dart
+@@ -310,6 +310,19 @@ extension AccessControlExt on AccessControl {
+     AccessControlMode.acceptSelected => acceptList,
+     AccessControlMode.rejectSelected => rejectList,
+   };
++
++  /// Whether both selections describe the same effective ROOT capture set.
++  ///
++  /// Mirrors RootCapturePolicy.sameEffectiveAccess in the Kotlin helper:
++  /// disabled access control captures every UID and ignores mode and both
++  /// lists; enabled access control uses only the active ordered list. Sorting,
++  /// filtering and manual text are presentation-only and never change this.
++  bool sameRootSelection(AccessControl other) {
++    if (enable != other.enable) return false;
++    if (!enable) return true;
++    if (mode != other.mode) return false;
++    return stringListEquality.equals(currentList, other.currentList);
++  }
+ }
+ 
+ @freezed
+diff --git a/lib/providers/config.dart b/lib/providers/config.dart
+index c93e7104..fe2f4047 100644
+--- a/lib/providers/config.dart
++++ b/lib/providers/config.dart
+@@ -50,7 +50,11 @@ class VpnSetting extends _$VpnSetting with AutoDisposeNotifierMixin {
+ 
+   @override
+   onUpdate(value) {
++    final previousAccess = globalState.config.vpnProps.accessControl;
+     globalState.config = globalState.config.copyWith(vpnProps: value);
++    if (!previousAccess.sameRootSelection(value.accessControl)) {
++      globalState.appController.scheduleRootAccessReload();
++    }
+   }
+ 
+   void updateState(VpnProps Function(VpnProps state) builder) {
+diff --git a/lib/views/access.dart b/lib/views/access.dart
+index 5eefc370..f2b37a28 100644
+--- a/lib/views/access.dart
++++ b/lib/views/access.dart
+@@ -9,7 +9,6 @@ import 'package:bett_box/plugins/app.dart';
+ import 'package:bett_box/providers/providers.dart';
+ import 'package:bett_box/state.dart';
+ import 'package:bett_box/widgets/widgets.dart';
+-import 'package:collection/collection.dart';
+ import 'package:material_ui/material_ui.dart';
+ import 'package:flutter/services.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+@@ -77,13 +76,11 @@ class _AccessViewState extends ConsumerState<AccessView>
+   bool _notifiedPackageListPermissionDenied = false;
+   bool _isCheckingPermissionOrLoading = false;
+   bool _packageListPermissionDenied = false;
+-  late AccessControl _accessAtOpen;
+ 
+   @override
+   void initState() {
+     super.initState();
+     _updateInitList();
+-    _accessAtOpen = globalState.config.vpnProps.accessControl;
+     _controller = ScrollController();
+     WidgetsBinding.instance.addObserver(this);
+     _prefetchPackages();
+@@ -299,25 +296,10 @@ class _AccessViewState extends ConsumerState<AccessView>
+     }
+   }
+ 
+-  bool _sameRootSelection(AccessControl a, AccessControl b) {
+-    return a.enable == b.enable &&
+-        a.mode == b.mode &&
+-        const ListEquality<String>().equals(a.acceptList, b.acceptList) &&
+-        const ListEquality<String>().equals(a.rejectList, b.rejectList);
+-  }
+-
+   @override
+   void dispose() {
+     WidgetsBinding.instance.removeObserver(this);
+     _controller.dispose();
+-    // Leaving the page is the natural "apply" moment: edits are batched
+-    // while the list is being changed instead of restarting the capture on
+-    // every checkbox. Sorting/filtering does not alter the captured UID set,
+-    // so it must not trigger a reload.
+-    final access = globalState.config.vpnProps.accessControl;
+-    if (!_sameRootSelection(_accessAtOpen, access)) {
+-      globalState.appController.scheduleRootAccessReload();
+-    }
+     super.dispose();
+   }
+ 

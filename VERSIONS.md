@@ -1,20 +1,22 @@
 # 版本记录
 
 当前上游：appshubcc/Bettbox v1.20.5 正式版（`1424c808`，上游
-versionCode `2026121801`），已交付 `1.20.5-root.102` 与
-`1.20.5-pre2-root.102`（tag `root.102`）；当前补丁栈共 68 个补丁文件
-（0001–0084），新增 0084 为 ROOT /proc/net UID 查询加并发合并、有界
-fail-open 与失败退避，并让 Go 回调关闭不再等待信号量队列，因此从
-root.101 递增为 root.102，已在 v1.20.5 与 v1.20.5-pre2 上构建、校验并
-交付。补丁栈最初
-rebase 到预发行版 v1.20.5-pre2（`0574c713`，上游 versionCode
-`2026120901`），并在其与 v1.20.5 上均构建验证。root.100 的补丁
-（0078–0082）已合入补丁栈，但该版 CI 未完成、没有发布或交付；
-root.101 的 0083 让 Gradle 按构建参数选择 ABI，CI 改为矩阵构建上游
+versionCode `2026121801`），上一交付为 `1.20.5-root.102` 与
+`1.20.5-pre2-root.102`（tag `root.102`）。root.103 使用新的独立
+release 签名（证书 SHA-256
+`d7602d9794a27dc7a7b0a7eec20f3a1099930d0dae5b3864f7385d621ba8201d`），
+与 root.102 及更早版本的旧 debug 证书不兼容，升级前必须卸载旧版；
+root.103 同时移除 slim 包、修复分应用代理热重载、热切换/停止清理与
+全量捕获模式下 UID 0 DNS 绕过，补丁栈共 72 个补丁文件（0001–0088），
+待 v1.20.5 与 v1.20.5-pre2 构建、校验并交付（结果补记于本文件）。
+补丁栈最初 rebase 到预发行版 v1.20.5-pre2（`0574c713`，上游
+versionCode `2026120901`），并在其与 v1.20.5 上均构建验证。root.100 的
+补丁（0078–0082）已合入补丁栈，但该版 CI 未完成、没有发布或交付；
+root.101 新增 0083，让 Gradle 按构建参数选择 ABI，CI 改为矩阵构建上游
 Android 全部 8 个变体（android / android-standard × arm64-v8a /
-armeabi-v7a / x86_64 / universal）并为普通版 arm64 生成 slim 包；
-上游版本跟随更新但补丁栈不变时沿用同一个 root.N。上一个正式基线为
-v1.20.4（`5ddc7f0`），其 root.97 交付已发送。
+armeabi-v7a / x86_64 / universal），当时并为普通版 arm64 生成 slim 包，
+该 slim 包已在 root.103 移除；上游版本跟随更新但补丁栈不变时沿用同一个
+root.N。上一个正式基线为 v1.20.4（`5ddc7f0`），其 root.97 交付已发送。
 root.98/root.99 误加了冷启动与后台返回入口条，实际需求是热切换 ROOT
 后端时显示顶部循环加载条；0080 撤掉后台返回条、0081 撤掉冷启动强制
 包装（保留可见循环条组件）、0082 在热换后端期间置加载状态。
@@ -106,6 +108,10 @@ root.98/root.99 误加了冷启动与后台返回入口条，实际需求是热�
 | 0082 | `0082-root-hot-switch-loading-bar.patch` | root: show the top loading bar while hot-switching the backend |
 | 0083 | `0083-root-select-abi-filters.patch` | root: select packaged ABIs per build (arm64-v8a / armeabi-v7a / x86_64 / universal) |
 | 0084 | `0084-root-bound-uid-resolver-and-teardown.patch` | root: bound UID resolver work and stop waiting in teardown |
+| 0085 | `0085-root-access-reload-from-provider.patch` | root: apply access-control changes from provider updates |
+| 0086 | `0086-root-clean-hot-switch-teardown.patch` | root: tear down hot switches and services cleanly |
+| 0087 | `0087-root-require-release-signing.patch` | root: require release signing for release builds |
+| 0088 | `0088-root-capture-uid0-dns.patch` | root: hijack root UID DNS in capture-all mode |
 
 root.59 起补丁栈只保留 ROOT 捕获相关改动。root.72 按运营者反馈恢复了
 0044（订阅热重载顶部进度条）；root.95 新增 0074，给该进度条加最短可见
@@ -140,6 +146,15 @@ fail-open、查询失败后退避 1 s，停止时立即唤醒等待者；Go `Tun
 对解析回调只做 `TryAcquire` 不再排队，`protect` 使用独立可取消信号量，
 关闭先移除 hook、立即返回并用 `callbackGate` 等活跃回调退出后再释放
 JNI 全局引用，修复 REDIRECT 断流、内存堆积与关闭无响应。
+root.103 新增 0085–0088：0085 把 ROOT 访问控制的实时重载触发从离开
+访问控制页移到 VpnSetting provider，按有效选择防抖 300 ms 并同步 Dart
+与 Kotlin 的 effective 语义；0086 用 capture epoch、原子 tun fd 取走、
+服务绑定锁与无条件清理修复热切换/停止后的代理、service 与通知残留；
+0087 移除 release 的 debug 签名回退，强制 release keystore；0088 在
+全量捕获（all）模式下让 UID 0 的 DNS 经 DNAT 进入 fake-IP/DNS，修复
+Google Play 等 root UID 解析绕过捕获导致的更新卡住（allow/deny 仍保留
+UID 0 放行）。同一版移除 slim 包，CI 只构建上游全部 8 个 Android 变体，
+并以独立 4096-bit RSA release keystore 签名。
 其余 0046、0048–0062 仍从补丁栈删除，编号保留不复用，被删内容见下表
 「已移除的通用补丁」。
 
@@ -252,6 +267,32 @@ v4/v6 的安装、校验与删除。
 `OptionsDelegate` 自适应选项面板，不再使用 Material 下拉框。
 
 ## 最近交付
+
+root.103（2026-12-25），tag `root.103`，上游 v1.20.5（正式版）与
+v1.20.5-pre2（预发行版）：
+
+- 新增 0085：`VpnSetting.onUpdate` 在有效 ROOT 访问选择变化时防抖
+  300 ms 调用 `scheduleRootAccessReload()`，不再依赖离开访问控制页；
+  `sameRootSelection` / `sameEffectiveAccess` 只比较实际安装的规则（关闭
+  开关时忽略模式和两份列表，启用时只看当前模式的活动有序列表），排序、
+  过滤、手动输入和非活动列表不触发重载。
+- 新增 0086：热切换或停止时无条件清理两个 service、解绑并释放绑定、
+  `setHttpProxy(null)`，清理 watcher、通知、回调与 helper；capture epoch
+  阻止过期 start/connected 回调复活已停止会话，`RootPlugin.takeTunFd()`
+  原子取走并清零 fd；通知平台调用使用固定锁序
+  `notificationPlatformLock -> notificationLock`。
+- 新增 0087：release 构建缺少 release keystore 或签名属性时直接失败，
+  不再回退 debug 签名；`scripts/build.sh` 同样强制四个
+  `ANDROID_*` 仓库 secrets，`scripts/verify-apk.sh` 固定校验新 release
+  证书 SHA-256 `d7602d9794a27dc7a7b0a7eec20f3a1099930d0dae5b3864f7385d621ba8201d`。
+- 新增 0088：helper 与 `tun2socks.sh` 在访问控制关闭（all）时去掉
+  UID 0 DNS 的 `RETURN`，为 root UID 添加 UDP/TCP :53 DNAT 并纳入安装后
+  内核 `-C` 校验与规则计数，修复 Google Play 更新卡住；allow/deny 保持
+  UID 0 放行。
+- 移除 `scripts/slim-apk.sh`、CI slim 步骤与发布资产，只保留 8 个上游
+  矩阵 APK、8 个 `.sha256` sidecar 与 `sha256sums.txt`。
+- 新签名与 root.102 及更早版本不同，旧版必须先卸载再安装，本地配置与
+  数据会丢失。
 
 root.102（预发行版 2026-12-20、正式版 2026-12-21），tag `root.102`，
 上游 v1.20.5（正式版）与 v1.20.5-pre2（预发行版）：

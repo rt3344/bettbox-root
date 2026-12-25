@@ -1,0 +1,52 @@
+From 6931c1f9d4445c008b90e470dea118e2f7105cbc Mon Sep 17 00:00:00 2001
+From: rt3344 <369265147+rt3344@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:06:46 +0000
+Subject: [PATCH 87/88] root: require release signing for release builds
+
+Do not silently sign a release APK with the debug key when the release
+keystore is missing. Only configure the release signingConfig for release
+builds and fail the task graph with a clear error if keystore.jks or the
+Gradle signing properties are absent; debug builds stay available through
+flutter build apk --debug.
+---
+ android/app/build.gradle.kts | 20 +++++++++++++++++++-
+ 1 file changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 9c912b99..2d4a88fb 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -81,7 +81,9 @@ android {
+             isDebuggable = false
+             // Coexist with the official Bettbox build.
+             applicationIdSuffix = ".root"
+-            signingConfig = signingConfigs.getByName(if (isRelease) "release" else "debug")
++            if (isRelease) {
++                signingConfig = signingConfigs.getByName("release")
++            }
+             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+         }
+     }
+@@ -119,6 +121,22 @@ dependencies {
+     implementation("androidx.core:core-splashscreen:1.0.1")
+ }
+ 
++// Never fall back to the debug key: a release build without the configured
++// release keystore must fail instead of shipping an unupgradable debug-signed
++// APK. Debug builds remain usable through `flutter build apk --debug`.
++gradle.taskGraph.whenReady {
++    val wantsRelease = allTasks.any {
++        it.project == project && it.name.contains("Release")
++    }
++    if (wantsRelease && !isRelease) {
++        throw GradleException(
++            "Release signing is missing: android/app/keystore.jks and " +
++                "storePassword/keyAlias/keyPassword in android/local.properties " +
++                "are required (scripts/build.sh writes them from repository secrets)."
++        )
++    }
++}
++
+ configurations.all {
+     resolutionStrategy {
+         eachDependency {

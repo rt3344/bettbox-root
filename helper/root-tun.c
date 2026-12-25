@@ -1863,6 +1863,7 @@ static bool dns_dnat_ranges_present(int family, const char *chain,
     snprintf(want, sizeof(want), "-j DNAT --to-destination %s", dns);
     int proto[MAX_ACCESS_RANGES];
     memset(proto, 0, sizeof(proto));
+    int root_proto = 0;
     bool listed = false;
     if (code == 0) {
         FILE *file = fopen(path, "r");
@@ -1893,6 +1894,10 @@ static bool dns_dnat_ranges_present(int family, const char *chain,
                 if (bit == 0) {
                     continue;
                 }
+                if (uid_owner_matches(value, 0, 0)) {
+                    root_proto |= bit;
+                    continue;
+                }
                 for (size_t i = 0; i < g_access_range_count; i++) {
                     if (uid_owner_matches(value, g_access_ranges[i].start,
                                           g_access_ranges[i].end)) {
@@ -1913,6 +1918,12 @@ static bool dns_dnat_ranges_present(int family, const char *chain,
     if (!listed) {
         log_msg("cannot read DNS rule listing (family=%d chain=%s)", family,
                 chain);
+        return false;
+    }
+    if (g_access_mode == 2 && root_proto != 3) {
+        log_msg("DNS DNAT rule verification failed "
+                "(family=%d dns=%s range=0-0 udp=%d tcp=%d)",
+                family, dns, !!(root_proto & 1), !!(root_proto & 2));
         return false;
     }
     for (size_t i = 0; i < g_access_range_count; i++) {
@@ -2269,10 +2280,21 @@ static bool install_dns_chain(int family, const char *uid,
 
     const char *app_return[] = {"-t", "nat", "-A", CHAIN_NAME, "-m", "owner",
                                 "--uid-owner", uid, "-j", "RETURN", NULL};
-    const char *root_return[] = {"-t", "nat", "-A", CHAIN_NAME, "-m", "owner",
-                                 "--uid-owner", "0", "-j", "RETURN", NULL};
     run_iptables(family, app_return);
-    run_iptables(family, root_return);
+    /*
+     * Capture-all mode must also hijack root-UID resolver queries: Android's
+     * resolver and Google Play's download stack issue DNS from UID 0, and
+     * returning them here lets those lookups bypass fake-IP (Play updates
+     * stall in rule/global mode). Allow/deny mode keeps the historical root
+     * exemption so only the selected apps are affected.
+     */
+    bool capture_root_dns = g_access_mode == 2;
+    if (!capture_root_dns) {
+        const char *root_return[] = {"-t", "nat", "-A", CHAIN_NAME, "-m",
+                                     "owner", "--uid-owner", "0", "-j",
+                                     "RETURN", NULL};
+        run_iptables(family, root_return);
+    }
 
     if (family == 6) {
         /* The core's IPv6 relay lives on ::1. A query already addressed to
@@ -2282,7 +2304,7 @@ static bool install_dns_chain(int family, const char *uid,
         run_iptables(6, loop_return);
     }
 
-    if (g_access_range_count == 0) {
+    if (g_access_range_count == 0 && !capture_root_dns) {
         log_msg("dns chain: access control captures no UIDs (family=%d)",
                 family);
         return true;
@@ -2306,6 +2328,23 @@ static bool install_dns_chain(int family, const char *uid,
     bool batched = batch_open(&batch, "iptables-dns");
     if (batched) {
         fprintf(batch.file, "*nat\n");
+    }
+    if (capture_root_dns) {
+        const char *root_udp[] = {"-A", CHAIN_NAME, "-p", "udp",
+                                  "--dport", "53", "-m", "owner",
+                                  "--uid-owner", "0", "-j", "DNAT",
+                                  "--to-destination", dns, NULL};
+        const char *root_tcp[] = {"-A", CHAIN_NAME, "-p", "tcp",
+                                  "--dport", "53", "-m", "owner",
+                                  "--uid-owner", "0", "-j", "DNAT",
+                                  "--to-destination", dns, NULL};
+        if (batched) {
+            batch_add(&batch, root_udp);
+            batch_add(&batch, root_tcp);
+        } else if (run_iptables(family, root_udp) != 0 ||
+                   run_iptables(family, root_tcp) != 0) {
+            ok = false;
+        }
     }
     for (size_t i = 0; i < g_access_range_count; i++) {
         char range[64];
@@ -3314,16 +3353,26 @@ static bool install_redir_rules(const char *port, const char *uid,
 
     const char *app_return[] = {"-t", "nat", "-A", REDIR_CHAIN, "-m", "owner",
                                 "--uid-owner", uid, "-j", "RETURN", NULL};
-    const char *root_return[] = {"-t", "nat", "-A", REDIR_CHAIN, "-m",
-                                 "owner", "--uid-owner", "0", "-j", "RETURN",
-                                 NULL};
     if (run_iptables(4, app_return) != 0) {
         log_msg("cannot exempt app uid %s from REDIRECT", uid);
         ok = false;
     }
-    if (run_iptables(4, root_return) != 0) {
-        log_msg("cannot exempt root from REDIRECT");
-        ok = false;
+    /*
+     * Capture-all mode must also hijack root-UID resolver queries: Android's
+     * resolver and Google Play's download stack issue DNS from UID 0, and
+     * returning them here lets those lookups bypass fake-IP (Play updates
+     * stall in rule/global mode). Allow/deny mode keeps the historical root
+     * exemption so only the selected apps are affected.
+     */
+    bool capture_root_dns = g_access_mode == 2;
+    if (!capture_root_dns) {
+        const char *root_return[] = {"-t", "nat", "-A", REDIR_CHAIN, "-m",
+                                     "owner", "--uid-owner", "0", "-j",
+                                     "RETURN", NULL};
+        if (run_iptables(4, root_return) != 0) {
+            log_msg("cannot exempt root from REDIRECT");
+            ok = false;
+        }
     }
 
     struct batch_file nat_batch;
@@ -3335,10 +3384,27 @@ static bool install_redir_rules(const char *port, const char *uid,
     char dns[128] = {0};
     bool have_dns = dns_destination(4, dns_listen, dns, sizeof(dns));
     if (have_dns) {
-        if (g_access_range_count == 0) {
+        if (g_access_range_count == 0 && !capture_root_dns) {
             log_msg("access control: no UIDs for DNS redirect");
         }
         bool dns_ok = true;
+        if (capture_root_dns) {
+            const char *root_udp[] = {"-A", REDIR_CHAIN, "-p", "udp",
+                                      "--dport", "53", "-m", "owner",
+                                      "--uid-owner", "0", "-j", "DNAT",
+                                      "--to-destination", dns, NULL};
+            const char *root_tcp[] = {"-A", REDIR_CHAIN, "-p", "tcp",
+                                      "--dport", "53", "-m", "owner",
+                                      "--uid-owner", "0", "-j", "DNAT",
+                                      "--to-destination", dns, NULL};
+            if (nat_batched) {
+                batch_add(&nat_batch, root_udp);
+                batch_add(&nat_batch, root_tcp);
+            } else if (run_iptables(4, root_udp) != 0 ||
+                       run_iptables(4, root_tcp) != 0) {
+                dns_ok = false;
+            }
+        }
         for (size_t i = 0; i < g_access_range_count; i++) {
             char range[64];
             snprintf(range, sizeof(range), "%llu-%llu",
@@ -3369,7 +3435,8 @@ static bool install_redir_rules(const char *port, const char *uid,
          * selection and a usable listener are both required before TPROXY
          * may return :53 to the physical network.
          */
-        dns_installed = dns_ok && g_access_range_count > 0;
+        dns_installed =
+            dns_ok && (g_access_range_count > 0 || capture_root_dns);
     } else {
         log_msg("DNS listen address unusable, DNS is not redirected: %s",
                 dns_listen == NULL ? "(null)" : dns_listen);

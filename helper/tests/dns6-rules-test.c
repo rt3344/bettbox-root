@@ -90,7 +90,13 @@ int main(int argc, char **argv) {
         perror("access-mode");
         return 1;
     }
-    fputs("all\n", file);
+    const char *access_mode = "all\n";
+    if (strcmp(mode, "allow") == 0) {
+        access_mode = "allow\n";
+    } else if (strcmp(mode, "deny") == 0) {
+        access_mode = "deny\n";
+    }
+    fputs(access_mode, file);
     fclose(file);
 
     snprintf(path, sizeof(path), "%s/access-ranges", work);

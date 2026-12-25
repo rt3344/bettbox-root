@@ -238,32 +238,6 @@ jobs:
           git config --global user.email "bettbox-root@users.noreply.github.com"
           scripts/build.sh
 
-      - name: Free disk space for the slim build
-        if: matrix.abi == 'arm64-v8a' && matrix.standard == false
-        run: |
-          df -h /
-          du -sh work/*/build work/*/.dart_tool 2>/dev/null || true
-          rm -rf work/Bettbox-*/build work/Bettbox-*/.dart_tool
-          df -h /
-
-      # Only the regular arm64 build fits Telegram's 50 MiB limit; the
-      # standard flavor adds gVisor and is ~57 MiB even after stripping, so
-      # it is published as full APK only.
-      - name: Build slim APK
-        if: matrix.abi == 'arm64-v8a' && matrix.standard == false
-        env:
-          VARIANT: ${{ matrix.variant }}
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/bettbox-keystore.jks
-          export ANDROID_KEYSTORE_FILE=/tmp/bettbox-keystore.jks
-          full=$(ls "dist/Bettbox-"*-root.*-"$VARIANT"-arm64-v8a.apk | head -1)
-          [ -n "$full" ] || { echo "full APK for $VARIANT not found" >&2; exit 1; }
-          scripts/slim-apk.sh "$full"
-
       # These regressions inspect the patched source tree (or scripts inside
       # it); run them once in the regular arm64 job after the build.
       - name: Source-tree regression tests
@@ -314,7 +288,6 @@ jobs:
             "$prefix-android-standard-armeabi-v7a.apk"
             "$prefix-android-standard-x86_64.apk"
             "$prefix-android-standard-universal.apk"
-            "$prefix-android-arm64-v8a-slim.apk"
           )
           for f in "${expected[@]}"; do
             [ -f "$f" ] || { echo "missing release asset: $f" >&2; exit 1; }
@@ -343,6 +316,8 @@ jobs:
               echo "- 上游 ${TAG} 为预发行版本（pre-release）"
             fi
             echo "- 默认不启用 ROOT，仍走系统 VpnService"
+            echo "- root.103 起使用独立 release 签名，与 root.102 及更早版本不兼容；"
+            echo "  安装前请先卸载旧版（本地配置与数据会丢失）"
             echo "- 开启后可选: TUN(ROOT)（默认）/ TUN2SOCKS / REDIRECT / TPROXY /"
             echo "  REDIRECT+TPROXY / BPF2SOCKS；运行中可热切换"
             echo "- 支持按应用分流，修改访问控制不需要重启代理"
@@ -352,9 +327,6 @@ jobs:
             echo "  - \`Bettbox-${VERSION}-root.${ROOT_REV}-android-<abi>.apk\`（普通版）"
             echo "  - \`Bettbox-${VERSION}-root.${ROOT_REV}-android-standard-<abi>.apk\`（standard 版）"
             echo "  - ABI: arm64-v8a / armeabi-v7a / x86_64 / universal"
-            echo "- 另附 arm64-v8a 普通版 slim 安装包（Telegram 50 MiB 上限内）："
-            echo "  - \`Bettbox-${VERSION}-root.${ROOT_REV}-android-arm64-v8a-slim.apk\`"
-            echo "  - standard 版含 gVisor，体积超过 50 MiB，仅提供 full APK"
             echo "- 全部 ABI 的 ROOT helper 与核心均已打包，校验值见 \`sha256sums.txt\`"
             echo
             echo "构建补丁与已知限制见仓库根目录 README 与 VERSIONS.md。"

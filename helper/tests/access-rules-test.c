@@ -87,6 +87,20 @@ int main(int argc, char **argv) {
                        "10124-4294967294\n") != 0) {
             return 1;
         }
+    } else if (strcmp(mode, "all") == 0 ||
+               strcmp(mode, "alltun") == 0 ||
+               strcmp(mode, "alltunrootmissing") == 0) {
+        /*
+         * Capture-all mirrors RootAccessRanges.capture(ALL): every UID except
+         * the app UID, starting at 1. UID 0 is intentionally not in the list;
+         * the DNS chains must add it explicitly in this mode.
+         */
+        if (write_file(work, "access-mode", "all\n") != 0 ||
+            write_file(work, "access-uids", "") != 0 ||
+            write_file(work, "access-ranges",
+                       "1-10122\n10124-4294967294\n") != 0) {
+            return 1;
+        }
     } else if (strcmp(mode, "empty") == 0) {
         if (write_file(work, "access-mode", "allow\n") != 0 ||
             write_file(work, "access-uids", "") != 0 ||
@@ -125,6 +139,14 @@ int main(int argc, char **argv) {
     if (strcmp(mode, "tunnatpartial") == 0 ||
         strcmp(mode, "redirnatpartial") == 0) {
         setenv("T2S_SILENT_DNAT_RANGE", "10103-10103", 1);
+    }
+    /*
+     * In capture-all mode the root-UID DNS rule is verified too: dropping
+     * only UID 0's DNAT must fail install_routes() rather than silently
+     * letting root resolver traffic bypass fake-IP again.
+     */
+    if (strcmp(mode, "alltunrootmissing") == 0) {
+        setenv("T2S_SILENT_DNAT_RANGE", "0", 1);
     }
     bool silent_hook = strcmp(mode, "tunnohook") == 0;
     if (silent_hook) {
@@ -553,6 +575,20 @@ int main(int argc, char **argv) {
         }
         if (strcmp(mode, "tunok") == 0 && !rc) {
             fprintf(stderr, "install_routes rejected a complete DNS DNAT\n");
+            return 1;
+        }
+    } else if (strcmp(mode, "alltun") == 0 ||
+               strcmp(mode, "alltunrootmissing") == 0) {
+        bool rc = install_routes("bbtun0", "fdfe:dcba:9876::1/126",
+                                 "10123", "198.51.100.2",
+                                 "fdfe:dcba:9876::2");
+        if (strcmp(mode, "alltunrootmissing") == 0 && rc) {
+            fprintf(stderr, "install_routes accepted a capture-all chain "
+                    "missing the UID 0 DNS DNAT\n");
+            return 1;
+        }
+        if (strcmp(mode, "alltun") == 0 && !rc) {
+            fprintf(stderr, "install_routes rejected capture-all DNS DNAT\n");
             return 1;
         }
     } else {

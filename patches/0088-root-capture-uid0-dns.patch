@@ -1,0 +1,115 @@
+From cbdbc25f5825fdaca88f52ced97506478439b158 Mon Sep 17 00:00:00 2001
+From: rt3344 <369265147+rt3344@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:06:46 +0000
+Subject: [PATCH 88/88] root: hijack root UID DNS in capture-all mode
+
+Android resolver queries and Google Play's download stack issue DNS from
+UID 0. In capture-all mode the TUN2SOCKS DNS chain returned UID 0 before the
+per-UID DNAT rules, so those lookups bypassed fake-IP while every app UID
+was captured, stalling Play updates in rule/global mode. Add explicit UDP
+and TCP :53 DNAT rules for UID 0 in capture-all mode (missing access-mode
+keeps the historical capture-all default), keep the UID 0 RETURN exemption
+in allow/deny mode, and count the root range so partial silent DNATs still
+fail verification.
+---
+ android/app/src/main/assets/root/tun2socks.sh | 56 +++++++++++++++++--
+ 1 file changed, 52 insertions(+), 4 deletions(-)
+
+diff --git a/android/app/src/main/assets/root/tun2socks.sh b/android/app/src/main/assets/root/tun2socks.sh
+index 261fb265..eeaac272 100644
+--- a/android/app/src/main/assets/root/tun2socks.sh
++++ b/android/app/src/main/assets/root/tun2socks.sh
+@@ -201,6 +201,23 @@ prepare_access_ranges() {
+   return 0
+ }
+ 
++# The mode file written by RootPlugin.kt is `all`, `allow` or `deny`. A
++# missing/unreadable file keeps the historical capture-all behaviour.
++# In capture-all mode the root UID (0) owns resolver queries made on behalf
++# of apps (for example Google Play's download stack), so its :53 traffic must
++# enter fake-IP just like the captured UID ranges. In allow/deny mode root
++# keeps its historical RETURN exemption.
++access_mode_is_all() {
++  mode_file="$BB_WORK/access-mode"
++  [ -n "$BB_WORK" ] || return 0
++  [ -f "$mode_file" ] || return 0
++  mode_value=$(head -n 1 "$mode_file" 2>/dev/null)
++  case "$mode_value" in
++    allow*|deny*) return 1 ;;
++    *) return 0 ;;
++  esac
++}
++
+ # Delete exactly the preferences the previous run recorded. The count is
+ # written before the first `ip rule add`, so a failed start still cleans up.
+ delete_access_rules() {
+@@ -366,9 +383,18 @@ install_dns_ranges() {
+   chain="$2"
+   target="$3"
+   prepare_access_ranges || return 1
++  include_root=0
++  if access_mode_is_all; then
++    include_root=1
++  fi
+   count=0
+   if batch_prepare "dns$family"; then
+     printf '*nat\n' >> "$BATCH_PATH"
++    if [ "$include_root" = 1 ]; then
++      batch_line "-A $chain -p udp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination $target"
++      batch_line "-A $chain -p tcp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination $target"
++      count=$((count + 1))
++    fi
+     while IFS= read -r range; do
+       [ -n "$range" ] || continue
+       case "$range" in
+@@ -390,6 +416,24 @@ install_dns_ranges() {
+     printf 'COMMIT\n' >> "$BATCH_PATH"
+     run_restore_batch "$family" || return 1
+   else
++    if [ "$include_root" = 1 ]; then
++      if [ "$family" = 6 ]; then
++        ip6tables -w 2 -t nat -A "$chain" -p udp --dport 53 \
++          -m owner --uid-owner 0 -j DNAT \
++          --to-destination "$target" 2>/dev/null || return 1
++        ip6tables -w 2 -t nat -A "$chain" -p tcp --dport 53 \
++          -m owner --uid-owner 0 -j DNAT \
++          --to-destination "$target" 2>/dev/null || return 1
++      else
++        iptables -w 2 -t nat -A "$chain" -p udp --dport 53 \
++          -m owner --uid-owner 0 -j DNAT \
++          --to-destination "$target" 2>/dev/null || return 1
++        iptables -w 2 -t nat -A "$chain" -p tcp --dport 53 \
++          -m owner --uid-owner 0 -j DNAT \
++          --to-destination "$target" 2>/dev/null || return 1
++      fi
++      count=$((count + 1))
++    fi
+     while IFS= read -r range; do
+       [ -n "$range" ] || continue
+       case "$range" in
+@@ -463,8 +507,10 @@ install_dns_rules() {
+           iptables -w 2 -t nat -A OUTPUT -j "$DNS_CHAIN" 2>/dev/null
+         iptables -w 2 -t nat -A "$DNS_CHAIN" -m owner --uid-owner "$BB_UID" \
+           -j RETURN 2>/dev/null
+-        iptables -w 2 -t nat -A "$DNS_CHAIN" -m owner --uid-owner 0 \
+-          -j RETURN 2>/dev/null
++        if ! access_mode_is_all; then
++          iptables -w 2 -t nat -A "$DNS_CHAIN" -m owner --uid-owner 0 \
++            -j RETURN 2>/dev/null
++        fi
+         iptables -w 2 -t nat -A "$DNS_CHAIN" -d 127.0.0.0/8 -j RETURN 2>/dev/null
+         install_dns_ranges 4 "$DNS_CHAIN" "$dns_host:$dns_port"
+         rc=$?
+@@ -502,8 +548,10 @@ install_dns_rules() {
+     ip6tables -w 2 -t nat -A OUTPUT -j "$DNS_CHAIN6" 2>/dev/null
+   ip6tables -w 2 -t nat -A "$DNS_CHAIN6" -m owner --uid-owner "$BB_UID" \
+     -j RETURN 2>/dev/null
+-  ip6tables -w 2 -t nat -A "$DNS_CHAIN6" -m owner --uid-owner 0 \
+-    -j RETURN 2>/dev/null
++  if ! access_mode_is_all; then
++    ip6tables -w 2 -t nat -A "$DNS_CHAIN6" -m owner --uid-owner 0 \
++      -j RETURN 2>/dev/null
++  fi
+   ip6tables -w 2 -t nat -A "$DNS_CHAIN6" -d ::1/128 -j RETURN 2>/dev/null
+   install_dns_ranges 6 "$DNS_CHAIN6" "[$dns_host]:$dns_port"
+   rc=$?

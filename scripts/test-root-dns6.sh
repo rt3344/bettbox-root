@@ -94,7 +94,11 @@ run_mode tproxy
 has tproxy "iptables -w 2 -t nat -N BETTBOX_TUN"
 has tproxy "iptables -w 2 -t nat -A OUTPUT -j BETTBOX_TUN"
 has tproxy "iptables -w 2 -t nat -A BETTBOX_TUN -m owner --uid-owner 10123 -j RETURN"
-has tproxy "iptables -w 2 -t nat -A BETTBOX_TUN -m owner --uid-owner 0 -j RETURN"
+# Capture-all also hijacks root-UID DNS; root UID 0 queries must not RETURN to
+# the physical resolver in rule/global mode.
+has_not tproxy "iptables -w 2 -t nat -A BETTBOX_TUN -m owner --uid-owner 0 -j RETURN"
+has tproxy "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination 127.0.0.1:15353"
+has tproxy "iptables -w 2 -t nat -A BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination 127.0.0.1:15353"
 has tproxy "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination 127.0.0.1:15353"
 has tproxy "iptables -w 2 -t nat -A BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination 127.0.0.1:15353"
 has tproxy "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10124-4294967294 -j DNAT --to-destination 127.0.0.1:15353"
@@ -104,12 +108,27 @@ has_not tproxy "iptables -w 2 -t nat -A BETTBOX_TUN -d ::1/128 -j RETURN"
 has tproxy "ip6tables -w 2 -t nat -N BETTBOX_TUN"
 has tproxy "ip6tables -w 2 -t nat -A OUTPUT -j BETTBOX_TUN"
 has tproxy "ip6tables -w 2 -t nat -A BETTBOX_TUN -m owner --uid-owner 10123 -j RETURN"
-has tproxy "ip6tables -w 2 -t nat -A BETTBOX_TUN -m owner --uid-owner 0 -j RETURN"
+has_not tproxy "ip6tables -w 2 -t nat -A BETTBOX_TUN -m owner --uid-owner 0 -j RETURN"
 has tproxy "ip6tables -w 2 -t nat -A BETTBOX_TUN -d ::1/128 -j RETURN"
+has tproxy "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination [::1]:15353"
+has tproxy "ip6tables -w 2 -t nat -A BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination [::1]:15353"
 has tproxy "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination [::1]:15353"
 has tproxy "ip6tables -w 2 -t nat -A BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination [::1]:15353"
 has tproxy "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10124-4294967294 -j DNAT --to-destination [::1]:15353"
 has tproxy "ip6tables -w 2 -t nat -A BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 10124-4294967294 -j DNAT --to-destination [::1]:15353"
+
+# Allow/deny modes keep the historical root exemption so only the selected
+# apps' DNS queries enter the hijack.
+run_mode allow
+has allow "iptables -w 2 -t nat -A BETTBOX_TUN -m owner --uid-owner 0 -j RETURN"
+has allow "ip6tables -w 2 -t nat -A BETTBOX_TUN -m owner --uid-owner 0 -j RETURN"
+has_not allow "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 0 -j DNAT"
+has_not allow "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 0 -j DNAT"
+run_mode deny
+has deny "iptables -w 2 -t nat -A BETTBOX_TUN -m owner --uid-owner 0 -j RETURN"
+has deny "ip6tables -w 2 -t nat -A BETTBOX_TUN -m owner --uid-owner 0 -j RETURN"
+has_not deny "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 0 -j DNAT"
+has_not deny "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 0 -j DNAT"
 
 # Hybrid already installs IPv4 DNS in the REDIRECT chain; it must only add the
 # IPv6 chain here, and the ::1 guard must stay ahead of the DNAT rules.
@@ -117,7 +136,10 @@ run_mode hybrid
 has_not hybrid "iptables -w 2 -t nat -N BETTBOX_TUN"
 has hybrid "ip6tables -w 2 -t nat -N BETTBOX_TUN"
 has hybrid "ip6tables -w 2 -t nat -A OUTPUT -j BETTBOX_TUN"
+has_not hybrid "ip6tables -w 2 -t nat -A BETTBOX_TUN -m owner --uid-owner 0 -j RETURN"
 has hybrid "ip6tables -w 2 -t nat -A BETTBOX_TUN -d ::1/128 -j RETURN"
+has hybrid "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination [::1]:15353"
+has hybrid "ip6tables -w 2 -t nat -A BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination [::1]:15353"
 has hybrid "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination [::1]:15353"
 has hybrid "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 10124-4294967294 -j DNAT --to-destination [::1]:15353"
 
@@ -145,6 +167,9 @@ has_not v4only "ip6tables "
 # IPv4 REDIRECT chain received the IPv6 literal, so every v4 DNAT failed with
 # "Invalid address format" while the helper still logged dns=on.
 run_mode redirwild
+has redirwild "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination 127.0.0.1:15353"
+has redirwild "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination 127.0.0.1:15353"
+has_not redirwild "iptables -w 2 -t nat -A BETTBOX_REDIR -m owner --uid-owner 0 -j RETURN"
 has redirwild "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination 127.0.0.1:15353"
 has redirwild "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 10124-4294967294 -j DNAT --to-destination 127.0.0.1:15353"
 has_not redirwild "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination [::]"
@@ -155,10 +180,16 @@ has_not redirwild "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m ow
 # proxy. The DNAT must keep the matched :53.
 run_mode tun
 has tun "iptables -w 2 -t nat -N BETTBOX_TUN"
+has_not tun "iptables -w 2 -t nat -A BETTBOX_TUN -m owner --uid-owner 0 -j RETURN"
+has tun "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination 198.51.100.2:53"
+has tun "iptables -w 2 -t nat -A BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination 198.51.100.2:53"
 has tun "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination 198.51.100.2:53"
 has tun "iptables -w 2 -t nat -A BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 10124-4294967294 -j DNAT --to-destination 198.51.100.2:53"
 has tun "ip6tables -w 2 -t nat -N BETTBOX_TUN"
+has_not tun "ip6tables -w 2 -t nat -A BETTBOX_TUN -m owner --uid-owner 0 -j RETURN"
 has tun "ip6tables -w 2 -t nat -A BETTBOX_TUN -d ::1/128 -j RETURN"
+has tun "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination [fdfe:dcba:9876::2]:53"
+has tun "ip6tables -w 2 -t nat -A BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination [fdfe:dcba:9876::2]:53"
 has tun "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination [fdfe:dcba:9876::2]:53"
 has tun "ip6tables -w 2 -t nat -A BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 10124-4294967294 -j DNAT --to-destination [fdfe:dcba:9876::2]:53"
 

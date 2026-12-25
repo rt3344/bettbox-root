@@ -711,6 +711,16 @@ json_has deny '"mode": 0'
 json_has deny '"uids": [10101, 10109]'
 json_has deny '"bypassUids": [10123]'
 
+# ------------------------------------------------------------ all mode
+# Capture-all includes root-UID DNS (UID 0 is not in access-ranges). In pure
+# REDIRECT the root RETURN at the top of BETTBOX_REDIR must be replaced by
+# explicit UID 0 DNAT rules, otherwise resolver queries from netd/Play bypass
+# fake-IP while every other UID is captured.
+run_mode all
+has all "iptables -w 2 -t nat -A BETTBOX_REDIR -p udp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination 127.0.0.1:15353"
+has all "iptables -w 2 -t nat -A BETTBOX_REDIR -p tcp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination 127.0.0.1:15353"
+has_not_fragment all "BETTBOX_REDIR -m owner --uid-owner 0 -j RETURN"
+
 # ------------------------------------------- allow mode, empty selection
 run_mode empty
 if grep -Fq -- "uidrange" "$TMP/log"; then
@@ -1190,6 +1200,26 @@ err_not_has tunok "TUN IPv4 DNS hijack incomplete"
 err_not_has tunok "TUN IPv6 DNS hijack incomplete"
 has tunok "iptables -w 2 -t nat -S BETTBOX_TUN"
 has tunok "ip6tables -w 2 -t nat -S BETTBOX_TUN"
+
+# Capture-all TUN hijacks UID 0 DNS too; allow/deny tests above must not
+# record UID 0 DNAT or RETURN here, only the all-mode chain does.
+run_mode alltun
+err_not_has alltun "TUN IPv4 DNS hijack incomplete"
+err_not_has alltun "TUN IPv6 DNS hijack incomplete"
+has alltun "iptables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination 198.51.100.2:53"
+has alltun "iptables -w 2 -t nat -A BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination 198.51.100.2:53"
+has alltun "ip6tables -w 2 -t nat -A BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination [fdfe:dcba:9876::2]:53"
+has alltun "ip6tables -w 2 -t nat -A BETTBOX_TUN -p tcp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination [fdfe:dcba:9876::2]:53"
+has_not_fragment alltun "BETTBOX_TUN -m owner --uid-owner 0 -j RETURN"
+
+# Dropping only UID 0's :53 DNAT in capture-all must fail verification, not
+# report ready while root resolver traffic still leaks to the physical DNS.
+run_mode alltunrootmissing
+err_has alltunrootmissing "DNS DNAT rule verification failed (family=4 dns=198.51.100.2:53 range=0-0"
+err_has alltunrootmissing "DNS DNAT rule verification failed (family=6 dns=[fdfe:dcba:9876::2]:53 range=0-0"
+err_has alltunrootmissing "TUN IPv4 DNS hijack incomplete; refusing to start"
+err_has alltunrootmissing "TUN IPv6 DNS hijack incomplete; refusing to start"
+has_not_fragment alltunrootmissing "BETTBOX_TUN -p udp --dport 53 -m owner --uid-owner 0 -j DNAT"
 
 run_mode tunsilentnat
 err_has tunsilentnat "TUN IPv4 DNS hijack incomplete; refusing to start"

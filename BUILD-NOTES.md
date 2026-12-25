@@ -12,47 +12,45 @@ gets a commit and an annotated `root.N` tag; see `VERSIONS.md` for the version
 rules and patch index, and `history/` for the 28 pre-import source commits.
 `work/` and `dist/` are rebuildable and stay untracked.
 
-- Build location (2026-12-14; mirror rotated 2026-12-15): delivery APKs are
-  built by GitHub Actions in the public `bettbox-root` CI mirror
-  (`.github/workflows/build.yml`). The original `Good-Day857` account was
-  suspended by GitHub on 2026-12-15 and its repositories disappeared; the
+- Build location (2026-12-14; mirror rotated 2026-12-15 and again later):
+  delivery APKs are built by GitHub Actions in the public `bettbox-root` CI
+  mirror (`.github/workflows/build.yml`). The original `Good-Day857` account
+  was suspended by GitHub on 2026-12-15 and its repositories disappeared; the
   mirror was recreated as `Hi0721yep/bettbox-root` for the root.93 release,
-  then as `rt3344/bettbox-root` after the runner account rotated again. The
-  same debug signing key is used everywhere (cert SHA-256
-  `857b5056…1278b9`, so in-place upgrades keep working). Treat the
-  account-specific URL as transient; the durable source is this local repo.
-  Public-repo runners are free, so the schedule does not consume private-repo
-  minutes. Dispatch with `tag=v1.20.4` (or a prerelease such as
+  then as `rt3344/bettbox-root` after the runner account rotated again. Treat
+  the account-specific URL as transient; the durable source is this local
+  repo. Public-repo runners are free, so the schedule does not consume
+  private-repo minutes. Dispatch with `tag=v1.20.5` (or a prerelease such as
   `tag=v1.20.5-pre2`) and `root_rev=<n>`; the run applies `patches/0001-…`
-  to a clean upstream checkout, builds and verifies the full APK, frees the
-  project build dir, builds the slim APK, runs the host regressions, and
-  publishes the `root-<tag>-r<n>` release with all 8 full APKs, the regular
-  arm64 slim APK, their `.sha256` sidecars and `sha256sums.txt` (marking it
-  `--prerelease` when upstream is a prerelease). The
-  30-minute schedule follows the newest published upstream release, including
-  prereleases, reuses the current patch revision `root.N` (only the upstream
-  version in front changes on an upstream release), and skips an upstream tag
-  that already has a release.
+  to a clean upstream checkout, runs host and source-tree regressions, builds
+  and verifies all 8 upstream Android matrix APKs, and publishes the
+  `root-<tag>-r<n>` release with those APKs, their `.sha256` sidecars and
+  `sha256sums.txt` (marking it `--prerelease` when upstream is a prerelease).
+  The 30-minute schedule follows the newest published upstream release,
+  including prereleases, reuses the current patch revision `root.N` (only the
+  upstream version in front changes on an upstream release), and skips an
+  upstream tag that already has a release.
   Required repo secrets: `ANDROID_KEYSTORE_BASE64`,
   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
-  (same debug key as below). Telegram delivery stays manual: download the
-  release, re-run `verify-apk.sh` on both files, send full and slim separately,
-  then record sizes/hashes here and tag `root.N`. Runner limits learned on
-  root.58: do not use `android-actions/setup-android` (it still tries to
-  install the retired `tools` package), free `work/*/build` before the slim
-  step (the 14 GB runner otherwise reports a truncated `libapp.so`), and pass
-  `GH_REPO` to `gh release` calls in `check` because that job has no checkout.
+  (the independent release key described below; missing any of them fails
+  the build). Telegram delivery stays manual: download the release, re-run
+  `verify-apk.sh` on the APKs to deliver, send files individually (Bot API
+  caps one document at 50 MiB), then record sizes/hashes here and tag
+  `root.N`. Runner notes learned on root.58: do not use
+  `android-actions/setup-android` (it still tries to install the retired
+  `tools` package), and pass `GH_REPO` to `gh release` calls in `check`
+  because that job has no checkout. root.103 removed the slim build; each
+  matrix job now builds exactly one variant.
 
 - `patches/0001-root-root-mode-patch-stack.patch` is a single cumulative
   patch (TUN(ROOT) + TUN2SOCKS + REDIRECT + the uidrange capture fix).
   `patches/0002-root-fakeip-dns-hijack.patch` is the root.4 fake-IP fix
   (DNS gating + `:15353`, TUN2SOCKS DNS DNAT, TUN IPv6 DNS, unique TUN
   names). `patches/0003-root-resolve-process-owner.patch` is the root.5
-  process-lookup fix. The full 67-patch stack was rebased onto
+  process-lookup fix. The full 72-patch stack (0001–0088) is based on
   appshubcc/Bettbox v1.20.5-pre2 (`0574c713`) and verified with
-  `git am --3way` on a fresh clone; the tree matches the rebased branch.
-  CI also applies the same stack to v1.20.5 stable (`1424c808`) for the
-  `1.20.5-root.101` build.
+  `git am --3way` on a clean v1.20.5-pre2 tree; CI also applies the same
+  stack to v1.20.5 stable (`1424c808`).
 - `helper/root-tun.c` is compiled by `scripts/build.sh` into
   `libbettbox-root-tunfd.so` for each selected ABI.
 - `vendor/<abi>/libhev-socks5-tunnel-cli.so`, `libhev-socks5-tproxy-cli.so`
@@ -60,41 +58,44 @@ rules and patch index, and `history/` for the 28 pre-import source commits.
   `armeabi-v7a` and `x86_64`; the universal APK packages all three sets.
 - CI builds the complete upstream Android matrix (8 variants: `android` and
   `android-standard` × `arm64-v8a`, `armeabi-v7a`, `x86_64`, `universal`)
-  in separate jobs, plus an arm64 slim APK for the regular flavor. APK names follow
-  upstream with the root revision segment:
+  in separate jobs. root.103 removed the arm64 slim package and its build
+  step; APK names follow upstream with the root revision segment:
   `Bettbox-<version>-root.<N>-android[-standard]-<abi>.apk`; the release
   also carries the per-APK `.sha256` sidecars and a `sha256sums.txt`.
-- Signing: the release APK uses the debug key at
-  `~/.config/.android/debug.keystore` (SHA-256
-  857b5056…1278b9, alias androiddebugkey, password "android").
-  Always inject it explicitly (`ANDROID_KEYSTORE_BASE64`); without it
-  `android/app/build.gradle.kts` falls back to the debug signing config,
-  which may use a different key and break in-place upgrades. Do not switch
-  keys or users must uninstall.
+- Signing: root.103 switched from the old debug key (cert SHA-256
+  `857b5056…1278b9`) to an independent 4096-bit RSA release key
+  (alias `bettbox-release`, certificate SHA-256
+  `d7602d9794a27dc7a7b0a7eec20f3a1099930d0dae5b3864f7385d621ba8201d`,
+  valid until 2054-05-12). The local keystore and password live outside the
+  repository under `~/.config/bettbox-release/`; the CI mirror stores them
+  only in the four `ANDROID_*` repository secrets. The private key and
+  password must never be committed or printed. `scripts/build.sh` and
+  `android/app/build.gradle.kts` have no debug-signing fallback: release
+  builds fail when any secret/keystore input is missing, and
+  `scripts/verify-apk.sh` rejects any certificate other than the release
+  certificate above. Because the certificate changed, `root.102` and older
+  builds cannot be upgraded in place; users must uninstall them first and
+  lose the app's local data.
 - Build:
   ```
   export PATH=/home/runner/tools/flutter-sdk/bin:$PATH \
     JAVA_HOME=/usr/lib/jvm/temurin-21-jdk-amd64 \
     ANDROID_HOME=/usr/local/lib/android/sdk \
     ANDROID_NDK=/usr/local/lib/android/sdk/ndk/28.2.13676358 \
-    XDG_CONFIG_HOME=/home/runner/.config \
-    ANDROID_KEYSTORE_BASE64="$(base64 -w0 /home/runner/.config/.android/debug.keystore)" \
-    ANDROID_KEYSTORE_PASSWORD=android \
-    ANDROID_KEY_ALIAS=androiddebugkey
-  ROOT_REV=<n> TAG=v1.20.4 CORE_VERSION=1.20.4 \
-    WORK=$PWD/work/redir DIST=$PWD/dist bash scripts/build.sh
+    ANDROID_KEYSTORE_BASE64="$(base64 -w0 ~/.config/bettbox-release/bettbox-release.jks)" \
+    ANDROID_KEYSTORE_PASSWORD="$(cat ~/.config/bettbox-release/keystore.password)" \
+    ANDROID_KEY_ALIAS=bettbox-release \
+    ANDROID_KEY_PASSWORD="$(cat ~/.config/bettbox-release/keystore.password)"
+  ROOT_REV=103 TAG=v1.20.5-pre2 CORE_VERSION=1.20.5-pre2 \
+    WORK=$PWD/work/Bettbox-v1.20.5-pre2 DIST=$PWD/dist bash scripts/build.sh
   ```
   Flutter must be 3.47.9 (Dart 3.13.7).
   Note: the `ANDROID_KEYSTORE_*` injection block writes `android/local.properties`
-  (fixed 2026-12-11; earlier it wrote the repo-root file, so it was ignored and
-  the build fell back to the debug signing config). It also removes its own
-  `storePassword`/`keyAlias`/`keyPassword` lines and starts on a fresh line
-  (fixed 2026-12-14; Flutter can leave the file without a trailing newline, so
-  a blind append glued `storePassword` onto the old value and Gradle rejected
-  the keystore password). With
-  `XDG_CONFIG_HOME=/home/runner/.config` the debug config resolves to the same
-  `~/.config/.android/debug.keystore`, so the resulting signature still matches
-  root.1/root.2 (verified: v2, SHA-256 857b5056…1278b9).
+  (fixed 2026-12-11; earlier it wrote the repo-root file, so it was ignored).
+  It also removes its own `storePassword`/`keyAlias`/`keyPassword` lines and
+  starts on a fresh line (fixed 2026-12-14; Flutter can leave the file without
+  a trailing newline, so a blind append glued `storePassword` onto the old
+  value and Gradle rejected the keystore password).
 - Patch stack: `scripts/build.sh` stores the sha256 of `patches/*.patch` in
   `.git/bettbox-root-applied` and resets the WORK tree to the upstream tag
   when the hash changes. A reused root.3 checkout can therefore not silently
@@ -104,13 +105,11 @@ rules and patch index, and `history/` for the 28 pre-import source commits.
   rejects the suspend point ("inside a critical section"). From such a
   non-suspending path use `RootPlugin.stopAsync()`; `RootPlugin.start()`
   joins the pending job before installing new rules.
-- Telegram size: `scripts/slim-apk.sh <full.apk> [out.apk]` performs the
-  50 MB reduction end to end (strip `lib/armeabi-v7a` + `lib/x86*`, since the
-  Flutter engine is arm64-only; `zipalign -P 16 -f 4`; re-sign with the same
-  debug key; verify signature/alignment/badging/size). Re-running it on the
-  root.22 full APK reproduced the delivered slim byte-for-byte (sha256
-  `1c4bf075…1b726`), so the manual steps above are scripted. It is safe to
-  re-run on every build.
+- Telegram size: root.103 removed `scripts/slim-apk.sh`; the regular
+  arm64-v8a matrix APK is ~49 MiB and fits the Bot API 50 MiB single-document
+  limit, while `standard` (~57 MiB) and `universal` (~115 MiB) exceed it.
+  Historical slim details for root.102 and earlier remain in their sections
+  below. Send multiple files one at a time, never as a media group.
 - Durability: `work/` is a disposable upstream checkout (~1.9 GB after a
   build). It is removed from the durable copy after delivery and recreated
   by `scripts/build.sh`; only `dist/` (artifacts) and the source of truth
@@ -2291,6 +2290,61 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   12:41:51 UTC 发送成功。两个 ~50 MiB APK 不能合并成相册
   （`sendMediaGroup` 总大小超限会返回 413），必须逐个
   `sendDocument`。
+
+## root.103 — 热重载/热切换清理、UID 0 DNS 与新 release 签名（2026-12-25）
+
+用户报告：
+
+- 分应用代理修改后热重载没有作用；
+- 未开系统代理却仍有代理残留，热切换似乎不干净；
+- 规则/全局模式下 Google Play 更新一直卡住等待，VPN 与全局模式正常；
+- slim 版本没有必要，签名不要再用默认签名。
+
+修复（补丁 0085–0088，共 72 个补丁 0001–0088）：
+
+- 0085 访问控制热重载：`VpnSetting.onUpdate` 在有效 ROOT 访问选择变化时
+  防抖 300 ms 调用 `scheduleRootAccessReload()`，不再等 `AccessView`
+  销毁；`sameRootSelection` 与 `RootCapturePolicy.sameEffectiveAccess`
+  只比较 helper 实际安装的规则（关闭开关时忽略模式和两份列表，启用时只
+  看当前模式的活动有序列表），排序、过滤、手动输入和非活动列表不触发。
+- 0086 热切换/停止清理：`VpnPlugin` 引入 `captureEpoch`、统一
+  `teardownRuntime()` 与绑定生命周期锁；切换或停止时无条件清理两个
+  service、解绑并释放 fd、`setHttpProxy(null)`，清理 watcher、通知、
+  helper 与 tether 残留；绑定超时/失败与过期 `onServiceConnected` 都会
+  解绑；`RootPlugin.takeTunFd()` 改用 `AtomicInteger` 原子取走；两个
+  service 的通知平台调用使用固定锁序
+  `notificationPlatformLock -> notificationLock`，并在停止时清理
+  wake lock、receiver 与待发速度通知。
+- 0087 release 签名：`android/app/build.gradle.kts` 仅在 release 构建且
+  keystore 与签名属性齐全时配置 release signingConfig，缺少时在
+  `taskGraph.whenReady` 直接失败，不回退 debug 签名；`scripts/build.sh`
+  强制 `ANDROID_KEYSTORE_BASE64` / 密码 / alias / key 密码。
+- 0088 UID 0 DNS：`helper/root-tun.c` 与 `tun2socks.sh` 在访问控制关闭
+  （`all`，全量捕获）时不再对 UID 0 的 DNS 加 `RETURN`，改为与捕获区间
+  一样添加 UDP/TCP :53 DNAT，并在 helper 内核 `-C` 校验与 `tun2socks.sh`
+  规则计数中包含 UID 0 区间；allow/deny 保持 UID 0 的 `RETURN`。
+- 新 release 签名：生成独立 4096-bit RSA keystore（alias
+  `bettbox-release`，证书 SHA-256
+  `d7602d9794a27dc7a7b0a7eec20f3a1099930d0dae5b3864f7385d621ba8201d`，
+  有效期至 2054-05-12），私钥与密码仅保存在本地
+  `~/.config/bettbox-release/` 与 CI 仓库 secrets；仓库不包含私钥。
+  旧版（root.102 及更早）证书不同，升级必须先卸载，本地数据会丢失。
+- 移除 `scripts/slim-apk.sh`、CI slim 构建步骤/资产与发布说明；只发布
+  上游 8 个 Android 变体 APK、同名 `.sha256` sidecar 与 `sha256sums.txt`。
+
+本地回归（2026-12-25）：
+
+- `test-root-capture-policy.sh`（96 项通过，覆盖 effective access、service
+  选择与切换 teardown 决策）、`test-root-access.sh`（含 allow/deny/all 与
+  UID 0 断言）、`test-root-dns6.sh`、`test-tun2socks-dns.sh` 均通过；
+- `test-tun2socks-batch.sh`（含 UID 0 规则计数与 DNAT 断言）、
+  `test-root-uid.sh`、`test-root-uid-lookup.sh`、`test-root-ipv6-failclose.sh`、
+  `test-tether-clients.sh`、`test-rule-batching.sh`、`test-stale-listener.sh`、
+  `test-tether-sysctl.sh`、`test-ndk-match.sh`、`test-hev-tproxy.sh`、
+  `test-hev-tunnel.sh`、`test-hev-tproxy-shape.sh` 均通过；
+- 补丁栈 0001–0088 在干净 v1.20.5-pre2（`0574c713`）与 v1.20.5
+  （`1424c808`）树 `git am --3way` 均通过；`bash -n` 与 `git diff --check`
+  通过。
 
 ## root.102 — 有界合并 UID 查询与非阻塞关闭（2026-12-20 / 2026-12-21）
 

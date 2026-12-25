@@ -1,0 +1,2504 @@
+From c04073f5373f943681a006f0e7546f2b1fc68e56 Mon Sep 17 00:00:00 2001
+From: rt3344 <369265147+rt3344@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:06:46 +0000
+Subject: [PATCH 86/88] root: tear down hot switches and services cleanly
+
+Switching between VpnService and ROOT capture, stopping, or losing a service
+binding left old capture helpers, service bindings, notification callbacks
+and system proxy properties behind. Track a capture epoch so a late start or
+binding cannot resurrect a stopped session, always unbind and stop both
+services on teardown, release stale onServiceConnected/onServiceDisconnected
+callbacks, and close owned TUN fds exactly once (RootPlugin.takeTunFd is now
+atomic).
+
+Serialize foreground/notification platform calls with stop() using a fixed
+notificationPlatformLock -> notificationLock order and keep platform calls
+outside the state lock. BettboxVpnService always sets the HTTP proxy builder
+property, clearing it with setHttpProxy(null) when systemProxy is off, and
+both services clean up wake locks, receivers, helpers and pending speed
+updates when stopped.
+---
+ .../com/appshub/bettbox/plugins/RootPlugin.kt |  25 +-
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 877 +++++++++++++-----
+ .../bettbox/services/BettboxService.kt        | 395 +++++---
+ .../bettbox/services/BettboxVpnService.kt     | 509 ++++++----
+ 4 files changed, 1299 insertions(+), 507 deletions(-)
+
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+index 01edbbde..4099529d 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
+@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
+ import java.io.File
+ import java.net.NetworkInterface
+ import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicInteger
+ 
+ /**
+  * Android root capture supervisor.
+@@ -130,8 +131,7 @@ object RootPlugin {
+     @Volatile
+     private var tunMode = false
+ 
+-    @Volatile
+-    private var tunFd = 0
++    private val tunFd = AtomicInteger(0)
+ 
+     @Volatile
+     private var tunHelper: java.lang.Process? = null
+@@ -225,17 +225,16 @@ object RootPlugin {
+         }
+     }
+ 
+-    /** Descriptor handed to [Core.startTun]; 0 means "no root TUN". */
+-    fun takeTunFd(): Int = tunFd
++    /**
++     * Atomically takes ownership of the root TUN descriptor. Afterwards the
++     * plugin no longer records it, so teardown cannot close the same fd a
++     * second time and a repeated take returns 0.
++     */
++    fun takeTunFd(): Int = tunFd.getAndSet(0)
+ 
+     fun isSupported(options: VpnOptions): Boolean = options.rootMode &&
+         (options.rootModeType == null ||
+-            options.rootModeType == "tun2socks" ||
+-            options.rootModeType == "tun" ||
+-            options.rootModeType == "redir" ||
+-            options.rootModeType == "tproxy" ||
+-            options.rootModeType == "hybrid" ||
+-            options.rootModeType == "bpf2socks")
++            RootCapturePolicy.isKnownBackend(options.rootModeType))
+ 
+     suspend fun start(options: VpnOptions): Boolean = withContext(Dispatchers.IO) {
+         if (!options.rootMode) {
+@@ -276,7 +275,7 @@ object RootPlugin {
+             ),
+         )
+ 
+-        return when (options.rootModeType ?: "tun2socks") {
++        return when (options.rootModeType ?: RootCapturePolicy.DEFAULT_BACKEND) {
+             "tun" -> startTun(options)
+             "redir" -> startRedir(options)
+             "tproxy" -> startTproxy(options)
+@@ -832,7 +831,7 @@ object RootPlugin {
+                 -1
+             }
+             if (fd >= 0) {
+-                tunFd = fd
++                tunFd.set(fd)
+                 tunMode = true
+                 running = true
+                 Log.i(TAG, "Received root TUN descriptor: $fd")
+@@ -1888,7 +1887,7 @@ object RootPlugin {
+         pidFile.delete()
+         runCatching { tunServer?.close() }
+         tunServer = null
+-        tunFd = 0
++        tunFd.set(0)
+         tunMode = false
+     }
+ 
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+index 4374e2d9..7582ec81 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
+@@ -14,6 +14,7 @@ import android.os.Build
+ import android.os.Handler
+ import android.os.IBinder
+ import android.os.Looper
++import android.os.ParcelFileDescriptor
+ import android.os.PowerManager
+ import android.os.SystemClock
+ import android.telephony.SubscriptionManager
+@@ -29,6 +30,7 @@ import com.appshub.bettbox.extensions.asSocketAddressText
+ import com.appshub.bettbox.extensions.resolveDns
+ import com.appshub.bettbox.extensions.trafficSpeedInfo
+ import com.appshub.bettbox.models.AccessControl
++import com.appshub.bettbox.models.AccessControlMode
+ import com.appshub.bettbox.models.StartForegroundParams
+ import com.appshub.bettbox.models.VpnOptions
+ import com.appshub.bettbox.modules.SmartAutoStop
+@@ -36,6 +38,7 @@ import com.appshub.bettbox.modules.SuspendModule
+ import com.appshub.bettbox.services.BaseServiceInterface
+ import com.appshub.bettbox.services.BettboxService
+ import com.appshub.bettbox.services.BettboxVpnService
++import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.Dispatchers
+@@ -55,6 +58,7 @@ import java.net.Inet6Address
+ import java.net.InetSocketAddress
+ import java.util.concurrent.ConcurrentHashMap
+ import java.util.concurrent.atomic.AtomicBoolean
++import java.util.concurrent.atomic.AtomicLong
+ import kotlin.concurrent.withLock
+ 
+ data object VpnPlugin {
+@@ -101,6 +105,29 @@ data object VpnPlugin {
+     @Volatile
+     private var isBind = false
+     private val isBinding = AtomicBoolean(false)
++    /** Guards bindService/unbindService so a timed-out bind cannot register late. */
++    private val connectionLock = Any()
++    /** True once Android holds a service registration for [connection]. */
++    private val bindRegistered = AtomicBoolean(false)
++
++    /** Invalidates capture starts that raced with a stop or mode switch. */
++    private val captureEpoch = AtomicLong(0)
++
++    /** True between a start/resume request and its completion or stop. */
++    @Volatile
++    private var startRequested = false
++    @Volatile
++    private var pendingAllowFallback = false
++    @Volatile
++    private var pendingSmartResume = false
++    @Volatile
++    private var awaitingVpnPermission = false
++
++    private var startJob: Job? = null
++    private var stoppingRetryJob: Job? = null
++    private var foregroundJob: Job? = null
++    private var stopLockJob: Job? = null
++    private var callbackReleaseJob: Job? = null
+ 
+     val isConnecting: Boolean get() = isBinding.get() || bettBoxService != null
+ 
+@@ -134,30 +161,208 @@ data object VpnPlugin {
+     private var bindTimeoutJob: Job? = null
+     private val networkCallbackRegistered = AtomicBoolean(false)
+ 
++    private fun desiredServiceClassFor(vpnOptions: VpnOptions?): Class<*> =
++        when (RootCapturePolicy.serviceKind(
++            vpnOptions?.enable == true,
++            vpnOptions?.rootMode == true,
++        )) {
++            RootCapturePolicy.ServiceKind.VPN -> BettboxVpnService::class.java
++            RootCapturePolicy.ServiceKind.CORE -> BettboxService::class.java
++        }
++
++    private fun desiredServiceClass(): Class<*> = desiredServiceClassFor(options)
++
++    /** Cancels every delayed or periodic job owned by the current session. */
++    private fun cancelSessionJobs(cancelStart: Boolean) {
++        rootNetworkCheckJob?.cancel()
++        rootNetworkCheckJob = null
++        rootWatchdogJob?.cancel()
++        rootWatchdogJob = null
++        rootRecoveryTried.clear()
++        stoppingRetryJob?.cancel()
++        stoppingRetryJob = null
++        bindTimeoutJob?.cancel()
++        bindTimeoutJob = null
++        foregroundJob?.cancel()
++        foregroundJob = null
++        callbackReleaseJob?.cancel()
++        callbackReleaseJob = null
++        stopSpeedTicker()
++        if (cancelStart) {
++            startJob?.cancel()
++            startJob = null
++        }
++    }
++
++    /**
++     * Stops and detaches the bound service, then asks Android to tear down
++     * both service classes. Both are requested even when only one is bound:
++     * a previous mode's VpnService must never survive a switch to ROOT (and
++     * vice versa), otherwise its established fd keeps the VPN alive.
++     */
++    private fun releaseBoundService() {
++        bindTimeoutJob?.cancel()
++        bindTimeoutJob = null
++        val service = bettBoxService
++        bettBoxService = null
++        synchronized(connectionLock) {
++            val wasBound = isBind || bindRegistered.getAndSet(false) ||
++                service != null || isBinding.getAndSet(false)
++            isBind = false
++            if (wasBound) {
++                runCatching {
++                    BettboxApplication.getAppContext().unbindService(connection)
++                }.onFailure {
++                    android.util.Log.e("VpnPlugin", "unbindService error: ${it.message}")
++                }
++            }
++        }
++        runCatching { service?.stop() }
++            .onFailure { android.util.Log.e("VpnPlugin", "service stop error: ${it.message}") }
++        stopServices()
++    }
++
++    private fun stopServices() {
++        val context = BettboxApplication.getAppContext()
++        runCatching { context.stopService(Intent(context, BettboxVpnService::class.java)) }
++            .onFailure { android.util.Log.e("VpnPlugin", "stop VpnService error: ${it.message}") }
++        runCatching { context.stopService(Intent(context, BettboxService::class.java)) }
++            .onFailure { android.util.Log.e("VpnPlugin", "stop core service error: ${it.message}") }
++    }
++
++    private fun clearPendingNotificationState() {
++        (bettBoxService as? BettboxService)?.clearPendingNotificationSpeed()
++        (bettBoxService as? BettboxVpnService)?.clearPendingNotificationSpeed()
++    }
++
++    /**
++     * Tears down every capture layer, helper and service binding for a full
++     * stop or mode switch. Safe to call repeatedly.
++     */
++    private fun teardownRuntime() {
++        stopSpeedTicker()
++        rootNetworkCheckJob?.cancel()
++        rootNetworkCheckJob = null
++        rootWatchdogJob?.cancel()
++        rootWatchdogJob = null
++        rootRecoveryTried.clear()
++        suspendModule?.uninstall()
++        suspendModule = null
++        clearPendingNotificationState()
++        if (options?.rootMode == true || RootPlugin.isRunning()) {
++            RootPlugin.stopAsync()
++        }
++        Core.stopTun()
++        RootUidResolver.stop()
++        releaseBoundService()
++        runCatching {
++            BettboxApplication.getAppContext()
++                .getSystemService(android.app.NotificationManager::class.java)
++                ?.cancel(GlobalState.NOTIFICATION_ID)
++        }.onFailure {
++            android.util.Log.e("VpnPlugin", "cancel notification error: ${it.message}")
++        }
++    }
++
++    private fun closeOwnedFd(fd: Int) {
++        if (fd <= 0) return
++        runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
++            .onFailure {
++                android.util.Log.e("VpnPlugin", "close fd $fd failed: ${it.message}")
++            }
++    }
++
++    private fun clearPendingStart() {
++        startRequested = false
++        pendingAllowFallback = false
++        pendingSmartResume = false
++    }
++
++    private fun connectionFailed(reason: String, notifyFailed: Boolean = true) {
++        val pending = startRequested || awaitingVpnPermission
++        val wasActive = GlobalState.currentRunState == RunState.START ||
++            GlobalState.currentRunState == RunState.PENDING
++        clearPendingStart()
++        awaitingVpnPermission = false
++        captureEpoch.incrementAndGet()
++        cancelSessionJobs(cancelStart = true)
++        ServicePlugin.appError("VpnPlugin", reason)
++        teardownRuntime()
++        if (wasActive) {
++            GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
++            ServicePlugin.notifyRunStateChanged(RunState.STOP)
++        }
++        if (notifyFailed && (wasActive || pending)) {
++            ServicePlugin.notifyVpnStartFailed()
++        }
++        scheduleCallbackRelease()
++    }
++
+     private val connection = object : ServiceConnection {
+         override fun onServiceConnected(className: ComponentName, service: IBinder) {
++            // A connection that arrives after releaseBoundService() already
++            // detached and stopped both services belongs to no live start.
++            if (!isBinding.get() && !startRequested &&
++                GlobalState.currentRunState != RunState.START
++            ) {
++                synchronized(connectionLock) {
++                    if (isBind || bindRegistered.getAndSet(false)) {
++                        runCatching {
++                            BettboxApplication.getAppContext().unbindService(connection)
++                        }.onFailure {
++                            android.util.Log.e(
++                                "VpnPlugin",
++                                "unbind stale connection error: ${it.message}"
++                            )
++                        }
++                    }
++                    isBind = false
++                    isBinding.set(false)
++                }
++                return
++            }
+             bindTimeoutJob?.cancel()
+             bindTimeoutJob = null
+-            isBind = true
+-            isBinding.set(false)
+-            bettBoxService = when (service) {
++            synchronized(connectionLock) {
++                isBind = true
++                bindRegistered.set(true)
++                isBinding.set(false)
++            }
++            val resolved = when (service) {
+                 is BettboxVpnService.LocalBinder -> service.getService()
+                 is BettboxService.LocalBinder -> service.getService()
+-                else -> throw Exception("invalid binder")
++                else -> null
++            }
++            if (resolved == null || resolved.javaClass != desiredServiceClass()) {
++                connectionFailed("Unexpected service binding: ${service.javaClass.name}")
++                return
++            }
++            bettBoxService = resolved
++            // A stop or a mode switch can win while bindService is in flight;
++            // a late connection must not restart the proxy or keep a stale
++            // VpnService bound.
++            if ((startRequested || GlobalState.currentRunState == RunState.START) &&
++                desiredServiceClassFor(options) == resolved.javaClass
++            ) {
++                handleStartService()
++            } else {
++                releaseBoundService()
+             }
+-            handleStartService()
+         }
+ 
+         override fun onServiceDisconnected(arg: ComponentName) {
+-            isBind = false
++            // releaseBoundService clears these before unbinding; a late
++            // disconnect callback must not tear down a newer connection.
++            if (bettBoxService == null && !isBind && !bindRegistered.get()) return
+             isBinding.set(false)
+             bettBoxService = null
+-            if (GlobalState.currentRunState == RunState.START) {
+-                ServicePlugin.appWarn("VpnPlugin", "Service disconnected while running")
+-                GlobalState.updateRunState(RunState.STOP)
+-                ServicePlugin.notifyVpnStartFailed()
+-                ServicePlugin.notifyRunStateChanged(RunState.STOP)
+-            }
++            val pending = startRequested ||
++                GlobalState.currentRunState == RunState.START ||
++                GlobalState.currentRunState == RunState.PENDING
++            ServicePlugin.appWarn("VpnPlugin", "Service disconnected")
++            // Keep isBind true so the release path unbinds the dead
++            // connection instead of leaking it until process death.
++            connectionFailed("Service disconnected", notifyFailed = pending)
+         }
+     }
+ 
+@@ -312,12 +517,52 @@ data object VpnPlugin {
+     }
+ 
+     fun handleStart(options: VpnOptions): Boolean {
+-        onUpdateNetwork()
+-        if (options.enable != this.options?.enable || options.rootMode != this.options?.rootMode) {
+-            this.bettBoxService = null
++        val previous = this.options
++        val modeChanged = RootCapturePolicy.transitionNeedsTeardown(
++            previous?.enable,
++            previous?.rootMode,
++            options.enable,
++            options.rootMode,
++        )
++        if (modeChanged) {
++            // Switching between the system VPN and ROOT capture changes both
++            // the service class and who owns the datapath. Tear the old one
++            // down completely before binding the new service; rebinding over
++            // a live VpnService would leave its fd and system proxy behind.
++            captureEpoch.incrementAndGet()
++            clearPendingStart()
++            cancelSessionJobs(cancelStart = true)
++            GlobalState.runLock.withLock {
++                GlobalState.isSmartStopped = false
++                GlobalState.smartStopOverride = false
++                GlobalState.updateIsStopping(false)
++                if (GlobalState.currentRunState == RunState.START ||
++                    GlobalState.currentRunState == RunState.PENDING
++                ) {
++                    GlobalState.updateRunState(RunState.STOP)
++                }
++            }
++            teardownRuntime()
++        } else if (GlobalState.currentRunState != RunState.START && !isBinding.get()) {
++            // A fresh start after a stop or failure invalidates any older
++            // start attempt. While already running, handleStart only refreshes
++            // the notification and must not cancel the live capture.
++            captureEpoch.incrementAndGet()
++            clearPendingStart()
++            startJob?.cancel()
++            startJob = null
+         }
+         this.options = options
++        awaitingVpnPermission = false
++        onUpdateNetwork()
+ 
++        val existing = bettBoxService
++        if (existing != null && existing.javaClass != desiredServiceClass()) {
++            releaseBoundService()
++        }
++        startRequested = true
++        pendingAllowFallback = false
++        pendingSmartResume = false
+         handleStartService()
+         return true
+     }
+@@ -696,18 +941,7 @@ data object VpnPlugin {
+             }
+         }
+ 
+-        ServicePlugin.appError(
+-            "VpnPlugin",
+-            "Root capture recovery failed, stopping proxy",
+-        )
+-        Core.stopTun()
+-        RootUidResolver.stop()
+-        RootPlugin.stop()
+-        GlobalState.runLock.withLock {
+-            GlobalState.updateRunState(RunState.STOP)
+-        }
+-        ServicePlugin.notifyRunStateChanged(RunState.STOP)
+-        ServicePlugin.notifyVpnStartFailed()
++        stopBrokenCapture("Root capture recovery failed, stopping proxy")
+         false
+     }
+ 
+@@ -748,6 +982,8 @@ data object VpnPlugin {
+ 
+         try {
+             bettBoxService?.startForeground()
++        } catch (e: CancellationException) {
++            throw e
+         } catch (e: Exception) {
+             android.util.Log.e("VpnPlugin", "startForeground error: ${e.message}")
+         }
+@@ -810,14 +1046,16 @@ data object VpnPlugin {
+     }
+ 
+     private suspend fun applyNotificationSpeed(profileName: String, speedInfo: String) {
+-        runCatching {
++        try {
+             when (val service = bettBoxService) {
+                 is BettboxVpnService -> service.updateNotificationSpeed(profileName, speedInfo)
+                 is BettboxService -> service.updateNotificationSpeed(profileName, speedInfo)
+                 else -> Unit
+             }
+-        }.onFailure {
+-            android.util.Log.e("VpnPlugin", "updateNotificationSpeed error: ${it.message}")
++        } catch (e: CancellationException) {
++            throw e
++        } catch (e: Exception) {
++            android.util.Log.e("VpnPlugin", "updateNotificationSpeed error: ${e.message}")
+         }
+     }
+ 
+@@ -830,14 +1068,16 @@ data object VpnPlugin {
+     fun restoreNotification() {
+         stopSpeedTicker()
+         scope.launch {
+-            runCatching {
++            try {
+                 when (val service = bettBoxService) {
+                     is BettboxVpnService -> service.restoreNotification()
+                     is BettboxService -> service.restoreNotification()
+                     else -> Unit
+                 }
+-            }.onFailure {
+-                android.util.Log.e("VpnPlugin", "restoreNotification error: ${it.message}")
++            } catch (e: CancellationException) {
++                throw e
++            } catch (e: Exception) {
++                android.util.Log.e("VpnPlugin", "restoreNotification error: ${e.message}")
+             }
+         }
+     }
+@@ -862,39 +1102,62 @@ data object VpnPlugin {
+     private fun handleStartService() {
+         if (GlobalState.isCurrentlyStopping()) {
+             android.util.Log.w("VpnPlugin", "VPN is in stopping state, delay start request")
+-            scope.launch {
++            stoppingRetryJob?.cancel()
++            val epoch = captureEpoch.get()
++            stoppingRetryJob = scope.launch {
+                 repeat(10) {
+                     delay(100)
++                    if (epoch != captureEpoch.get()) return@launch
+                     if (!GlobalState.isCurrentlyStopping()) {
+                         handleStartService()
+                         return@launch
+                     }
+                 }
+-                GlobalState.updateRunState(RunState.STOP)
++                if (epoch != captureEpoch.get()) return@launch
++                clearPendingStart()
++                ServicePlugin.appError("VpnPlugin", "Start failed: stop lock did not clear")
++                GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
++                ServicePlugin.notifyRunStateChanged(RunState.STOP)
+                 ServicePlugin.notifyVpnStartFailed()
+             }
+             return
+         }
+         if (bettBoxService == null) {
+-            bindService()
++            if (startRequested || GlobalState.currentRunState == RunState.START) {
++                bindService()
++            }
++            return
++        }
++        if (GlobalState.currentRunState == RunState.START && !pendingSmartResume) {
++            android.util.Log.d("VpnPlugin", "Service already running, refreshing notification")
++            clearPendingStart()
++            scope.launch { startForeground() }
++            return
++        }
++        if (!startRequested) {
+             return
+         }
+ 
+-        scope.launch {
++        val epoch = captureEpoch.get()
++        val allowFallback = pendingAllowFallback
++        val smartResume = pendingSmartResume
++        startJob?.cancel()
++        startJob = scope.launch {
+             try {
+                 val currentOptions = options
++                if (currentOptions == null) {
++                    if (epoch == captureEpoch.get()) {
++                        cleanupFailedStart(notifyStartFailed = true)
++                    }
++                    return@launch
++                }
+                 var wasSmartStopped = false
+                 val startAllowed = GlobalState.runLock.withLock {
++                    if (epoch != captureEpoch.get()) return@withLock false
+                     if (GlobalState.currentRunState == RunState.START) {
+-                        android.util.Log.d("VpnPlugin", "Service already running, refreshing notification")
+                         scope.launch { startForeground() }
+                         return@withLock false
+                     }
+-                    if (currentOptions == null) {
+-                        ServicePlugin.appError("VpnPlugin", "Start failed, no options")
+-                        GlobalState.updateRunState(RunState.STOP)
+-                        return@withLock false
+-                    }
+                     wasSmartStopped = GlobalState.isSmartStopped
+                     GlobalState.isSmartStopped = false
+                     GlobalState.smartStopOverride = wasSmartStopped
+@@ -902,74 +1165,187 @@ data object VpnPlugin {
+                     lastStartForegroundParams = null
+                     true
+                 }
+-
+-                if (!startAllowed || currentOptions == null) return@launch
++                if (!startAllowed) return@launch
+ 
+                 val started = performStartCore(
+                     currentOptions,
+                     retry = true,
+                     notifyOnFailure = true,
++                    allowFallback = allowFallback,
++                    epoch = epoch,
+                 )
+-                if (!started) return@launch
++                if (epoch != captureEpoch.get()) {
++                    // A stop or mode switch won while start was in flight.
++                    // Anything it managed to install belongs to the old
++                    // generation and must not survive.
++                    if (started) {
++                        Core.stopTun()
++                        RootUidResolver.stop()
++                        RootPlugin.stopAsync()
++                        releaseBoundService()
++                    }
++                    return@launch
++                }
++                if (!started) {
++                    if (!awaitingVpnPermission) {
++                        cleanupFailedStart(notifyStartFailed = true)
++                    }
++                    return@launch
++                }
+                 requestSmartAutoStopCheck()
+                 if (wasSmartStopped) {
++                    withContext(Dispatchers.Main) {
++                        Toast.makeText(
++                            BettboxApplication.getAppContext(),
++                            "Bettbox Connected",
++                            Toast.LENGTH_SHORT,
++                        ).show()
++                    }
+                     ServicePlugin.notifyNetworkChanged()
+                 }
++            } catch (e: CancellationException) {
++                throw e
+             } catch (e: Exception) {
+-                ServicePlugin.appError("VpnPlugin", "Start failed: ${e.message}")
+-                GlobalState.updateRunState(RunState.STOP)
++                if (epoch == captureEpoch.get()) {
++                    ServicePlugin.appError("VpnPlugin", "Start failed: ${e.message}")
++                    cleanupFailedStart(notifyStartFailed = true)
++                }
++            } finally {
++                if (epoch == captureEpoch.get()) {
++                    clearPendingStart()
++                }
+             }
+         }
+     }
+ 
++    /**
++     * Removes the half-started service/core/capture after performStartCore
++     * reports failure. The bound service is detached and both service
++     * classes are stopped so no foreground notification, wake lock, speed
++     * ticker or stale VpnService outlives a failed start.
++     */
++    private fun cleanupFailedStart(notifyStartFailed: Boolean) {
++        if (awaitingVpnPermission) return
++        clearPendingStart()
++        captureEpoch.incrementAndGet()
++        cancelSessionJobs(cancelStart = false)
++        teardownRuntime()
++        GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
++        ServicePlugin.notifyRunStateChanged(RunState.STOP)
++        if (notifyStartFailed) ServicePlugin.notifyVpnStartFailed()
++        scheduleCallbackRelease()
++    }
++
++    /** Terminates a running proxy whose capture could not be restored. */
++    private fun stopBrokenCapture(message: String, notifyStartFailed: Boolean = true) {
++        ServicePlugin.appError("VpnPlugin", message)
++        captureEpoch.incrementAndGet()
++        clearPendingStart()
++        awaitingVpnPermission = false
++        cancelSessionJobs(cancelStart = true)
++        teardownRuntime()
++        GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
++        ServicePlugin.notifyRunStateChanged(RunState.STOP)
++        if (notifyStartFailed) ServicePlugin.notifyVpnStartFailed()
++        scheduleCallbackRelease()
++    }
++
++    private fun scheduleCallbackRelease(epoch: Long = captureEpoch.get()) {
++        callbackReleaseJob?.cancel()
++        callbackReleaseJob = scope.launch {
++            delay(500)
++            if (epoch != captureEpoch.get()) return@launch
++            withContext(Dispatchers.Main) { releaseIdleNetworkCallback() }
++            callbackReleaseJob = null
++        }
++    }
++
++    private fun scheduleStopCleanup() {
++        // The stop lock must clear even if a new start bumps the capture
++        // epoch while it is pending; otherwise startService would spin
++        // against isCurrentlyStopping(). Keep it independent of the epoch-
++        // guarded callback release so a later stop cannot cancel this timer.
++        stopLockJob?.cancel()
++        stopLockJob = scope.launch {
++            delay(300)
++            GlobalState.updateIsStopping(false)
++            stopLockJob = null
++        }
++        scheduleCallbackRelease(captureEpoch.get())
++    }
++
+     private suspend fun performStartCore(
+         currentOptions: VpnOptions,
+         retry: Boolean,
+         notifyOnFailure: Boolean,
+         allowFallback: Boolean = false,
++        epoch: Long = captureEpoch.get(),
+     ): Boolean {
+         resumeCore()
++        if (epoch != captureEpoch.get()) return false
+         var fd: Int? = 0
++        val service = bettBoxService
++        if (service == null) {
++            ServicePlugin.appError("VpnPlugin", "Start failed: no bound service")
++            GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
++            if (notifyOnFailure) ServicePlugin.notifyVpnStartFailed()
++            return false
++        }
+         try {
+-            fd = bettBoxService?.start(currentOptions)
++            fd = service.start(currentOptions)
++        } catch (e: CancellationException) {
++            throw e
+         } catch (e: Exception) {
+             android.util.Log.e("VpnPlugin", "First start attempt failed: ${e.message}")
+         }
+-
++        if (epoch != captureEpoch.get()) {
++            closeOwnedFd(fd ?: 0)
++            return false
++        }
+ 
+         if (!currentOptions.rootMode && currentOptions.enable && (fd == null || fd <= 0)) {
+             val prepareIntent = runCatching {
+                 android.net.VpnService.prepare(BettboxApplication.getAppContext())
+             }.getOrNull()
+             if (prepareIntent != null) {
+-                var wasBound = false
+                 val shouldHandle = GlobalState.runLock.withLock {
+-                    if (GlobalState.currentRunState != RunState.START) {
++                    if (GlobalState.currentRunState != RunState.START ||
++                        epoch != captureEpoch.get()
++                    ) {
+                         false
+                     } else {
+                         GlobalState.updateRunState(RunState.STOP)
+-                        wasBound = isBind
+-                        isBind = false
+-                        bettBoxService = null
+                         true
+                     }
+                 }
+-                if (wasBound) {
+-                    runCatching {
+-                        BettboxApplication.getAppContext().unbindService(connection)
+-                    }.onFailure {
+-                        android.util.Log.e("VpnPlugin", "unbindService error: ${it.message}")
+-                    }
+-                }
+                 if (!shouldHandle) return false
++                // VpnService.prepare fails while any VPN is established, so
++                // detach and stop the old service before asking the user.
++                releaseBoundService()
+                 val appPlugin = if (notifyOnFailure) GlobalState.getCurrentAppPlugin() else null
+                 if (appPlugin != null) {
++                    awaitingVpnPermission = true
++                    val permissionEpoch = captureEpoch.incrementAndGet()
+                     withContext(Dispatchers.Main) {
+                         appPlugin.requestVpnPermission {
++                            awaitingVpnPermission = false
++                            if (permissionEpoch != captureEpoch.get()) return@requestVpnPermission
+                             val granted = runCatching {
+                                 android.net.VpnService.prepare(BettboxApplication.getAppContext())
+                             }.getOrNull() == null
+-                            if (granted) handleStartService() else ServicePlugin.notifyVpnStartFailed()
++                            if (granted) {
++                                startRequested = true
++                                pendingAllowFallback = allowFallback
++                                pendingSmartResume = false
++                                handleStartService()
++                            } else {
++                                clearPendingStart()
++                                GlobalState.runLock.withLock {
++                                    GlobalState.updateRunState(RunState.STOP)
++                                }
++                                ServicePlugin.notifyRunStateChanged(RunState.STOP)
++                                ServicePlugin.notifyVpnStartFailed()
++                            }
+                         }
+                     }
+                     return false
+@@ -986,13 +1362,20 @@ data object VpnPlugin {
+             if (retry) {
+                 android.util.Log.w("VpnPlugin", "VPN establish failed, retrying...")
+                 delay(300)
++                if (epoch != captureEpoch.get()) return false
+                 try {
+                     fd = bettBoxService?.start(currentOptions)
++                } catch (e: CancellationException) {
++                    throw e
+                 } catch (e: Exception) {
+                     android.util.Log.e("VpnPlugin", "Retry start failed: ${e.message}")
+                 }
+             }
+         }
++        if (epoch != captureEpoch.get()) {
++            closeOwnedFd(fd ?: 0)
++            return false
++        }
+ 
+         if (fd == null || (!currentOptions.rootMode && currentOptions.enable && fd <= 0)) {
+             ServicePlugin.appError("VpnPlugin", "Establish VPN failed after retry")
+@@ -1032,6 +1415,7 @@ data object VpnPlugin {
+                 preferred,
+                 allowFallback,
+             ).withIndex()) {
++                if (epoch != captureEpoch.get()) break
+                 if (index > 0) {
+                     ServicePlugin.appWarn(
+                         "VpnPlugin",
+@@ -1041,6 +1425,8 @@ data object VpnPlugin {
+                 }
+                 rootStarted = try {
+                     RootPlugin.start(currentOptions.copy(rootModeType = backend))
++                } catch (e: CancellationException) {
++                    throw e
+                 } catch (e: Exception) {
+                     android.util.Log.e(
+                         "VpnPlugin",
+@@ -1053,8 +1439,15 @@ data object VpnPlugin {
+                     break
+                 }
+             }
++            if (epoch != captureEpoch.get()) {
++                RootPlugin.stopAsync()
++                closeOwnedFd(RootPlugin.takeTunFd())
++                closeOwnedFd(fd ?: 0)
++                return false
++            }
+             if (!rootStarted) {
+                 RootPlugin.stop()
++                closeOwnedFd(fd ?: 0)
+                 ServicePlugin.appError(
+                     "VpnPlugin",
+                     if (allowFallback) {
+@@ -1081,14 +1474,20 @@ data object VpnPlugin {
+         }
+ 
+         val canStart = GlobalState.runLock.withLock {
+-            if (GlobalState.currentRunState != RunState.START) {
++            if (GlobalState.currentRunState != RunState.START ||
++                epoch != captureEpoch.get()
++            ) {
+                 // Stop without suspending; RootPlugin serializes the cleanup.
+                 if (currentOptions.rootMode) RootPlugin.stopAsync()
+-                bettBoxService?.stop()
+-                false
+-            } else true
++                return@withLock false
++            }
++            true
++        }
++        if (!canStart) {
++            closeOwnedFd(fd ?: 0)
++            if (currentOptions.rootMode) closeOwnedFd(RootPlugin.takeTunFd())
++            return false
+         }
+-        if (!canStart) return false
+ 
+         if (currentOptions.rootMode &&
+             RootCapturePolicy.needsUidResolver(
+@@ -1102,14 +1501,30 @@ data object VpnPlugin {
+             RootUidResolver.ensureStarted(BettboxApplication.getAppContext())
+         }
+ 
++        if (epoch != captureEpoch.get()) {
++            RootUidResolver.stop()
++            if (currentOptions.rootMode) RootPlugin.stopAsync()
++            closeOwnedFd(fd ?: 0)
++            if (currentOptions.rootMode) closeOwnedFd(RootPlugin.takeTunFd())
++            return false
++        }
+         tunStartedAt = SystemClock.elapsedRealtime()
+         val rootTunFd = if (currentOptions.rootMode) RootPlugin.takeTunFd() else 0
+-        val tunStarted = com.appshub.bettbox.core.Core.startTun(
+-            fd = if (currentOptions.rootMode) rootTunFd else fd ?: 0,
+-            protect = this@VpnPlugin::protect,
+-            resolverProcess = this@VpnPlugin::resolverProcess,
+-        )
++        val coreFd = if (currentOptions.rootMode) rootTunFd else fd ?: 0
++        val tunStarted = runCatching {
++            com.appshub.bettbox.core.Core.startTun(
++                fd = coreFd,
++                protect = this@VpnPlugin::protect,
++                resolverProcess = this@VpnPlugin::resolverProcess,
++            )
++        }.getOrElse {
++            android.util.Log.e("VpnPlugin", "Start TUN error: ${it.message}")
++            false
++        }
+         if (!tunStarted) {
++            // A failed startTun leaves ownership of a caller-provided fd with
++            // us; close it so a failed start cannot retain the VPN/system proxy.
++            closeOwnedFd(coreFd)
+             RootUidResolver.stop()
+             if (currentOptions.rootMode) RootPlugin.stop()
+             ServicePlugin.appError("VpnPlugin", "Start TUN failed")
+@@ -1133,6 +1548,8 @@ data object VpnPlugin {
+         if (currentOptions.rootMode && RootPlugin.isTunMode()) {
+             val rootReady = try {
+                 RootPlugin.activate()
++            } catch (e: CancellationException) {
++                throw e
+             } catch (e: Exception) {
+                 android.util.Log.e("VpnPlugin", "Root TUN activate error: ${e.message}")
+                 false
+@@ -1151,7 +1568,9 @@ data object VpnPlugin {
+         }
+ 
+         val started = GlobalState.runLock.withLock {
+-            if (GlobalState.currentRunState != RunState.START) {
++            if (GlobalState.currentRunState != RunState.START ||
++                epoch != captureEpoch.get()
++            ) {
+                 Core.stopTun()
+                 RootUidResolver.stop()
+                 if (currentOptions.rootMode) RootPlugin.stopAsync()
+@@ -1174,6 +1593,8 @@ data object VpnPlugin {
+             // own TPROXY listener. A failure must not take the VPN down.
+             try {
+                 RootPlugin.startTether(currentOptions)
++            } catch (e: CancellationException) {
++                throw e
+             } catch (e: Exception) {
+                 ServicePlugin.appWarn(
+                     "VpnPlugin",
+@@ -1242,7 +1663,7 @@ data object VpnPlugin {
+         // the hint always wins. TUN, REDIRECT, the hybrid TCP half and the
+         // TPROXY IPv4 TCP path keep the original client tuple; those are
+         // resolved from the root /proc/net map instead.
+-        val rootType = options?.rootModeType ?: "tun2socks"
++        val rootType = options?.rootModeType ?: RootCapturePolicy.DEFAULT_BACKEND
+         val rootCapture = options?.rootMode == true &&
+             RootCapturePolicy.needsUidResolver(rootType)
+         val nextUid = when {
+@@ -1303,6 +1724,7 @@ data object VpnPlugin {
+         if (!current.rootMode) return@withLock false
+         val running = GlobalState.currentRunState == RunState.START
+         if (onlyIfRunning && !running) return@withLock false
++        val startEpoch = captureEpoch.get()
+         var targetType = newType
+         if (running) {
+             val (hasIpv4, hasIpv6) = defaultNetworkFamilies()
+@@ -1335,6 +1757,9 @@ data object VpnPlugin {
+             return@withLock true
+         }
+ 
++        if (GlobalState.currentRunState != RunState.START ||
++            captureEpoch.get() != startEpoch
++        ) return@withLock false
+         ServicePlugin.appError(
+             "VpnPlugin",
+             "Root backend $targetType failed, rolling back to $oldType",
+@@ -1345,16 +1770,11 @@ data object VpnPlugin {
+             // backend that is not actually capturing traffic.
+             return@withLock false
+         }
++        if (GlobalState.currentRunState != RunState.START ||
++            captureEpoch.get() != startEpoch
++        ) return@withLock false
+ 
+-        ServicePlugin.appError("VpnPlugin", "Root backend rollback failed, stopping proxy")
+-        Core.stopTun()
+-        RootUidResolver.stop()
+-        RootPlugin.stop()
+-        GlobalState.runLock.withLock {
+-            GlobalState.updateRunState(RunState.STOP)
+-        }
+-        ServicePlugin.notifyRunStateChanged(RunState.STOP)
+-        ServicePlugin.notifyVpnStartFailed()
++        stopBrokenCapture("Root backend rollback failed, stopping proxy")
+         false
+     }
+ 
+@@ -1379,7 +1799,19 @@ data object VpnPlugin {
+                 running = GlobalState.currentRunState == RunState.START,
+                 rootMode = current.rootMode,
+                 backend = current.rootModeType,
+-                accessChanged = current.accessControl != accessControl,
++                // Compare the rules the helper actually installs: a
++                // disabled selection ignores mode/lists and the inactive
++                // list must not reinstall a live capture.
++                accessChanged = !RootCapturePolicy.sameEffectiveAccess(
++                    current.accessControl.enable,
++                    current.accessControl.mode == AccessControlMode.acceptSelected,
++                    current.accessControl.acceptList,
++                    current.accessControl.rejectList,
++                    accessControl.enable,
++                    accessControl.mode == AccessControlMode.acceptSelected,
++                    accessControl.acceptList,
++                    accessControl.rejectList,
++                ),
+             )
+             val updated = current.copy(accessControl = accessControl)
+             if (!plan.reload) {
+@@ -1387,6 +1819,7 @@ data object VpnPlugin {
+                 return@withLock true
+             }
+ 
++            val startEpoch = captureEpoch.get()
+             val type = plan.backend
+             options = updated.copy(rootModeType = type)
+             ServicePlugin.appWarn(
+@@ -1400,7 +1833,9 @@ data object VpnPlugin {
+                 )
+                 return@withLock true
+             }
+-            if (GlobalState.currentRunState != RunState.START) {
++            if (GlobalState.currentRunState != RunState.START ||
++                captureEpoch.get() != startEpoch
++            ) {
+                 // Stopped while the capture was being replaced; there is
+                 // nothing to restore.
+                 return@withLock false
+@@ -1420,19 +1855,11 @@ data object VpnPlugin {
+                 )
+                 return@withLock true
+             }
++            if (GlobalState.currentRunState != RunState.START ||
++                captureEpoch.get() != startEpoch
++            ) return@withLock false
+ 
+-            ServicePlugin.appError(
+-                "VpnPlugin",
+-                "Access control reload failed, stopping proxy"
+-            )
+-            Core.stopTun()
+-            RootUidResolver.stop()
+-            RootPlugin.stop()
+-            GlobalState.runLock.withLock {
+-                GlobalState.updateRunState(RunState.STOP)
+-            }
+-            ServicePlugin.notifyRunStateChanged(RunState.STOP)
+-            ServicePlugin.notifyVpnStartFailed()
++            stopBrokenCapture("Access control reload failed, stopping proxy")
+             false
+         }
+ 
+@@ -1446,25 +1873,45 @@ data object VpnPlugin {
+      */
+     private suspend fun applyRootCapture(type: String): Boolean {
+         val base = options ?: return false
++        val epoch = captureEpoch.get()
+         Core.stopTun()
+         RootUidResolver.stop()
+         RootPlugin.stop()
+-        if (GlobalState.currentRunState != RunState.START) return false
++        if (GlobalState.currentRunState != RunState.START ||
++            epoch != captureEpoch.get()
++        ) return false
+ 
+         val next = base.copy(rootModeType = type)
+         options = next
+         if (!RootPlugin.start(next)) return false
+-        if (GlobalState.currentRunState != RunState.START) {
++        if (GlobalState.currentRunState != RunState.START ||
++            epoch != captureEpoch.get()
++        ) {
+             RootPlugin.stop()
++            closeOwnedFd(RootPlugin.takeTunFd())
+             return false
+         }
+ 
+-        if (!Core.startTun(
+-                fd = RootPlugin.takeTunFd(),
++        val rootFd = RootPlugin.takeTunFd()
++        val tunStarted = runCatching {
++            Core.startTun(
++                fd = rootFd,
+                 protect = this@VpnPlugin::protect,
+                 resolverProcess = this@VpnPlugin::resolverProcess,
+             )
++        }.getOrElse {
++            ServicePlugin.appError("VpnPlugin", "Root capture start TUN error: ${it.message}")
++            false
++        }
++        if (!tunStarted) {
++            closeOwnedFd(rootFd)
++            RootPlugin.stop()
++            return false
++        }
++        if (GlobalState.currentRunState != RunState.START ||
++            epoch != captureEpoch.get()
+         ) {
++            Core.stopTun()
+             RootPlugin.stop()
+             return false
+         }
+@@ -1478,92 +1925,56 @@ data object VpnPlugin {
+             RootPlugin.stop()
+             return false
+         }
++        if (GlobalState.currentRunState != RunState.START ||
++            epoch != captureEpoch.get()
++        ) {
++            Core.stopTun()
++            RootPlugin.stop()
++            RootUidResolver.stop()
++            return false
++        }
+         if (RootCapturePolicy.needsUidResolver(type)) {
+             RootUidResolver.ensureStarted(BettboxApplication.getAppContext())
+         }
+         // Tether capture is independent of the backend; restart it after the
+         // new capture is live so a backend swap never leaves it pointed at a
+         // mixed listener that is still coming up.
+-        if (GlobalState.currentRunState == RunState.START) {
+-            runCatching { RootPlugin.startTether(next) }
+-                .onFailure {
+-                    ServicePlugin.appWarn(
+-                        "VpnPlugin",
+-                        "Tether capture failed after backend switch: ${it.message}"
+-                    )
+-                }
++        if (GlobalState.currentRunState == RunState.START &&
++            epoch == captureEpoch.get()
++        ) {
++            try {
++                RootPlugin.startTether(next)
++            } catch (e: CancellationException) {
++                throw e
++            } catch (e: Exception) {
++                ServicePlugin.appWarn(
++                    "VpnPlugin",
++                    "Tether capture failed after backend switch: ${e.message}"
++                )
++            }
+         }
+-        scheduleRootWatchdog()
++        if (epoch == captureEpoch.get()) scheduleRootWatchdog()
+         return true
+     }
+ 
+     fun handleStop(force: Boolean = false) {
+-        val serviceRef: BaseServiceInterface?
+-        val wasBound: Boolean
+-        val shouldForceStop: Boolean
++        val wasStopped = GlobalState.currentRunState == RunState.STOP
++        val wasSmartStopped = GlobalState.isSmartStopped
++        captureEpoch.incrementAndGet()
++        clearPendingStart()
++        awaitingVpnPermission = false
++        cancelSessionJobs(cancelStart = true)
+         GlobalState.runLock.withLock {
+-            if (!force && GlobalState.currentRunState == RunState.STOP) return
+             GlobalState.isSmartStopped = false
+             GlobalState.smartStopOverride = false
+             GlobalState.updateIsStopping(true)
+             GlobalState.updateRunState(RunState.STOP)
+-            if (!force) {
++            if (!force && (!wasStopped || wasSmartStopped)) {
+                 ServicePlugin.notifyRunStateChanged(RunState.STOP)
+             }
+-            serviceRef = bettBoxService
+-            wasBound = isBind
+-            shouldForceStop = force || bettBoxService == null
+-        }
+-
+-        stopSpeedTicker()
+-        rootNetworkCheckJob?.cancel()
+-        rootNetworkCheckJob = null
+-        rootWatchdogJob?.cancel()
+-        rootWatchdogJob = null
+-        rootRecoveryTried.clear()
+-        suspendModule?.uninstall()
+-        suspendModule = null
+-        if (options?.rootMode == true || RootPlugin.isRunning()) {
+-            // Teardown runs off the main thread; the watchdog in the helper
+-            // script also removes the routes if this process is killed.
+-            // RootPlugin.start() joins this job before installing new rules.
+-            RootPlugin.stopAsync()
+-        }
+-        Core.stopTun()
+-        RootUidResolver.stop()
+-        serviceRef?.stop()
+-
+-        runCatching {
+-            if (wasBound) {
+-                BettboxApplication.getAppContext().unbindService(connection)
+-                isBind = false
+-            }
+-            bettBoxService = null
+-        }.onFailure {
+-            android.util.Log.e("VpnPlugin", "unbindService error: ${it.message}")
+-        }
+-
+-        val context = BettboxApplication.getAppContext()
+-        if (shouldForceStop) {
+-            context.stopService(Intent(context, BettboxVpnService::class.java))
+-            context.stopService(Intent(context, BettboxService::class.java))
+-        }
+-
+-        runCatching {
+-            context.getSystemService<android.app.NotificationManager>()
+-                ?.cancel(GlobalState.NOTIFICATION_ID)
+-        }.onFailure {
+-            android.util.Log.e("VpnPlugin", "cancel notification error: ${it.message}")
+-        }
+-
+-        scope.launch {
+-            delay(300)
+-            GlobalState.updateIsStopping(false)
+-            delay(200)
+-            withContext(Dispatchers.Main) {
+-                releaseIdleNetworkCallback()
+-            }
+         }
++        teardownRuntime()
++        scheduleStopCleanup()
+     }
+ 
+     private fun releaseIdleNetworkCallback() {
+@@ -1578,7 +1989,11 @@ data object VpnPlugin {
+             GlobalState.updateRunState(RunState.STOP)
+             GlobalState.isSmartStopped = true
+         }
+-        stopSpeedTicker()
++        captureEpoch.incrementAndGet()
++        clearPendingStart()
++        awaitingVpnPermission = false
++        cancelSessionJobs(cancelStart = true)
++        clearPendingNotificationState()
+         suspendModule?.uninstall()
+         suspendModule = null
+         if (options?.rootMode == true || RootPlugin.isRunning()) {
+@@ -1587,11 +2002,13 @@ data object VpnPlugin {
+         Core.stopTun()
+         RootUidResolver.stop()
+         Core.suspended(true)
++        // Keep the bound service alive for the suspended notification, but
++        // drop pending speed payloads and force the foreground notification
++        // to be rebuilt from the suspended state (the wake lock is released
++        // by BettboxService.startForeground when isSmartStopped is set).
+         (bettBoxService as? BettboxService)?.resetNotificationBuilder()
+         (bettBoxService as? BettboxVpnService)?.resetNotificationBuilder()
+-        scope.launch {
+-            startForeground()
+-        }
++        scope.launch { startForeground() }
+         scope.launch(Dispatchers.Main) {
+             Toast.makeText(BettboxApplication.getAppContext(), "Bettbox Suspended", Toast.LENGTH_SHORT).show()
+         }
+@@ -1599,35 +2016,25 @@ data object VpnPlugin {
+     }
+ 
+     fun handleSmartResume(options: VpnOptions): Boolean {
+-        scope.launch {
+-            val startAllowed = GlobalState.runLock.withLock {
+-                if (GlobalState.currentRunState == RunState.START) return@withLock false
+-                GlobalState.isSmartStopped = false
+-                this@VpnPlugin.options = options
+-
+-                if (bettBoxService == null) {
+-                    bindService()
+-                    return@withLock false
+-                }
+-
+-                GlobalState.updateRunState(RunState.START)
+-                lastStartForegroundParams = null
+-                true
+-            }
+-            if (!startAllowed) return@launch
+-
+-            (bettBoxService as? BettboxService)?.resetNotificationBuilder()
+-            (bettBoxService as? BettboxVpnService)?.resetNotificationBuilder()
+-            performStartCore(
+-                options,
+-                retry = false,
+-                notifyOnFailure = false,
+-                allowFallback = true,
+-            )
+-            withContext(Dispatchers.Main) {
+-                Toast.makeText(BettboxApplication.getAppContext(), "Bettbox Connected", Toast.LENGTH_SHORT).show()
+-            }
+-            ServicePlugin.notifyNetworkChanged()
++        val accepted = GlobalState.runLock.withLock {
++            if (GlobalState.currentRunState == RunState.START) return false
++            if (startRequested && pendingSmartResume) return true
++            this@VpnPlugin.options = options
++            true
++        }
++        if (!accepted) return false
++        captureEpoch.incrementAndGet()
++        awaitingVpnPermission = false
++        startRequested = true
++        pendingAllowFallback = true
++        pendingSmartResume = true
++        clearPendingNotificationState()
++        (bettBoxService as? BettboxService)?.resetNotificationBuilder()
++        (bettBoxService as? BettboxVpnService)?.resetNotificationBuilder()
++        if (bettBoxService == null) {
++            bindService()
++        } else {
++            handleStartService()
+         }
+         return true
+     }
+@@ -1642,41 +2049,53 @@ data object VpnPlugin {
+         bindTimeoutJob?.cancel()
+         bindTimeoutJob = scope.launch {
+             delay(10_000L)
+-            if (isBinding.compareAndSet(true, false)) {
+-                ServicePlugin.appWarn("VpnPlugin", "Bind service timeout")
+-                GlobalState.runLock.withLock {
+-                    if (GlobalState.currentRunState == RunState.PENDING) {
+-                        GlobalState.updateRunState(RunState.STOP)
+-                    }
+-                }
++            bindTimeoutJob = null
++            if (isBinding.get()) {
++                connectionFailed("Bind service timeout", notifyFailed = startRequested)
+             }
+         }
+ 
+-        try {
+-            if (isBind) {
+-                BettboxApplication.getAppContext().unbindService(connection)
+-                isBind = false
+-            }
+-            val intent = Intent(
+-                BettboxApplication.getAppContext(),
+-                if (options?.enable == true && options?.rootMode != true) {
+-                    BettboxVpnService::class.java
++        var bound = false
++        var error: Exception? = null
++        synchronized(connectionLock) {
++            // releaseBoundService() may have cancelled this start while the
++            // lock was held; never register a connection after that.
++            if (!isBinding.get()) return
++            try {
++                if (isBind || bindRegistered.get()) {
++                    runCatching {
++                        BettboxApplication.getAppContext().unbindService(connection)
++                    }.onFailure {
++                        android.util.Log.e("VpnPlugin", "unbind before bind error: ${it.message}")
++                    }
++                    isBind = false
++                    bindRegistered.set(false)
++                    bettBoxService = null
++                }
++                val intent = Intent(
++                    BettboxApplication.getAppContext(),
++                    desiredServiceClassFor(options),
++                )
++                bound = BettboxApplication.getAppContext()
++                    .bindService(intent, connection, Context.BIND_AUTO_CREATE)
++                if (bound) {
++                    bindRegistered.set(true)
+                 } else {
+-                    BettboxService::class.java
++                    isBinding.set(false)
+                 }
+-            )
+-            val res = BettboxApplication.getAppContext().bindService(intent, connection, Context.BIND_AUTO_CREATE)
+-            if (!res) {
++            } catch (e: Exception) {
++                error = e
+                 isBinding.set(false)
+-                bindTimeoutJob?.cancel()
+-                bindTimeoutJob = null
+-                ServicePlugin.appError("VpnPlugin", "Bind service rejected")
+             }
+-        } catch (e: Exception) {
+-            isBinding.set(false)
++        }
++        if (!bound) {
+             bindTimeoutJob?.cancel()
+             bindTimeoutJob = null
+-            ServicePlugin.appError("VpnPlugin", "Bind service failed: ${e.message}")
++            connectionFailed(
++                error?.let { "Bind service failed: ${it.message}" }
++                    ?: "Bind service rejected",
++                notifyFailed = startRequested,
++            )
+         }
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxService.kt b/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxService.kt
+index cab918ad..e245c1f8 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxService.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxService.kt
+@@ -28,7 +28,19 @@ import kotlinx.coroutines.launch
+ class BettboxService : Service(), BaseServiceInterface {
+ 
+     @Volatile
++    private var isStopped = false
++    private val notificationLock = Any()
++    // Serializes foreground/notification platform calls with stop(). Lock
++    // order is always notificationPlatformLock -> notificationLock; never the
++    // reverse. Platform calls must not run while holding notificationLock.
++    private val notificationPlatformLock = Any()
++    private val wakeLockLock = Any()
++
+     private var cachedBuilder: NotificationCompat.Builder? = null
++    private var cachedBuilderSuspended: Boolean? = null
++    private var cachedBuilderHighPriority: Boolean? = null
++    private var builderGeneration = 0L
++    private var notificationRequestSeq = 0L
+     private val binder = LocalBinder()
+     @Volatile
+     private var hasStartedForeground = false
+@@ -49,31 +61,37 @@ class BettboxService : Service(), BaseServiceInterface {
+     private var wakeLock: PowerManager.WakeLock? = null
+ 
+     private fun syncWakeLock(hold: Boolean) {
+-        if (hold) {
+-            if (wakeLock?.isHeld == true) return
+-            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+-            runCatching {
+-                wakeLock = powerManager.newWakeLock(
+-                    PowerManager.PARTIAL_WAKE_LOCK,
+-                    "bettbox:proxy",
+-                ).apply {
+-                    setReferenceCounted(false)
+-                    acquire()
++        synchronized(wakeLockLock) {
++            if (hold) {
++                if (isStopped) return
++                if (wakeLock?.isHeld == true) return
++                val powerManager =
++                    getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
++                runCatching {
++                    wakeLock = powerManager.newWakeLock(
++                        PowerManager.PARTIAL_WAKE_LOCK,
++                        "bettbox:proxy",
++                    ).apply {
++                        setReferenceCounted(false)
++                        acquire()
++                    }
++                }.onFailure {
++                    android.util.Log.e("BettboxService", "Acquire wake lock failed: ${it.message}")
+                 }
+-            }.onFailure {
+-                android.util.Log.e("BettboxService", "Acquire wake lock failed: ${it.message}")
++                return
+             }
+-            return
++            runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
++                .onFailure { android.util.Log.e("BettboxService", "Release wake lock failed: ${it.message}") }
++            wakeLock = null
+         }
+-        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+-            .onFailure { android.util.Log.e("BettboxService", "Release wake lock failed: ${it.message}") }
+-        wakeLock = null
+     }
+ 
+     override fun onCreate() {
+         super.onCreate()
+         screenReceiver = object : BroadcastReceiver() {
+             override fun onReceive(context: Context?, intent: Intent?) {
++                if (isStopped) return
++                if (GlobalState.currentRunState != RunState.START && !GlobalState.isSmartStopped) return
+                 when (intent?.action) {
+                     Intent.ACTION_SCREEN_OFF -> {
+                         VpnPlugin.notifyScreenStateChanged(false)
+@@ -85,11 +103,11 @@ class BettboxService : Service(), BaseServiceInterface {
+                         VpnPlugin.updateSpeedTicker(true)
+                     }
+                 }
+-                if (GlobalState.currentRunState != RunState.START && !GlobalState.isSmartStopped) return
++                if (isStopped) return
+                 lastNotificationText = null
+                 resetNotificationBuilder()
+                 CoroutineScope(Dispatchers.Main).launch {
+-                    startForeground()
++                    if (!isStopped) startForeground()
+                 }
+             }
+         }
+@@ -122,131 +140,295 @@ class BettboxService : Service(), BaseServiceInterface {
+     override suspend fun start(options: VpnOptions) = 0
+ 
+     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
++        if (isStopped) return START_NOT_STICKY
+         // The root/system-proxy path binds this service, but Android only
+         // treats a *started* service as independent of the UI process. Keep
+         // it sticky so the core is not killed/frozen when Bettbox leaves the
+         // foreground (the nat rules would otherwise point at a dead port).
+-        if (intent == null) {
++        if (intent == null || intent.action == SERVICE_INTERFACE) {
+             ColdStart.resume()
+         }
+-        if (GlobalState.currentRunState == RunState.START && !hasStartedForeground) {
+-            CoroutineScope(Dispatchers.Main).launch { startForeground() }
++        if (!isStopped && GlobalState.currentRunState == RunState.START && !hasStartedForeground) {
++            CoroutineScope(Dispatchers.Main).launch {
++                if (!isStopped) startForeground()
++            }
+         }
+         return START_STICKY
+     }
+ 
+-    override fun stop() {
+-        hasStartedForeground = false
+-        lastNotificationText = null
+-        syncWakeLock(false)
++    fun resetNotificationBuilder() {
++        synchronized(notificationLock) {
++            cachedBuilder = null
++            cachedBuilderSuspended = null
++            cachedBuilderHighPriority = null
++            builderGeneration++
++            notificationRequestSeq++
++        }
++    }
+ 
+-        runCatching {
+-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+-                stopForeground(STOP_FOREGROUND_REMOVE)
+-            } else {
+-                stopForeground(true)
+-            }
+-        }.onFailure { android.util.Log.e("BettboxService", "Failed to stop foreground: ${it.message}") }
++    internal fun clearPendingNotificationSpeed() {
++        synchronized(notificationLock) {
++            pendingSpeedProfile = null
++            pendingSpeedInfo = null
++            lastNotificationText = null
++            notificationRequestSeq++
++        }
++    }
+ 
+-        runCatching {
+-            getSystemService(android.app.NotificationManager::class.java)
+-                ?.cancel(GlobalState.NOTIFICATION_ID)
+-        }.onFailure { android.util.Log.e("BettboxService", "Failed to cancel notification: ${it.message}") }
++    private fun unregisterScreenReceiver() {
++        val receiver = screenReceiver ?: return
++        screenReceiver = null
++        runCatching { unregisterReceiver(receiver) }
++            .onFailure { android.util.Log.w("BettboxService", "unregister receiver failed: ${it.message}") }
++    }
+ 
++    override fun stop() {
++        val firstStop = synchronized(notificationPlatformLock) {
++            val claimed = synchronized(notificationLock) {
++                if (isStopped) {
++                    false
++                } else {
++                    isStopped = true
++                    notificationRequestSeq++
++                    hasStartedForeground = false
++                    lastNotificationText = null
++                    pendingSpeedProfile = null
++                    pendingSpeedInfo = null
++                    cachedBuilder = null
++                    cachedBuilderSuspended = null
++                    cachedBuilderHighPriority = null
++                    builderGeneration++
++                    true
++                }
++            }
++            if (claimed) {
++                runCatching {
++                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                        stopForeground(STOP_FOREGROUND_REMOVE)
++                    } else {
++                        stopForeground(true)
++                    }
++                }.onFailure { android.util.Log.e("BettboxService", "Failed to stop foreground: ${it.message}") }
++                runCatching {
++                    getSystemService(android.app.NotificationManager::class.java)
++                        ?.cancel(GlobalState.NOTIFICATION_ID)
++                }.onFailure { android.util.Log.e("BettboxService", "Failed to cancel notification: ${it.message}") }
++            }
++            claimed
++        }
++        if (!firstStop) return
++        syncWakeLock(false)
++        unregisterScreenReceiver()
++        runCatching { fairMemoryHelper.unregister(this) }
+         stopSelf()
+     }
+ 
+-    fun resetNotificationBuilder() {
+-        cachedBuilder = null
++    private suspend fun notificationBuilder(
++        isSuspended: Boolean,
++        isHighPriority: Boolean,
++    ): NotificationCompat.Builder? {
++        while (true) {
++            val generation = synchronized(notificationLock) {
++                if (isStopped) return null
++                val cached = cachedBuilder
++                if (cached != null &&
++                    cachedBuilderSuspended == isSuspended &&
++                    cachedBuilderHighPriority == isHighPriority
++                ) {
++                    return cached
++                }
++                builderGeneration
++            }
++            val created = createBettboxNotificationBuilder(isSuspended, isHighPriority)
++            synchronized(notificationLock) {
++                if (isStopped) return null
++                if (builderGeneration != generation) return@synchronized
++                val cached = cachedBuilder
++                when {
++                    cached == null -> {
++                        cachedBuilder = created
++                        cachedBuilderSuspended = isSuspended
++                        cachedBuilderHighPriority = isHighPriority
++                        return created
++                    }
++                    cachedBuilderSuspended == isSuspended &&
++                        cachedBuilderHighPriority == isHighPriority -> return cached
++                    else -> return created
++                }
++            }
++        }
+     }
+ 
+-    private suspend fun notificationBuilder() =
+-        cachedBuilder ?: createBettboxNotificationBuilder().also { cachedBuilder = it }
++    private data class ForegroundStartState(
++        val isSuspended: Boolean,
++        val isHighPriority: Boolean,
++        val pendingProfile: String?,
++        val pendingSpeed: String?,
++        val reusePendingSpeed: Boolean,
++        val holdWakeLock: Boolean,
++    )
++
++    private data class SpeedNotificationState(
++        val combinedText: String,
++        val isSuspended: Boolean,
++        val isHighPriority: Boolean,
++    )
+ 
+-    @SuppressLint("ForegroundServiceType")
+     override suspend fun startForeground() {
+-        val isSuspended = GlobalState.isSmartStopped
+-        syncWakeLock(!isSuspended && GlobalState.currentRunState == RunState.START)
+-        val isHighPriority = GlobalState.isNotificationHighPriority
+-        ensureNotificationChannel(isSuspended, isHighPriority)
++        val seq = synchronized(notificationLock) {
++            if (isStopped) return
++            ++notificationRequestSeq
++        }
++        startForegroundForSeq(seq)
++    }
++
++    @SuppressLint("ForegroundServiceType")
++    private suspend fun startForegroundForSeq(seq: Long) {
++        val state = synchronized(notificationLock) {
++            if (isStopped || seq != notificationRequestSeq) return
++            val running = GlobalState.currentRunState == RunState.START
++            val isSuspended = GlobalState.isSmartStopped
++            if (!running && !isSuspended) return@synchronized null
++            val isHighPriority = GlobalState.isNotificationHighPriority
++            lastNotificationText = null
++            val pendingProfile = pendingSpeedProfile
++            val pendingSpeed = pendingSpeedInfo
++            val reusePendingSpeed = hasStartedForeground && !isSuspended &&
++                GlobalState.isSpeedNotificationEnabled &&
++                pendingProfile != null && pendingSpeed != null
++            ForegroundStartState(
++                isSuspended = isSuspended,
++                isHighPriority = isHighPriority,
++                pendingProfile = pendingProfile,
++                pendingSpeed = pendingSpeed,
++                reusePendingSpeed = reusePendingSpeed,
++                holdWakeLock = running && !isSuspended,
++            )
++        }
++        if (state == null) {
++            syncWakeLock(false)
++            return
++        }
++        syncWakeLock(state.holdWakeLock)
++        ensureNotificationChannel(state.isSuspended, state.isHighPriority)
++        if (state.reusePendingSpeed) {
++            updateNotificationSpeedForSeq(
++                seq,
++                state.pendingProfile ?: return,
++                state.pendingSpeed ?: return,
++            )
++            return
++        }
++        val builder = notificationBuilder(state.isSuspended, state.isHighPriority) ?: return
+         val title: String
+         val content: String
+-        if (isSuspended) {
++        if (state.isSuspended) {
+             title = getString(R.string.core_suspended)
+             content = getString(R.string.smart_auto_stop_service_running)
+         } else {
+             title = getString(R.string.core_connected)
+             content = getString(R.string.service_running)
+         }
+-
+-        lastNotificationText = null
+-        val pendingProfile = pendingSpeedProfile
+-        val pendingSpeed = pendingSpeedInfo
+-        if (hasStartedForeground && !isSuspended && GlobalState.isSpeedNotificationEnabled && pendingProfile != null && pendingSpeed != null) {
+-            updateNotificationSpeed(pendingProfile, pendingSpeed)
+-            return
+-        }
+-
+-        val builder = createBettboxNotificationBuilder(isSuspended, isHighPriority)
+-        val notification = builder
+-            .setContentTitle(title)
+-            .setContentText(content)
+-            .setStyle(null)
+-            .build()
+-
+-        if (!hasStartedForeground) {
+-            this.startForeground(notification, useSpecialType = !isSuspended)
+-            hasStartedForeground = true
+-        } else {
+-            getSystemService(android.app.NotificationManager::class.java)?.notify(GlobalState.NOTIFICATION_ID, notification)
++        synchronized(notificationPlatformLock) {
++            var startForeground = false
++            var notification: android.app.Notification? = null
++            synchronized(notificationLock) {
++                if (isStopped || seq != notificationRequestSeq) return
++                if (GlobalState.currentRunState != RunState.START && !GlobalState.isSmartStopped) return
++                if (GlobalState.isSmartStopped != state.isSuspended) return
++                notification = builder
++                    .setContentTitle(title)
++                    .setContentText(content)
++                    .setStyle(null)
++                    .build()
++                startForeground = !hasStartedForeground
++            }
++            val built = notification ?: return
++            if (startForeground) {
++                this.startForeground(built, useSpecialType = !state.isSuspended)
++                synchronized(notificationLock) {
++                    if (!isStopped) hasStartedForeground = true
++                }
++            } else {
++                getSystemService(android.app.NotificationManager::class.java)
++                    ?.notify(GlobalState.NOTIFICATION_ID, built)
++            }
+         }
+     }
+ 
+     internal suspend fun restoreNotification() {
+-        pendingSpeedProfile = null
+-        pendingSpeedInfo = null
+-        if (hasStartedForeground) {
+-            startForeground()
++        val shouldStart = synchronized(notificationLock) {
++            if (isStopped) return
++            pendingSpeedProfile = null
++            pendingSpeedInfo = null
++            notificationRequestSeq++
++            hasStartedForeground
+         }
++        if (shouldStart) startForeground()
+     }
+ 
+-    @SuppressLint("ForegroundServiceType")
+     internal suspend fun updateNotificationSpeed(profileName: String, speedInfo: String) {
+-        pendingSpeedProfile = profileName
+-        pendingSpeedInfo = speedInfo
+-
+-        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+-        if (powerManager?.isInteractive == false) {
+-            return
++        val seq = synchronized(notificationLock) {
++            if (isStopped) return
++            ++notificationRequestSeq
+         }
++        updateNotificationSpeedForSeq(seq, profileName, speedInfo)
++    }
+ 
+-        if (GlobalState.isSmartStopped) {
+-            return
++    @SuppressLint("ForegroundServiceType")
++    private suspend fun updateNotificationSpeedForSeq(
++        seq: Long,
++        profileName: String,
++        speedInfo: String,
++    ) {
++        val state = synchronized(notificationLock) {
++            if (isStopped || seq != notificationRequestSeq) return
++            if (GlobalState.currentRunState != RunState.START || GlobalState.isSmartStopped) return
++            pendingSpeedProfile = profileName
++            pendingSpeedInfo = speedInfo
++            val combinedText = "$profileName\n$speedInfo"
++            if (combinedText == lastNotificationText) return
++            SpeedNotificationState(
++                combinedText = combinedText,
++                isSuspended = GlobalState.isSmartStopped,
++                isHighPriority = GlobalState.isNotificationHighPriority,
++            )
+         }
++        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
++        if (powerManager?.isInteractive == false) return
+         syncWakeLock(GlobalState.currentRunState == RunState.START)
+-
+-        val combinedText = "$profileName\n$speedInfo"
+-        if (combinedText == lastNotificationText) {
+-            return
+-        }
+-        lastNotificationText = combinedText
+-
+-        val notification = notificationBuilder()
+-            .setContentTitle(profileName)
+-            .setContentText(speedInfo)
+-            .setStyle(null)
+-            .build()
+-
+-        if (!hasStartedForeground) {
+-            hasStartedForeground = true
+-            runCatching {
+-                this.startForeground(notification, useSpecialType = !GlobalState.isSmartStopped)
+-            }.onFailure { android.util.Log.e("BettboxService", "updateNotificationSpeed startForeground error: ${it.message}") }
+-        } else {
+-            runCatching {
+-                getSystemService(android.app.NotificationManager::class.java)
+-                    ?.notify(GlobalState.NOTIFICATION_ID, notification)
+-            }.onFailure { android.util.Log.e("BettboxService", "updateNotificationSpeed notify error: ${it.message}") }
++        ensureNotificationChannel(state.isSuspended, state.isHighPriority)
++        val builder = notificationBuilder(state.isSuspended, state.isHighPriority) ?: return
++        synchronized(notificationPlatformLock) {
++            var startForeground = false
++            var notification: android.app.Notification? = null
++            synchronized(notificationLock) {
++                if (isStopped || seq != notificationRequestSeq) return
++                if (GlobalState.currentRunState != RunState.START || GlobalState.isSmartStopped) return
++                if (GlobalState.isSmartStopped != state.isSuspended) return
++                if (state.combinedText == lastNotificationText) return
++                notification = builder
++                    .setContentTitle(profileName)
++                    .setContentText(speedInfo)
++                    .setStyle(null)
++                    .build()
++                lastNotificationText = state.combinedText
++                startForeground = !hasStartedForeground
++            }
++            val built = notification ?: return
++            if (startForeground) {
++                runCatching {
++                    this.startForeground(built, useSpecialType = !state.isSuspended)
++                }.onFailure { android.util.Log.e("BettboxService", "updateNotificationSpeed startForeground error: ${it.message}") }
++                synchronized(notificationLock) {
++                    if (!isStopped) hasStartedForeground = true
++                }
++            } else {
++                runCatching {
++                    getSystemService(android.app.NotificationManager::class.java)
++                        ?.notify(GlobalState.NOTIFICATION_ID, built)
++                }.onFailure { android.util.Log.e("BettboxService", "updateNotificationSpeed notify error: ${it.message}") }
++            }
+         }
+     }
+ 
+@@ -259,14 +441,11 @@ class BettboxService : Service(), BaseServiceInterface {
+         }
+     }
+ 
+-    override fun onBind(intent: Intent): IBinder = binder
++    override fun onBind(intent: Intent): IBinder? = if (isStopped) null else binder
+ 
+     override fun onDestroy() {
+         stop()
+-        screenReceiver?.let {
+-            unregisterReceiver(it)
+-            screenReceiver = null
+-        }
++        unregisterScreenReceiver()
+         fairMemoryHelper.unregister(this)
+         super.onDestroy()
+     }
+diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxVpnService.kt b/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxVpnService.kt
+index 5013d658..20d926c3 100644
+--- a/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxVpnService.kt
++++ b/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxVpnService.kt
+@@ -11,6 +11,7 @@ import android.os.Binder
+ import android.os.Build
+ import android.os.IBinder
+ import android.os.Parcel
++import android.os.ParcelFileDescriptor
+ import android.os.PowerManager
+ import android.util.Log
+ import androidx.core.app.NotificationCompat
+@@ -39,10 +40,21 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+ 
+     @Volatile
+     private var isStopped = false
++    private val notificationLock = Any()
++    // Serializes foreground/notification platform calls with stop(). Lock
++    // order is always notificationPlatformLock -> notificationLock; never the
++    // reverse. Platform calls must not run while holding notificationLock.
++    private val notificationPlatformLock = Any()
+ 
+     @Volatile
+     private var hasStartedForeground = false
+ 
++    private var cachedBuilder: NotificationCompat.Builder? = null
++    private var cachedBuilderSuspended: Boolean? = null
++    private var cachedBuilderHighPriority: Boolean? = null
++    private var builderGeneration = 0L
++    private var notificationRequestSeq = 0L
++
+     private var unlockReceiver: BroadcastReceiver? = null
+     private val fairMemoryHelper = FairMemoryHelper(TAG)
+     
+@@ -63,6 +75,8 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+ 
+         unlockReceiver = object : BroadcastReceiver() {
+             override fun onReceive(context: Context?, intent: Intent?) {
++                if (isStopped) return
++                if (GlobalState.currentRunState != RunState.START && !GlobalState.isSmartStopped) return
+                 when (intent?.action) {
+                     Intent.ACTION_SCREEN_OFF -> {
+                         VpnPlugin.notifyScreenStateChanged(false)
+@@ -74,11 +88,11 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+                         VpnPlugin.updateSpeedTicker(true)
+                     }
+                 }
+-                if (GlobalState.currentRunState != RunState.START && !GlobalState.isSmartStopped) return
++                if (isStopped) return
+                 lastNotificationText = null
+                 resetNotificationBuilder()
+                 CoroutineScope(Dispatchers.Main).launch {
+-                    startForeground()
++                    if (!isStopped) startForeground()
+                 }
+             }
+         }
+@@ -104,92 +118,125 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+         ColdStart.resume()
+     }
+ 
+-    override suspend fun start(options: VpnOptions): Int = with(Builder()) {
+-        options.ipv4Address.takeIf { it.isNotEmpty() }?.let { ipv4 ->
+-            val cidr = ipv4.toCIDR()
+-            addAddress(cidr.address, cidr.prefixLength)
+-            Log.d("addAddress", "address: ${cidr.address} prefixLength:${cidr.prefixLength}")
+-            val routes = options.getIpv4RouteAddress()
+-            if (routes.isNotEmpty()) {
+-                runCatching {
+-                    routes.forEach { addRoute(it.address, it.prefixLength) }
+-                    if (routes.none { it.address.isAnyLocalAddress }) addRoute("0.0.0.0", 32)
+-                }.onFailure { addRoute("0.0.0.0", 0) }
+-            } else {
+-                addRoute("0.0.0.0", 0)
+-            }
+-        } ?: addRoute("0.0.0.0", 0)
+-
+-        if (options.ipv6Address.isNotEmpty()) {
+-            runCatching {
+-                val cidr = options.ipv6Address.toCIDR()
+-                Log.d("addAddress6", "address: ${cidr.address} prefixLength:${cidr.prefixLength}")
++    override suspend fun start(options: VpnOptions): Int {
++        if (isStopped) return -1
++        return with(Builder()) {
++            options.ipv4Address.takeIf { it.isNotEmpty() }?.let { ipv4 ->
++                val cidr = ipv4.toCIDR()
+                 addAddress(cidr.address, cidr.prefixLength)
+-                val routes = options.getIpv6RouteAddress()
++                Log.d("addAddress", "address: ${cidr.address} prefixLength:${cidr.prefixLength}")
++                val routes = options.getIpv4RouteAddress()
+                 if (routes.isNotEmpty()) {
+-                    runCatching { routes.forEach { addRoute(it.address, it.prefixLength) } }
+-                        .onFailure { addRoute("::", 0) }
++                    runCatching {
++                        routes.forEach { addRoute(it.address, it.prefixLength) }
++                        if (routes.none { it.address.isAnyLocalAddress }) addRoute("0.0.0.0", 32)
++                    }.onFailure { addRoute("0.0.0.0", 0) }
+                 } else {
+-                    addRoute("::", 0)
++                    addRoute("0.0.0.0", 0)
+                 }
+-            }.onFailure { Log.d("addAddress6", "IPv6 is not supported.") }
+-        }
++            } ?: addRoute("0.0.0.0", 0)
+ 
+-        if (options.dnsServerAddress.isNotBlank()) {
+-            runCatching { addDnsServer(options.dnsServerAddress) }
+-                .onFailure { Log.e(TAG, "Invalid DNS: ${options.dnsServerAddress}") }
+-        }
++            if (options.ipv6Address.isNotEmpty()) {
++                runCatching {
++                    val cidr = options.ipv6Address.toCIDR()
++                    Log.d("addAddress6", "address: ${cidr.address} prefixLength:${cidr.prefixLength}")
++                    addAddress(cidr.address, cidr.prefixLength)
++                    val routes = options.getIpv6RouteAddress()
++                    if (routes.isNotEmpty()) {
++                        runCatching { routes.forEach { addRoute(it.address, it.prefixLength) } }
++                            .onFailure { addRoute("::", 0) }
++                    } else {
++                        addRoute("::", 0)
++                    }
++                }.onFailure { Log.d("addAddress6", "IPv6 is not supported.") }
++            }
+ 
+-        setMtu(options.mtu.takeIf { it in 1280..65535 } ?: 9000)
++            if (options.dnsServerAddress.isNotBlank()) {
++                runCatching { addDnsServer(options.dnsServerAddress) }
++                    .onFailure { Log.e(TAG, "Invalid DNS: ${options.dnsServerAddress}") }
++            }
++
++            setMtu(options.mtu.takeIf { it in 1280..65535 } ?: 9000)
+ 
+-        val accessControl = options.accessControl
+-        if (accessControl.enable) {
+-            when (accessControl.mode) {
+-                AccessControlMode.acceptSelected -> {
+-                    (accessControl.acceptList + packageName).filter { it.isNotBlank() }.distinct().forEach { appPkg ->
+-                        runCatching { addAllowedApplication(appPkg) }
+-                            .onFailure { Log.e(TAG, "Failed to allow package $appPkg: ${it.message}", it) }
++            val accessControl = options.accessControl
++            if (accessControl.enable) {
++                when (accessControl.mode) {
++                    AccessControlMode.acceptSelected -> {
++                        (accessControl.acceptList + packageName).filter { it.isNotBlank() }.distinct().forEach { appPkg ->
++                            runCatching { addAllowedApplication(appPkg) }
++                                .onFailure { Log.e(TAG, "Failed to allow package $appPkg: ${it.message}", it) }
++                        }
++                    }
++                    AccessControlMode.rejectSelected -> (accessControl.rejectList - packageName).filter { it.isNotBlank() }.distinct().forEach { appPkg ->
++                        runCatching { addDisallowedApplication(appPkg) }
++                            .onFailure { Log.e(TAG, "Failed to disallow package $appPkg: ${it.message}", it) }
+                     }
+-                }
+-                AccessControlMode.rejectSelected -> (accessControl.rejectList - packageName).filter { it.isNotBlank() }.distinct().forEach { appPkg ->
+-                    runCatching { addDisallowedApplication(appPkg) }
+-                        .onFailure { Log.e(TAG, "Failed to disallow package $appPkg: ${it.message}", it) }
+                 }
+             }
+-        }
+ 
+-        setSession("Bettbox")
+-        setBlocking(false)
+-        if (Build.VERSION.SDK_INT >= 29) setMetered(false)
+-        if (options.allowBypass) allowBypass()
++            setSession("Bettbox")
++            setBlocking(false)
++            if (Build.VERSION.SDK_INT >= 29) setMetered(false)
++            if (options.allowBypass) allowBypass()
+ 
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && options.systemProxy && options.port > 0) {
+-            val exclusionList = options.bypassDomain.filter { proxyExclusionPattern.matches(it) }
+-            setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", options.port, exclusionList))
+-        }
++            // Always set the proxy property on the Builder, including the
++            // disabled case. Leaving it untouched when systemProxy is off can
++            // retain a previous system HTTP proxy on some ROMs and after a
++            // mode switch.
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                if (options.systemProxy && options.port > 0) {
++                    val exclusionList = options.bypassDomain.filter { proxyExclusionPattern.matches(it) }
++                    setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", options.port, exclusionList))
++                } else {
++                    setHttpProxy(null)
++                }
++            }
+ 
+-        val fd = runCatching { establish()?.detachFd() }.getOrElse { e ->
+-            ServicePlugin.appWarn(TAG, "Establish VPN failed: ${e.message}")
+-            null
+-        }
+-        if (fd != null && fd > 0) {
+-            return fd
++            if (isStopped) return@with -1
++            var pfd: ParcelFileDescriptor? = null
++            val fd = runCatching {
++                val descriptor = establish()
++                if (descriptor == null) {
++                    -1
++                } else {
++                    pfd = descriptor
++                    descriptor.detachFd()
++                }
++            }.getOrElse { e ->
++                runCatching { pfd?.close() }
++                pfd = null
++                ServicePlugin.appWarn(TAG, "Establish VPN failed: ${e.message}")
++                -1
++            }
++            if (fd <= 0) {
++                Log.e(TAG, "Establish VPN rejected by system")
++                -1
++            } else if (isStopped) {
++                runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
++                -1
++            } else {
++                fd
++            }
+         }
+-        Log.e(TAG, "Establish VPN rejected by system")
+-        -1
+     }
+ 
+     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
++        if (isStopped) return START_NOT_STICKY
+         if (intent == null || intent.action == SERVICE_INTERFACE) {
+             ColdStart.resume()
+         }
+         if (intent?.action == "UPDATE_NOTIFICATION_SPEED") {
+             val profileName = intent.getStringExtra("profileName") ?: ""
+             val speedInfo = intent.getStringExtra("speedInfo") ?: ""
+-            isSpeedNotificationEnabled = true
+-            if (!GlobalState.isSmartStopped && hasStartedForeground) {
++            val shouldUpdate = synchronized(notificationLock) {
++                if (isStopped) return START_NOT_STICKY
++                isSpeedNotificationEnabled = true
++                !GlobalState.isSmartStopped && hasStartedForeground &&
++                    GlobalState.currentRunState == RunState.START
++            }
++            if (shouldUpdate) {
+                 CoroutineScope(Dispatchers.Main).launch {
+-                    updateNotificationSpeed(profileName, speedInfo)
++                    if (!isStopped) updateNotificationSpeed(profileName, speedInfo)
+                 }
+             }
+         }
+@@ -197,125 +244,276 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+     }
+ 
+     internal suspend fun restoreNotification() {
+-        isSpeedNotificationEnabled = false
+-        pendingSpeedProfile = null
+-        pendingSpeedInfo = null
+-        if (hasStartedForeground) {
+-            startForeground()
++        val shouldStart = synchronized(notificationLock) {
++            if (isStopped) return
++            isSpeedNotificationEnabled = false
++            pendingSpeedProfile = null
++            pendingSpeedInfo = null
++            notificationRequestSeq++
++            hasStartedForeground
+         }
++        if (shouldStart) startForeground()
+     }
+ 
+-    override fun stop() {
+-        if (isStopped) return
+-        isStopped = true
+-        hasStartedForeground = false
+-        lastNotificationText = null
++    private fun unregisterUnlockReceiver() {
++        val receiver = unlockReceiver ?: return
++        unlockReceiver = null
++        runCatching { unregisterReceiver(receiver) }
++            .onFailure { Log.w(TAG, "unregister receiver failed: ${it.message}") }
++    }
+ 
+-        runCatching {
+-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+-                stopForeground(STOP_FOREGROUND_REMOVE)
+-            } else {
+-                stopForeground(true)
++    override fun stop() {
++        val firstStop = synchronized(notificationPlatformLock) {
++            val claimed = synchronized(notificationLock) {
++                if (isStopped) {
++                    false
++                } else {
++                    isStopped = true
++                    notificationRequestSeq++
++                    hasStartedForeground = false
++                    isSpeedNotificationEnabled = false
++                    lastNotificationText = null
++                    pendingSpeedProfile = null
++                    pendingSpeedInfo = null
++                    cachedBuilder = null
++                    cachedBuilderSuspended = null
++                    cachedBuilderHighPriority = null
++                    builderGeneration++
++                    true
++                }
+             }
+-        }.onFailure { Log.e(TAG, "Failed to stop foreground: ${it.message}") }
+-
+-        runCatching {
+-            getSystemService(android.app.NotificationManager::class.java)
+-                ?.cancel(GlobalState.NOTIFICATION_ID)
+-        }.onFailure { Log.e(TAG, "Failed to cancel notification: ${it.message}") }
+-
++            if (claimed) {
++                runCatching {
++                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                        stopForeground(STOP_FOREGROUND_REMOVE)
++                    } else {
++                        stopForeground(true)
++                    }
++                }.onFailure { Log.e(TAG, "Failed to stop foreground: ${it.message}") }
++                runCatching {
++                    getSystemService(android.app.NotificationManager::class.java)
++                        ?.cancel(GlobalState.NOTIFICATION_ID)
++                }.onFailure { Log.e(TAG, "Failed to cancel notification: ${it.message}") }
++            }
++            claimed
++        }
++        if (!firstStop) return
++        unregisterUnlockReceiver()
++        runCatching { fairMemoryHelper.unregister(this) }
+         stopSelf()
+     }
+ 
+-    @Volatile
+-    private var cachedBuilder: NotificationCompat.Builder? = null
+-
+     fun resetNotificationBuilder() {
+-        cachedBuilder = null
++        synchronized(notificationLock) {
++            cachedBuilder = null
++            cachedBuilderSuspended = null
++            cachedBuilderHighPriority = null
++            builderGeneration++
++            notificationRequestSeq++
++        }
+     }
+ 
+-    private suspend fun notificationBuilder(): NotificationCompat.Builder {
+-        if (cachedBuilder == null) {
+-            cachedBuilder = createBettboxNotificationBuilder()
++    internal fun clearPendingNotificationSpeed() {
++        synchronized(notificationLock) {
++            pendingSpeedProfile = null
++            pendingSpeedInfo = null
++            lastNotificationText = null
++            notificationRequestSeq++
+         }
+-        return cachedBuilder!!
+     }
+ 
+-    @SuppressLint("ForegroundServiceType")
++    private suspend fun notificationBuilder(
++        isSuspended: Boolean,
++        isHighPriority: Boolean,
++    ): NotificationCompat.Builder? {
++        while (true) {
++            val generation = synchronized(notificationLock) {
++                if (isStopped) return null
++                val cached = cachedBuilder
++                if (cached != null &&
++                    cachedBuilderSuspended == isSuspended &&
++                    cachedBuilderHighPriority == isHighPriority
++                ) {
++                    return cached
++                }
++                builderGeneration
++            }
++            val created = createBettboxNotificationBuilder(isSuspended, isHighPriority)
++            synchronized(notificationLock) {
++                if (isStopped) return null
++                if (builderGeneration != generation) return@synchronized
++                val cached = cachedBuilder
++                when {
++                    cached == null -> {
++                        cachedBuilder = created
++                        cachedBuilderSuspended = isSuspended
++                        cachedBuilderHighPriority = isHighPriority
++                        return created
++                    }
++                    cachedBuilderSuspended == isSuspended &&
++                        cachedBuilderHighPriority == isHighPriority -> return cached
++                    else -> return created
++                }
++            }
++        }
++    }
++
++    private data class ForegroundStartState(
++        val isSuspended: Boolean,
++        val isHighPriority: Boolean,
++        val pendingProfile: String?,
++        val pendingSpeed: String?,
++        val reusePendingSpeed: Boolean,
++    )
++
++    private data class SpeedNotificationState(
++        val combinedText: String,
++        val isSuspended: Boolean,
++        val isHighPriority: Boolean,
++    )
++
+     override suspend fun startForeground() {
+-        val isSuspended = GlobalState.isSmartStopped
+-        val isHighPriority = GlobalState.isNotificationHighPriority
+-        ensureNotificationChannel(isSuspended, isHighPriority)
++        val seq = synchronized(notificationLock) {
++            if (isStopped) return
++            ++notificationRequestSeq
++        }
++        startForegroundForSeq(seq)
++    }
++
++    @SuppressLint("ForegroundServiceType")
++    private suspend fun startForegroundForSeq(seq: Long) {
++        val state = synchronized(notificationLock) {
++            if (isStopped || seq != notificationRequestSeq) return
++            if (GlobalState.currentRunState != RunState.START && !GlobalState.isSmartStopped) {
++                return@synchronized null
++            }
++            val isSuspended = GlobalState.isSmartStopped
++            val isHighPriority = GlobalState.isNotificationHighPriority
++            lastNotificationText = null
++            val pendingProfile = pendingSpeedProfile
++            val pendingSpeed = pendingSpeedInfo
++            // Only reuse an existing foreground notification for the speed
++            // update. On the first call the standard notification must be
++            // posted with startForeground() or Android keeps the service
++            // backgrounded.
++            val reusePendingSpeed = hasStartedForeground && !isSuspended &&
++                GlobalState.isSpeedNotificationEnabled &&
++                pendingProfile != null && pendingSpeed != null
++            ForegroundStartState(
++                isSuspended = isSuspended,
++                isHighPriority = isHighPriority,
++                pendingProfile = pendingProfile,
++                pendingSpeed = pendingSpeed,
++                reusePendingSpeed = reusePendingSpeed,
++            )
++        } ?: return
++        ensureNotificationChannel(state.isSuspended, state.isHighPriority)
++        if (state.reusePendingSpeed) {
++            updateNotificationSpeedForSeq(
++                seq,
++                state.pendingProfile ?: return,
++                state.pendingSpeed ?: return,
++            )
++            return
++        }
++        val builder = notificationBuilder(state.isSuspended, state.isHighPriority) ?: return
+         val title: String
+         val content: String
+-        if (isSuspended) {
++        if (state.isSuspended) {
+             title = getString(R.string.core_suspended)
+             content = getString(R.string.smart_auto_stop_service_running)
+         } else {
+             title = getString(R.string.core_connected)
+             content = getString(R.string.service_running)
+         }
+-
+-        lastNotificationText = null
+-        val builder = createBettboxNotificationBuilder(isSuspended, isHighPriority)
+-        val notification = builder
+-            .setContentTitle(title)
+-            .setContentText(content)
+-            .setStyle(null)
+-            .build()
+-
+-        val isFirstTime = !hasStartedForeground
+-        if (isFirstTime) {
+-            hasStartedForeground = true
+-        }
+-
+-        val pendingProfile = pendingSpeedProfile
+-        val pendingSpeed = pendingSpeedInfo
+-        if (!isSuspended && GlobalState.isSpeedNotificationEnabled && pendingProfile != null && pendingSpeed != null) {
+-            updateNotificationSpeed(pendingProfile, pendingSpeed)
+-            return
++        synchronized(notificationPlatformLock) {
++            var startForeground = false
++            var notification: android.app.Notification? = null
++            synchronized(notificationLock) {
++                if (isStopped || seq != notificationRequestSeq) return
++                if (GlobalState.currentRunState != RunState.START && !GlobalState.isSmartStopped) return
++                if (GlobalState.isSmartStopped != state.isSuspended) return
++                notification = builder
++                    .setContentTitle(title)
++                    .setContentText(content)
++                    .setStyle(null)
++                    .build()
++                startForeground = !hasStartedForeground
++            }
++            val built = notification ?: return
++            if (startForeground) {
++                this.startForeground(built, useSpecialType = !state.isSuspended)
++                synchronized(notificationLock) {
++                    if (!isStopped) hasStartedForeground = true
++                }
++            } else {
++                getSystemService(android.app.NotificationManager::class.java)
++                    ?.notify(GlobalState.NOTIFICATION_ID, built)
++            }
+         }
+-
+-        this.startForeground(notification, useSpecialType = !isSuspended)
+     }
+ 
+-    @SuppressLint("ForegroundServiceType")
+     internal suspend fun updateNotificationSpeed(profileName: String, speedInfo: String) {
+-        pendingSpeedProfile = profileName
+-        pendingSpeedInfo = speedInfo
+-
+-        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+-        if (powerManager?.isInteractive == false) {
+-            return
+-        }
+-
+-        if (GlobalState.isSmartStopped) {
+-            return
++        val seq = synchronized(notificationLock) {
++            if (isStopped) return
++            ++notificationRequestSeq
+         }
++        updateNotificationSpeedForSeq(seq, profileName, speedInfo)
++    }
+ 
+-        val combinedText = "$profileName\n$speedInfo"
+-        if (combinedText == lastNotificationText) {
+-            return
++    @SuppressLint("ForegroundServiceType")
++    private suspend fun updateNotificationSpeedForSeq(
++        seq: Long,
++        profileName: String,
++        speedInfo: String,
++    ) {
++        val state = synchronized(notificationLock) {
++            if (isStopped || seq != notificationRequestSeq) return
++            if (GlobalState.currentRunState != RunState.START || GlobalState.isSmartStopped) return
++            pendingSpeedProfile = profileName
++            pendingSpeedInfo = speedInfo
++            val combinedText = "$profileName\n$speedInfo"
++            if (combinedText == lastNotificationText) return
++            SpeedNotificationState(
++                combinedText = combinedText,
++                isSuspended = GlobalState.isSmartStopped,
++                isHighPriority = GlobalState.isNotificationHighPriority,
++            )
+         }
+-        lastNotificationText = combinedText
+-
+-        val builder = notificationBuilder()
+-        val notification = builder
+-            .setContentTitle(profileName)
+-            .setContentText(speedInfo)
+-            .setStyle(null)
+-            .build()
+-
+-        if (!hasStartedForeground) {
+-            hasStartedForeground = true
+-            runCatching {
+-                this.startForeground(notification, useSpecialType = !GlobalState.isSmartStopped)
+-            }.onFailure { Log.e(TAG, "updateNotificationSpeed startForeground error: ${it.message}") }
+-        } else {
+-            runCatching {
+-                getSystemService(android.app.NotificationManager::class.java)
+-                    ?.notify(GlobalState.NOTIFICATION_ID, notification)
+-            }.onFailure { Log.e(TAG, "updateNotificationSpeed notify error: ${it.message}") }
++        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
++        if (powerManager?.isInteractive == false) return
++        ensureNotificationChannel(state.isSuspended, state.isHighPriority)
++        val builder = notificationBuilder(state.isSuspended, state.isHighPriority) ?: return
++        synchronized(notificationPlatformLock) {
++            var startForeground = false
++            var notification: android.app.Notification? = null
++            synchronized(notificationLock) {
++                if (isStopped || seq != notificationRequestSeq) return
++                if (GlobalState.currentRunState != RunState.START || GlobalState.isSmartStopped) return
++                if (GlobalState.isSmartStopped != state.isSuspended) return
++                if (state.combinedText == lastNotificationText) return
++                notification = builder
++                    .setContentTitle(profileName)
++                    .setContentText(speedInfo)
++                    .setStyle(null)
++                    .build()
++                lastNotificationText = state.combinedText
++                startForeground = !hasStartedForeground
++            }
++            val built = notification ?: return
++            if (startForeground) {
++                runCatching {
++                    this.startForeground(built, useSpecialType = !state.isSuspended)
++                }.onFailure { Log.e(TAG, "updateNotificationSpeed startForeground error: ${it.message}") }
++                synchronized(notificationLock) {
++                    if (!isStopped) hasStartedForeground = true
++                }
++            } else {
++                runCatching {
++                    getSystemService(android.app.NotificationManager::class.java)
++                        ?.notify(GlobalState.NOTIFICATION_ID, built)
++                }.onFailure { Log.e(TAG, "updateNotificationSpeed notify error: ${it.message}") }
++            }
+         }
+     }
+ 
+@@ -365,10 +563,7 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+ 
+     override fun onDestroy() {
+         stop()
+-        unlockReceiver?.let {
+-            unregisterReceiver(it)
+-            unlockReceiver = null
+-        }
++        unregisterUnlockReceiver()
+         fairMemoryHelper.unregister(this)
+         super.onDestroy()
+     }

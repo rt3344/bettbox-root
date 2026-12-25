@@ -22,12 +22,16 @@ fi
 
 SRC=${BETTBOX_SRC:-}
 if [ -z "$SRC" ]; then
-  for candidate in "$REPO_DIR"/work/Bettbox-* "$REPO_DIR"/work/*/Bettbox-*; do
-    if [ -f "$candidate/$POLICY_REL" ]; then
+  best_mtime=-1
+  while IFS= read -r file; do
+    [ -f "$file" ] || continue
+    candidate=${file%/"$POLICY_REL"}
+    mtime=$(stat -c %Y "$file" 2>/dev/null || echo 0)
+    if [ "$mtime" -gt "$best_mtime" ]; then
+      best_mtime=$mtime
       SRC=$candidate
-      break
     fi
-  done
+  done < <(find "$REPO_DIR/work" -type f -path "*/$POLICY_REL" 2>/dev/null)
 fi
 if [ -z "$SRC" ] || [ ! -f "$SRC/$POLICY_REL" ]; then
   echo "test-root-capture-policy: patched source tree not found (run scripts/build.sh or set BETTBOX_SRC)" >&2
@@ -97,7 +101,11 @@ for needle in (
     if needle not in recovery:
         sys.exit(f"VpnPlugin: recovery is missing {needle}")
 stop = body_of(vpn, "fun handleStop(")
-for needle in ("rootWatchdogJob?.cancel()", "rootRecoveryTried.clear()"):
+for needle in (
+    "captureEpoch.incrementAndGet()",
+    "cancelSessionJobs(cancelStart = true)",
+    "teardownRuntime()",
+):
     if needle not in stop:
         sys.exit(f"VpnPlugin: handleStop is missing {needle}")
 if vpn.count("scheduleRootWatchdog()") < 3:
@@ -178,8 +186,10 @@ if "RootCapturePolicy.attemptOrder(preferred)" in startup:
 if "fallback is disabled on cold start" not in startup:
     sys.exit("VpnPlugin: cold-start failure is not reported")
 resume = body_of(vpn, "fun handleSmartResume(options: VpnOptions): Boolean")
-if "allowFallback = true" not in resume:
-    sys.exit("VpnPlugin: smart resume lost its fallback order")
+if "pendingAllowFallback = true" not in resume:
+    sys.exit("VpnPlugin: smart resume lost its fallback flag")
+if "pendingSmartResume = true" not in resume:
+    sys.exit("VpnPlugin: smart resume lost its resume flag")
 rebuilt = body_of(vpn, "private suspend fun applyRootCapture(")
 if "RootUidResolver.ensureStarted(" not in rebuilt:
     sys.exit("VpnPlugin: live rebuild does not restart the UID resolver")

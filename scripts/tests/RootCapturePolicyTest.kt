@@ -382,6 +382,173 @@ fun main() {
         true,
     )
 
+    // Effective access-control model: mirrors what RootAccess.build installs
+    // into the helper, so presentation-only edits and inactive-list edits do
+    // not tear down a live capture.
+    expect(
+        "disabled access captures everything",
+        RootCapturePolicy.effectiveAccess(
+            enable = false,
+            acceptSelected = true,
+            acceptList = listOf("com.example.a"),
+            rejectList = listOf("com.example.b"),
+        ),
+        RootCapturePolicy.EffectiveAccess(
+            RootCapturePolicy.AccessMode.ALL,
+            emptyList(),
+        ),
+    )
+    expect(
+        "allow selection uses only the accept list",
+        RootCapturePolicy.effectiveAccess(
+            enable = true,
+            acceptSelected = true,
+            acceptList = listOf("com.example.a", "com.example.b"),
+            rejectList = listOf("com.example.c"),
+        ),
+        RootCapturePolicy.EffectiveAccess(
+            RootCapturePolicy.AccessMode.ALLOW,
+            listOf("com.example.a", "com.example.b"),
+        ),
+    )
+    expect(
+        "deny selection uses only the reject list",
+        RootCapturePolicy.effectiveAccess(
+            enable = true,
+            acceptSelected = false,
+            acceptList = listOf("com.example.a"),
+            rejectList = listOf("com.example.c", "com.example.d"),
+        ),
+        RootCapturePolicy.EffectiveAccess(
+            RootCapturePolicy.AccessMode.DENY,
+            listOf("com.example.c", "com.example.d"),
+        ),
+    )
+    expect(
+        "same effective selection ignores inactive list and mode when disabled",
+        RootCapturePolicy.sameEffectiveAccess(
+            aEnable = false,
+            aAcceptSelected = true,
+            aAcceptList = listOf("com.example.a"),
+            aRejectList = listOf("com.example.b"),
+            bEnable = false,
+            bAcceptSelected = false,
+            bAcceptList = listOf("com.example.c"),
+            bRejectList = emptyList(),
+        ),
+        true,
+    )
+    expect(
+        "same effective selection ignores the inactive list",
+        RootCapturePolicy.sameEffectiveAccess(
+            true,
+            true,
+            listOf("com.example.a"),
+            listOf("com.example.b"),
+            true,
+            true,
+            listOf("com.example.a"),
+            listOf("com.example.c"),
+        ),
+        true,
+    )
+    expect(
+        "same effective selection recognizes mode changes",
+        RootCapturePolicy.sameEffectiveAccess(
+            true,
+            true,
+            listOf("com.example.a"),
+            emptyList(),
+            true,
+            false,
+            emptyList(),
+            listOf("com.example.a"),
+        ),
+        false,
+    )
+    expect(
+        "same effective selection checks list order",
+        RootCapturePolicy.sameEffectiveAccess(
+            true,
+            true,
+            listOf("com.example.a", "com.example.b"),
+            emptyList(),
+            true,
+            true,
+            listOf("com.example.b", "com.example.a"),
+            emptyList(),
+        ),
+        false,
+    )
+    expect(
+        "same effective selection checks enable",
+        RootCapturePolicy.sameEffectiveAccess(
+            false,
+            true,
+            listOf("com.example.a"),
+            emptyList(),
+            true,
+            true,
+            listOf("com.example.a"),
+            emptyList(),
+        ),
+        false,
+    )
+
+    // Service classes and mode transitions that need a full teardown.
+    expect(
+        "system proxy binds VpnService",
+        RootCapturePolicy.serviceKind(enable = true, rootMode = false),
+        RootCapturePolicy.ServiceKind.VPN,
+    )
+    expect(
+        "root capture binds core service",
+        RootCapturePolicy.serviceKind(enable = true, rootMode = true),
+        RootCapturePolicy.ServiceKind.CORE,
+    )
+    expect(
+        "disabled proxy binds core service",
+        RootCapturePolicy.serviceKind(enable = false, rootMode = false),
+        RootCapturePolicy.ServiceKind.CORE,
+    )
+    expect(
+        "first start needs no transition teardown",
+        RootCapturePolicy.transitionNeedsTeardown(null, null, true, true),
+        false,
+    )
+    expect(
+        "same transport mode keeps the live service",
+        RootCapturePolicy.transitionNeedsTeardown(true, false, true, false),
+        false,
+    )
+    expect(
+        "switching root mode needs a full teardown",
+        RootCapturePolicy.transitionNeedsTeardown(true, false, true, true),
+        true,
+    )
+    expect(
+        "changing enable needs a full teardown",
+        RootCapturePolicy.transitionNeedsTeardown(true, true, false, true),
+        true,
+    )
+    for (backend in listOf("tun2socks", "tun", "redir", "tproxy", "hybrid", "bpf2socks")) {
+        expect(
+            "$backend is a known backend",
+            RootCapturePolicy.isKnownBackend(backend),
+            true,
+        )
+    }
+    expect(
+        "null backend is not an explicit known backend",
+        RootCapturePolicy.isKnownBackend(null),
+        false,
+    )
+    expect(
+        "unknown backend is rejected",
+        RootCapturePolicy.isKnownBackend("bogus"),
+        false,
+    )
+
     println("RootCapturePolicyTest: $passed passed, $failures failed")
     if (failures > 0) exitProcess(1)
 }

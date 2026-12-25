@@ -184,6 +184,13 @@ set_ranges() {
   printf '%s\n' "$1" > "$TMP/work/access-ranges"
 }
 
+set_mode() {
+  rm -f "$TMP/work/access-mode"
+  if [ "$1" != "missing" ]; then
+    printf '%s\n' "$1" > "$TMP/work/access-mode"
+  fi
+}
+
 assert_has() {
   local name=$1 pattern=$2
   if ! grep -Eq -- "$pattern" "$TMP/log"; then
@@ -202,32 +209,55 @@ assert_not() {
   fi
 }
 
-# No access-ranges file: the script falls back to "everything except the app
-# UID" and still applies it per range.
+# No access-ranges or access-mode file: the script falls back to capture-all
+# ("everything except the app UID") and must also hijack UID 0's resolver
+# queries, matching RootAccessRanges.capture(ALL). Allow/deny keep UID 0
+# RETURN; capture-all must not, or Google Play's root-UID DNS bypasses fake-IP.
+set_mode missing
 rm -f "$TMP/work/access-ranges" "$TMP/work/access-ranges.default"
 run_case "default ranges" "127.0.0.1:15353" "[::1]:15353"
+assert_has "default ranges" '^iptables .* -p udp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination 127\.0\.0\.1:15353$'
+assert_has "default ranges" '^iptables .* -p tcp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination 127\.0\.0\.1:15353$'
 assert_has "default ranges" '^iptables .* -p udp --dport 53 -m owner --uid-owner 1-10122 -j DNAT --to-destination 127\.0\.0\.1:15353$'
 assert_has "default ranges" '^iptables .* -p tcp --dport 53 -m owner --uid-owner 10124-4294967294 -j DNAT --to-destination 127\.0\.0\.1:15353$'
 assert_not "default ranges" '^iptables .* -p udp --dport 53 -j DNAT'
+assert_not "default ranges" '^iptables .* --uid-owner 0 -j RETURN$'
+assert_has "default ranges" '^ip6tables .* -p udp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination \[::1\]:15353$'
+assert_has "default ranges" '^ip6tables .* -p tcp --dport 53 -m owner --uid-owner 0 -j DNAT --to-destination \[::1\]:15353$'
 assert_has "default ranges" '^ip6tables .* -m owner --uid-owner 1-10122 -j DNAT --to-destination \[::1\]:15353$'
 assert_has "default ranges" '^ip6tables .* -m owner --uid-owner 10124-4294967294 -j DNAT --to-destination \[::1\]:15353$'
 assert_has "default ranges" '^ip6tables .* -m owner --uid-owner 10123 -j RETURN$'
-assert_has "default ranges" '^ip6tables .* -m owner --uid-owner 0 -j RETURN$'
+assert_not "default ranges" '^ip6tables .* --uid-owner 0 -j RETURN$'
 assert_has "default ranges" '^RESTORE iptables$'
 assert_has "default ranges" '^RESTORE ip6tables$'
 grep -q 'IPv6 DNS :53 redirected to \[::1\]:15353' "$TMP/work/root.log"
 
-# Explicit allow list: only those ranges may be hijacked.
+# Explicit allow list: only those ranges may be hijacked, and root stays
+# exempt as in every pre-root.103 build.
+set_mode allow
 set_ranges "10101-10101
 10103-10103"
 run_case "allow list" "127.0.0.1:15353" "[::1]:15353"
 assert_has "allow list" '^iptables .* -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 127\.0\.0\.1:15353$'
 assert_has "allow list" '^iptables .* -p tcp --dport 53 -m owner --uid-owner 10103-10103 -j DNAT --to-destination 127\.0\.0\.1:15353$'
 assert_not "allow list" '--uid-owner 1-10122'
+assert_not "allow list" '--uid-owner 0 -j DNAT'
+assert_has "allow list" '^iptables .* --uid-owner 0 -j RETURN$'
 assert_has "allow list" '^ip6tables .* -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination \[::1\]:15353$'
+assert_has "allow list" '^ip6tables .* --uid-owner 0 -j RETURN$'
 
-# An existing but empty ranges file is an allow list with no apps: nothing is
-# captured, and the script must not fall back to the default ranges.
+# Deny mode also keeps the root exemption.
+set_mode deny
+set_ranges "10101-10101"
+run_case "deny list" "127.0.0.1:15353" "[::1]:15353"
+assert_has "deny list" '^iptables .* -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT --to-destination 127\.0\.0\.1:15353$'
+assert_not "deny list" '--uid-owner 0 -j DNAT'
+assert_has "deny list" '^iptables .* --uid-owner 0 -j RETURN$'
+assert_has "deny list" '^ip6tables .* --uid-owner 0 -j RETURN$'
+
+# An existing but empty allow ranges file captures nothing, and the script
+# must not fall back to the default ranges or install the root DNAT.
+set_mode allow
 set_ranges ""
 run_case "empty allow list" "127.0.0.1:15353" "[::1]:15353"
 assert_not "empty allow list" ' -j DNAT'
@@ -235,6 +265,7 @@ assert_not "empty allow list" '^RESTORE '
 grep -q 'access list empty' "$TMP/work/root.log"
 
 # IPv4-only and IPv6-address sanity checks.
+set_mode allow
 set_ranges "10101-10101"
 run_case "v4 only" "127.0.0.1:15353" ""
 assert_has "v4 only" '^iptables .* -p udp --dport 53 -m owner --uid-owner 10101-10101 -j DNAT'
@@ -318,6 +349,7 @@ grep -q 'DNS chain is not hooked into OUTPUT' "$TMP/work/root.log" || {
 
 # do_up() must propagate that failure: no ready file, an error status for
 # the app, and the half-installed rules removed before it exits.
+set_mode allow
 run_dns_up() {
   local name=$1 silent=$2 hook=${3:-0} rc=0
   : > "$TMP/log"
