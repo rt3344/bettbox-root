@@ -1,4 +1,4 @@
-From cbdbc25f5825fdaca88f52ced97506478439b158 Mon Sep 17 00:00:00 2001
+From f0e75daf9bd9c964b0ccab7829dc2a2841e771aa Mon Sep 17 00:00:00 2001
 From: rt3344 <369265147+rt3344@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 01:06:46 +0000
 Subject: [PATCH 88/88] root: hijack root UID DNS in capture-all mode

@@ -1,4 +1,4 @@
-From c04073f5373f943681a006f0e7546f2b1fc68e56 Mon Sep 17 00:00:00 2001
+From 9f9bb3dee125ac9ab3ab5ca735d88034701a0aac Mon Sep 17 00:00:00 2001
 From: rt3344 <369265147+rt3344@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 01:06:46 +0000
 Subject: [PATCH 86/88] root: tear down hot switches and services cleanly

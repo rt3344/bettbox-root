@@ -1,4 +1,4 @@
-From 6931c1f9d4445c008b90e470dea118e2f7105cbc Mon Sep 17 00:00:00 2001
+From 5327685f149f3eaa014e25e12e8f0791dbe1fb97 Mon Sep 17 00:00:00 2001
 From: rt3344 <369265147+rt3344@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 01:06:46 +0000
 Subject: [PATCH 87/88] root: require release signing for release builds

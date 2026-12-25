@@ -1,4 +1,4 @@
-From eb1b2a374ce4c5ac715c82c22299cc163e3529b3 Mon Sep 17 00:00:00 2001
+From 938454a63303d40de4f6b1ccc7b895ce2383d606 Mon Sep 17 00:00:00 2001
 From: rt3344 <369265147+rt3344@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 01:06:46 +0000
 Subject: [PATCH 85/88] root: apply access-control changes from provider
@@ -19,11 +19,11 @@ real VpnService access changes.
 ---
  .../bettbox/plugins/RootCapturePolicy.kt      | 82 +++++++++++++++++++
  lib/controller.dart                           |  8 +-
- lib/manager/vpn_manager.dart                  | 11 ++-
+ lib/manager/vpn_manager.dart                  | 12 ++-
  lib/models/config.dart                        | 13 +++
  lib/providers/config.dart                     |  4 +
  lib/views/access.dart                         | 18 ----
- 6 files changed, 112 insertions(+), 24 deletions(-)
+ 6 files changed, 113 insertions(+), 24 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootCapturePolicy.kt
 index 5beca8e1..cc9b5593 100644
@@ -138,10 +138,18 @@ index 0da5f62c..b5737a62 100644
      _rootAccessReloadTimer?.cancel();
      _rootAccessReloadTimer = Timer(const Duration(milliseconds: 300), () {
 diff --git a/lib/manager/vpn_manager.dart b/lib/manager/vpn_manager.dart
-index 3902c89e..d30b08b2 100644
+index 3902c89e..8ce94a30 100644
 --- a/lib/manager/vpn_manager.dart
 +++ b/lib/manager/vpn_manager.dart
-@@ -62,11 +62,16 @@ class _VpnContainerState extends ConsumerState<VpnManager> {
+@@ -2,6 +2,7 @@ import 'dart:async';
+ 
+ import 'package:bett_box/common/common.dart';
+ import 'package:bett_box/enum/enum.dart';
++import 'package:bett_box/models/models.dart';
+ import 'package:bett_box/providers/app.dart';
+ import 'package:bett_box/providers/state.dart';
+ import 'package:bett_box/state.dart';
+@@ -62,11 +63,16 @@ class _VpnContainerState extends ConsumerState<VpnManager> {
  
        // ROOT access-control edits are applied by reinstalling the capture
        // layer while the core keeps running. The VpnService path still needs
