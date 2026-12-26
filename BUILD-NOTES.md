@@ -2309,10 +2309,10 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
   看当前模式的活动有序列表），排序、过滤、手动输入和非活动列表不触发。
 - 0086 热切换/停止清理：`VpnPlugin` 引入 `captureEpoch`、统一
   `teardownRuntime()` 与绑定生命周期锁；切换或停止时无条件清理两个
-  service、解绑并释放 fd、`setHttpProxy(null)`，清理 watcher、通知、
-  helper 与 tether 残留；绑定超时/失败与过期 `onServiceConnected` 都会
-  解绑；`RootPlugin.takeTunFd()` 改用 `AtomicInteger` 原子取走；两个
-  service 的通知平台调用使用固定锁序
+  service、解绑并释放 fd，清理 watcher、通知、helper 与 tether 残留；
+  绑定超时/失败与过期 `onServiceConnected` 都会解绑；
+  `RootPlugin.takeTunFd()` 改用 `AtomicInteger` 原子取走；两个 service
+  的通知平台调用使用固定锁序
   `notificationPlatformLock -> notificationLock`，并在停止时清理
   wake lock、receiver 与待发速度通知。
 - 0087 release 签名：`android/app/build.gradle.kts` 仅在 release 构建且
@@ -2345,6 +2345,61 @@ TUN2SOCKS 的规则由脚本安装，不经过 helper，因此同一版本新增
 - 补丁栈 0001–0088 在干净 v1.20.5-pre2（`0574c713`）与 v1.20.5
   （`1424c808`）树 `git am --3way` 均通过；`bash -n` 与 `git diff --check`
   通过。
+
+### v1.20.6 重放与编译修复（2026-12-26）
+
+- 上游发布 v1.20.6（`95850991cba269a3ddbe36f1d49cf010a37d9598`，
+  versionCode `2026122401`）后 CI 定时构建失败；在全新的 v1.20.6 树上
+  重放 72 个补丁（保留原文件名/编号 0001–0088 及 0035–0037 的 l10n
+  改动），解决 `VpnPlugin.kt`、`BettboxVpnService.kt`、`lib_android.go`
+  等上下文冲突。冲突解决中没有遗留冲突标记。
+- 首次 v1.20.6 构建暴露三处 SDK 36 Kotlin 编译错误并在 0086 中修复：
+  - `VpnPlugin.connection` 显式声明为 `ServiceConnection`，避开对象
+    初始化器内自引用导致的递归类型推断；
+  - `BettboxService.onStartCommand` 只对 `intent == null` 调用
+    `ColdStart.resume()`，移除普通 `Service` 上不存在的
+    `SERVICE_INTERFACE` 引用；
+  - `BettboxVpnService` 保留上游带条件的 `setHttpProxy(...)` 调用；
+    compileSdk 36 将参数标注为非空，`setHttpProxy(null)` 无法编译。
+- 验证：
+  - 72 个补丁在干净 v1.20.6 工作树 `git am --3way` 全部成功，应用后
+    工作树与重放分支逐字节一致（含 `lib/l10n` 生成文件）；
+  - 主机/源码树回归 15 个脚本全部通过：`test-hev-tproxy.sh`、
+    `test-hev-tunnel.sh`、`test-hev-tproxy-shape.sh`、`test-root-dns6.sh`、
+    `test-rule-batching.sh`、`test-stale-listener.sh`、
+    `test-tether-sysctl.sh`、`test-ndk-match.sh`、`test-root-uid.sh`、
+    `test-root-uid-lookup.sh`、`test-tun2socks-dns.sh`、
+    `test-tun2socks-batch.sh`、`test-root-ipv6-failclose.sh`、
+    `test-root-capture-policy.sh`、`test-tether-clients.sh`（TUN2SOCKS
+    脚本显式指向 v1.20.6 树）；CI 的 test job 也全绿。
+
+CI 与发布（2026-12-26）：
+
+- CI run `51875751564`（head `7e63be4`）对 `tag=v1.20.6`、
+  `root_rev=103` 运行，check、test、8 个 build 矩阵与 publish 全部
+  success；`2026-12-26 01:27:32 UTC` 发布
+  `root-v1.20.6-r103`（非 prerelease）。
+- 产物：8 个 APK、8 个同名 `.sha256` sidecar、`sha256sums.txt`；
+  package `com.appshub.bettbox.root`，versionName
+  `1.20.6-root.103`，versionCode `2026122504`。`sha256sums.txt`
+  sha256 为 `66363d0bf19facf80c1cade849f3dce67fb00e744d1c3cff6531b1b70e335bac`。
+- 完整资产清单（字节与 sha256，与 `sha256sums.txt` 一致）：
+  - `Bettbox-1.20.6-root.103-android-arm64-v8a.apk` — 49,463,004 B —
+    `769ca6938b6fdefa628dd46f7d50a3d98c0bb2cd1d4ae6f858d6d2199efd599e`
+  - `Bettbox-1.20.6-root.103-android-armeabi-v7a.apk` — 50,070,036 B —
+    `f92261345704ca4687e8874f7f30f6d372df09900cef708501d2b181099c014d`
+  - `Bettbox-1.20.6-root.103-android-x86_64.apk` — 51,436,498 B —
+    `388f045d62c89c876757ee7346dc60bbbe0917dfdfb85f059230fc2401300a49`
+  - `Bettbox-1.20.6-root.103-android-universal.apk` — 115,426,304 B —
+    `c1ad30502d1374bc8db47acc987230026bddf9a87eef48e52057b9c0a5b05415`
+  - `Bettbox-1.20.6-root.103-android-standard-arm64-v8a.apk` — 59,597,084 B —
+    `d687b59c68269fbf3da748ecb7c8c9ae777f6a08fe413802dd00911a746b5356`
+  - `Bettbox-1.20.6-root.103-android-standard-armeabi-v7a.apk` — 59,975,076 B —
+    `3ff4dcb3544bacab750487b2b7526f696ac4a89a0cd5636ad269cdc23512616b`
+  - `Bettbox-1.20.6-root.103-android-standard-x86_64.apk` — 62,028,158 B —
+    `2c618c64e835c6e3cba1993df6c47f6d990c3a13989eac604d82b09e62ffa446`
+  - `Bettbox-1.20.6-root.103-android-standard-universal.apk` — 146,057,040 B —
+    `aff07ebb9bd0e9f1c59331eaed428af3531d67afd9873f907ce89136ca62f7bc`
 
 ## root.102 — 有界合并 UID 查询与非阻塞关闭（2026-12-20 / 2026-12-21）
 

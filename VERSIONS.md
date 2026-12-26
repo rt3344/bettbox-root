@@ -8,8 +8,9 @@ release 签名（证书 SHA-256
 与 root.102 及更早版本的旧 debug 证书不兼容，升级前必须卸载旧版；
 root.103 同时移除 slim 包、修复分应用代理热重载、热切换/停止清理与
 全量捕获模式下 UID 0 DNS 绕过，补丁栈共 72 个补丁文件（0001–0088），
-已 rebase 到 v1.20.6（`95850991`），待构建、校验并交付（结果补记于
-本文件）。
+已 rebase 到 v1.20.6（`95850991`），CI run `51875751564`（head
+`7e63be4`）check + test + 8 个 build + publish 全绿，已构建、校验并
+发布为 `root-v1.20.6-r103`（结果见下）。
 补丁栈最初 rebase 到预发行版 v1.20.5-pre2（`0574c713`，上游
 versionCode `2026120901`），并在其与 v1.20.5 上均构建验证。root.100 的
 补丁（0078–0082）已合入补丁栈，但该版 CI 未完成、没有发布或交付；
@@ -269,19 +270,19 @@ v4/v6 的安装、校验与删除。
 
 ## 最近交付
 
-root.103（2026-12-25），tag `root.103`，上游 v1.20.6（正式版）；
-补丁栈最初在 v1.20.5（正式版）与 v1.20.5-pre2（预发行版）上验证，随后
-rebase 到 v1.20.6（`95850991`）：
+root.103（2026-12-25 / 2026-12-26），tag `root.103`，上游 v1.20.6
+（正式版）；补丁栈最初在 v1.20.5（正式版）与 v1.20.5-pre2（预发行版）上
+验证，随后 rebase 到 v1.20.6（`95850991`）：
 
 - 新增 0085：`VpnSetting.onUpdate` 在有效 ROOT 访问选择变化时防抖
   300 ms 调用 `scheduleRootAccessReload()`，不再依赖离开访问控制页；
   `sameRootSelection` / `sameEffectiveAccess` 只比较实际安装的规则（关闭
   开关时忽略模式和两份列表，启用时只看当前模式的活动有序列表），排序、
   过滤、手动输入和非活动列表不触发重载。
-- 新增 0086：热切换或停止时无条件清理两个 service、解绑并释放绑定、
-  `setHttpProxy(null)`，清理 watcher、通知、回调与 helper；capture epoch
-  阻止过期 start/connected 回调复活已停止会话，`RootPlugin.takeTunFd()`
-  原子取走并清零 fd；通知平台调用使用固定锁序
+- 新增 0086：热切换或停止时无条件清理两个 service、解绑并释放绑定，
+  清理 watcher、通知、回调与 helper；capture epoch 阻止过期
+  start/connected 回调复活已停止会话，`RootPlugin.takeTunFd()` 原子取走
+  并清零 fd；通知平台调用使用固定锁序
   `notificationPlatformLock -> notificationLock`。
 - 新增 0087：release 构建缺少 release keystore 或签名属性时直接失败，
   不再回退 debug 签名；`scripts/build.sh` 同样强制四个
@@ -295,6 +296,20 @@ rebase 到 v1.20.6（`95850991`）：
   矩阵 APK、8 个 `.sha256` sidecar 与 `sha256sums.txt`。
 - 新签名与 root.102 及更早版本不同，旧版必须先卸载再安装，本地配置与
   数据会丢失。
+- v1.20.6 重放同时修复三处 SDK 36 Kotlin 编译问题：`VpnPlugin` 的
+  `ServiceConnection` 显式声明类型以避开自引用递归推断；`BettboxService`
+  去掉不存在于普通 `Service` 的 `SERVICE_INTERFACE` 判断；保留上游带条件
+  的 `setHttpProxy` 调用（SDK 36 的 `ProxyInfo` 参数为非空，不能传
+  `null`）。
+- 72 个补丁在干净 v1.20.6 树 `git am --3way` 全部成功且最终树一致；
+  15 个主机/源码树回归脚本全部通过。
+- CI run `51875751564`（head `7e63be4`）check + test + 8 个 build +
+  publish 全绿，`2026-12-26 01:27:32 UTC` 发布非 prerelease
+  `root-v1.20.6-r103`：versionName `1.20.6-root.103`，versionCode
+  `2026122504`；8 个 APK、8 个同名 `.sha256` sidecar 与 `sha256sums.txt`
+  （sha256 `66363d0bf19facf80c1cade849f3dce67fb00e744d1c3cff6531b1b70e335bac`）
+  全部生成并通过发布前校验。完整资产清单与 sha256 见 `BUILD-NOTES.md`
+  root.103 节。
 
 root.102（预发行版 2026-12-20、正式版 2026-12-21），tag `root.102`，
 上游 v1.20.5（正式版）与 v1.20.5-pre2（预发行版）：
