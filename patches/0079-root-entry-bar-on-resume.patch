@@ -1,4 +1,4 @@
-From c383f8f4815773f5a08121edc368769b929237a0 Mon Sep 17 00:00:00 2001
+From d7ece75f5a97cf9aabf57bddfca081fd2c34d1f6 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 01:50:24 +0000
 Subject: [PATCH] root: show the entry bar when a cached app returns

@@ -1,4 +1,4 @@
-From a9705018390e0389e239b71ea93b21819296efc5 Mon Sep 17 00:00:00 2001
+From a871fb31f13e132a72e9dd74d09ef766e199d7b9 Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@bettbox.local>
 Date: Sun, 13 Dec 2026 02:50:50 +0000
 Subject: [PATCH] root: attribute TUN2SOCKS sessions to the originating app
@@ -85,10 +85,10 @@ index 65a4a993..009bde00 100644
  object RootUidResolver {
      private const val TAG = "RootUidResolver"
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 0816311d..7a57aa25 100644
+index 0a90dd4a..073de655 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -809,10 +809,11 @@ data object VpnPlugin {
+@@ -942,10 +942,11 @@ data object VpnPlugin {
          if (!canStart) return false
  
          if (currentOptions.rootMode && (RootPlugin.isTunMode() || RootPlugin.isRedirMode())) {
@@ -103,7 +103,7 @@ index 0816311d..7a57aa25 100644
              RootUidResolver.ensureStarted(BettboxApplication.getAppContext())
          }
  
-@@ -935,10 +936,10 @@ data object VpnPlugin {
+@@ -1071,10 +1072,10 @@ data object VpnPlugin {
          // In root capture this process is not the active VpnService, so
          // getConnectionOwnerUid() throws SecurityException. TUN, REDIRECT and
          // the hybrid TCP half keep the original client tuple, so resolve it
@@ -118,6 +118,3 @@ index 0816311d..7a57aa25 100644
          val rootType = options?.rootModeType ?: "tun2socks"
          val rootCapture = options?.rootMode == true &&
              (rootType == "tun" || rootType == "redir" || rootType == "hybrid")
--- 
-2.56.1
-

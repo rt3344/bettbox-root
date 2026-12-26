@@ -1,4 +1,4 @@
-From 7461a8d8533f822afa31f667e35567e6b6f9f137 Mon Sep 17 00:00:00 2001
+From c36502fee818a5c353a4076a62bdf1608cf4eebd Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 11:10:16 +0000
 Subject: [PATCH] root: add tether client scan for MAC filter
@@ -184,10 +184,10 @@ index 00000000..24dea12c
 +    private val WHITESPACE = Regex("\\s+")
 +}
 diff --git a/arb/intl_en.arb b/arb/intl_en.arb
-index 85dd7f48..570a145e 100644
+index e9bd68e5..857cfa84 100644
 --- a/arb/intl_en.arb
 +++ b/arb/intl_en.arb
-@@ -437,6 +437,11 @@
+@@ -435,6 +435,11 @@
    "rootTetherFilterInvalid": "Invalid MAC address",
    "rootTetherFilterEmpty": "Enter at least one MAC address",
    "rootTetherFilterTooMany": "At most 16 MAC addresses",
@@ -200,10 +200,10 @@ index 85dd7f48..570a145e 100644
    "loopback": "Loopback Unlock",
    "loopbackDesc": "UWP loopback unlocking tool",
 diff --git a/arb/intl_zh_CN.arb b/arb/intl_zh_CN.arb
-index e7327a46..28eab0f5 100644
+index 806963ba..6da87a13 100644
 --- a/arb/intl_zh_CN.arb
 +++ b/arb/intl_zh_CN.arb
-@@ -437,6 +437,11 @@
+@@ -435,6 +435,11 @@
    "rootTetherFilterInvalid": "MAC 地址格式无效",
    "rootTetherFilterEmpty": "至少输入一个 MAC 地址",
    "rootTetherFilterTooMany": "最多 16 个 MAC 地址",
@@ -216,10 +216,10 @@ index e7327a46..28eab0f5 100644
    "loopback": "回环解锁工具",
    "loopbackDesc": "用于 UWP 回环解锁",
 diff --git a/arb/intl_zh_TC.arb b/arb/intl_zh_TC.arb
-index de35ecf5..d0f7eb00 100644
+index aa56e339..2789fd2c 100644
 --- a/arb/intl_zh_TC.arb
 +++ b/arb/intl_zh_TC.arb
-@@ -437,6 +437,11 @@
+@@ -435,6 +435,11 @@
    "rootTetherFilterInvalid": "MAC 位址格式無效",
    "rootTetherFilterEmpty": "至少輸入一個 MAC 位址",
    "rootTetherFilterTooMany": "最多 16 個 MAC 位址",
@@ -232,10 +232,10 @@ index de35ecf5..d0f7eb00 100644
    "loopback": "迴環解鎖工具",
    "loopbackDesc": "用於 UWP 迴環解鎖",
 diff --git a/lib/l10n/intl/messages_en.dart b/lib/l10n/intl/messages_en.dart
-index 67326ae1..e3308721 100644
+index da9e5c52..fefbae30 100644
 --- a/lib/l10n/intl/messages_en.dart
 +++ b/lib/l10n/intl/messages_en.dart
-@@ -2413,6 +2413,19 @@ class MessageLookup extends MessageLookupByLibrary {
+@@ -2430,6 +2430,19 @@ class MessageLookup extends MessageLookupByLibrary {
      "rootTetherFilterTooMany": MessageLookupByLibrary.simpleMessage(
        "At most 16 MAC addresses",
      ),
@@ -254,12 +254,12 @@ index 67326ae1..e3308721 100644
 +    "rootTetherScanning": MessageLookupByLibrary.simpleMessage("Scanning..."),
      "rotatingCircle": MessageLookupByLibrary.simpleMessage("Rotating Circle"),
      "rotatingPlain": MessageLookupByLibrary.simpleMessage("Rotating Plain"),
-     "routeAddCount": m80,
+     "routeAddCount": m83,
 diff --git a/lib/l10n/intl/messages_zh_CN.dart b/lib/l10n/intl/messages_zh_CN.dart
-index c51d7226..ea105044 100644
+index 42411a32..c7ee0b8c 100644
 --- a/lib/l10n/intl/messages_zh_CN.dart
 +++ b/lib/l10n/intl/messages_zh_CN.dart
-@@ -1826,6 +1826,13 @@ class MessageLookup extends MessageLookupByLibrary {
+@@ -1842,6 +1842,13 @@ class MessageLookup extends MessageLookupByLibrary {
      "rootTetherFilterTooMany": MessageLookupByLibrary.simpleMessage(
        "最多 16 个 MAC 地址",
      ),
@@ -272,12 +272,12 @@ index c51d7226..ea105044 100644
 +    "rootTetherScanning": MessageLookupByLibrary.simpleMessage("扫描中…"),
      "rotatingCircle": MessageLookupByLibrary.simpleMessage("单圆自转"),
      "rotatingPlain": MessageLookupByLibrary.simpleMessage("灵板翻转"),
-     "routeAddCount": m80,
+     "routeAddCount": m83,
 diff --git a/lib/l10n/intl/messages_zh_TC.dart b/lib/l10n/intl/messages_zh_TC.dart
-index 5f0b500f..551c5d64 100644
+index ee911b77..2080186e 100644
 --- a/lib/l10n/intl/messages_zh_TC.dart
 +++ b/lib/l10n/intl/messages_zh_TC.dart
-@@ -1836,6 +1836,13 @@ class MessageLookup extends MessageLookupByLibrary {
+@@ -1852,6 +1852,13 @@ class MessageLookup extends MessageLookupByLibrary {
      "rootTetherFilterTooMany": MessageLookupByLibrary.simpleMessage(
        "最多 16 個 MAC 位址",
      ),
@@ -290,12 +290,12 @@ index 5f0b500f..551c5d64 100644
 +    "rootTetherScanning": MessageLookupByLibrary.simpleMessage("掃描中…"),
      "rotatingCircle": MessageLookupByLibrary.simpleMessage("單圓自轉"),
      "rotatingPlain": MessageLookupByLibrary.simpleMessage("靈板翻轉"),
-     "routeAddCount": m80,
+     "routeAddCount": m83,
 diff --git a/lib/l10n/l10n.dart b/lib/l10n/l10n.dart
-index 5a7b86bd..4926ec63 100644
+index 5353cbb5..103c5e65 100644
 --- a/lib/l10n/l10n.dart
 +++ b/lib/l10n/l10n.dart
-@@ -3620,6 +3620,56 @@ class AppLocalizations {
+@@ -3600,6 +3600,56 @@ class AppLocalizations {
      );
    }
  
@@ -414,7 +414,7 @@ index 63df5e7a..0c685a8b 100644
  
  Service? get service => system.isAndroid ? Service() : null;
 diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
-index a5a74441..1a7a259f 100644
+index 381cc691..0547f7b8 100644
 --- a/lib/views/config/network.dart
 +++ b/lib/views/config/network.dart
 @@ -3,6 +3,7 @@ import 'dart:async';
@@ -573,6 +573,3 @@ index a5a74441..1a7a259f 100644
                  IdleFocusBuilder(
                    builder: (_, focusNode) => TvTextField(
                      focusNode: focusNode,
--- 
-2.56.1
-

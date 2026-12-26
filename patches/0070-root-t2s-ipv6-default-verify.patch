@@ -1,4 +1,4 @@
-From 2dc6331ee19582c930907a0b2fc3607ac716d8e8 Mon Sep 17 00:00:00 2001
+From f645e92a457f39b163076ad69342f6716684d40a Mon Sep 17 00:00:00 2001
 From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 20:24:14 +0000
 Subject: [PATCH] root: verify the IPv6 capture default route before writing
@@ -41,6 +41,3 @@ index 69505b0d..ede24922 100644
    install_dns_rules ||
      fail "cannot verify DNS :53 redirect; refusing to start TUN2SOCKS"
  
--- 
-2.56.1
-

@@ -1,7 +1,7 @@
-From 5327685f149f3eaa014e25e12e8f0791dbe1fb97 Mon Sep 17 00:00:00 2001
+From ae7fe58ebdd752f641572d1ad829ef1ab9103a92 Mon Sep 17 00:00:00 2001
 From: rt3344 <369265147+rt3344@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 01:06:46 +0000
-Subject: [PATCH 87/88] root: require release signing for release builds
+Subject: [PATCH] root: require release signing for release builds
 
 Do not silently sign a release APK with the debug key when the release
 keystore is missing. Only configure the release signingConfig for release

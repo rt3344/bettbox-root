@@ -1,7 +1,7 @@
-From 9f9bb3dee125ac9ab3ab5ca735d88034701a0aac Mon Sep 17 00:00:00 2001
+From 64be080b059009499d09c280382141002bc32815 Mon Sep 17 00:00:00 2001
 From: rt3344 <369265147+rt3344@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 01:06:46 +0000
-Subject: [PATCH 86/88] root: tear down hot switches and services cleanly
+Subject: [PATCH] root: tear down hot switches and services cleanly
 
 Switching between VpnService and ROOT capture, stopping, or losing a service
 binding left old capture helpers, service bindings, notification callbacks
@@ -19,10 +19,10 @@ both services clean up wake locks, receivers, helpers and pending speed
 updates when stopped.
 ---
  .../com/appshub/bettbox/plugins/RootPlugin.kt |  25 +-
- .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 877 +++++++++++++-----
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 881 +++++++++++++-----
  .../bettbox/services/BettboxService.kt        | 395 +++++---
- .../bettbox/services/BettboxVpnService.kt     | 509 ++++++----
- 4 files changed, 1299 insertions(+), 507 deletions(-)
+ .../bettbox/services/BettboxVpnService.kt     | 533 +++++++----
+ 4 files changed, 1317 insertions(+), 517 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 index 01edbbde..4099529d 100644
@@ -99,7 +99,7 @@ index 01edbbde..4099529d 100644
      }
  
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 4374e2d9..7582ec81 100644
+index 813590cd..ad44a402 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -14,6 +14,7 @@ import android.os.Build
@@ -118,15 +118,15 @@ index 4374e2d9..7582ec81 100644
  import com.appshub.bettbox.models.StartForegroundParams
  import com.appshub.bettbox.models.VpnOptions
  import com.appshub.bettbox.modules.SmartAutoStop
-@@ -36,6 +38,7 @@ import com.appshub.bettbox.modules.SuspendModule
- import com.appshub.bettbox.services.BaseServiceInterface
+@@ -37,6 +39,7 @@ import com.appshub.bettbox.services.BaseServiceInterface
  import com.appshub.bettbox.services.BettboxService
  import com.appshub.bettbox.services.BettboxVpnService
+ import com.appshub.bettbox.services.UnderlyingNetworkMode
 +import kotlinx.coroutines.CancellationException
  import kotlinx.coroutines.CoroutineScope
  import kotlinx.coroutines.SupervisorJob
  import kotlinx.coroutines.Dispatchers
-@@ -55,6 +58,7 @@ import java.net.Inet6Address
+@@ -56,6 +59,7 @@ import java.net.Inet6Address
  import java.net.InetSocketAddress
  import java.util.concurrent.ConcurrentHashMap
  import java.util.concurrent.atomic.AtomicBoolean
@@ -134,7 +134,7 @@ index 4374e2d9..7582ec81 100644
  import kotlin.concurrent.withLock
  
  data object VpnPlugin {
-@@ -101,6 +105,29 @@ data object VpnPlugin {
+@@ -102,6 +106,29 @@ data object VpnPlugin {
      @Volatile
      private var isBind = false
      private val isBinding = AtomicBoolean(false)
@@ -164,7 +164,7 @@ index 4374e2d9..7582ec81 100644
  
      val isConnecting: Boolean get() = isBinding.get() || bettBoxService != null
  
-@@ -134,30 +161,208 @@ data object VpnPlugin {
+@@ -140,30 +167,210 @@ data object VpnPlugin {
      private var bindTimeoutJob: Job? = null
      private val networkCallbackRegistered = AtomicBoolean(false)
  
@@ -248,6 +248,7 @@ index 4374e2d9..7582ec81 100644
 +     */
 +    private fun teardownRuntime() {
 +        stopSpeedTicker()
++        cancelOfflineUnderlyingCheck()
 +        rootNetworkCheckJob?.cancel()
 +        rootNetworkCheckJob = null
 +        rootWatchdogJob?.cancel()
@@ -260,6 +261,7 @@ index 4374e2d9..7582ec81 100644
 +            RootPlugin.stopAsync()
 +        }
 +        Core.stopTun()
++        (bettBoxService as? BettboxVpnService)?.clearEstablishedState()
 +        RootUidResolver.stop()
 +        releaseBoundService()
 +        runCatching {
@@ -385,10 +387,10 @@ index 4374e2d9..7582ec81 100644
          }
      }
  
-@@ -312,12 +517,52 @@ data object VpnPlugin {
-     }
+@@ -435,12 +642,52 @@ data object VpnPlugin {
  
      fun handleStart(options: VpnOptions): Boolean {
+         registerNetworkCallback()
 -        onUpdateNetwork()
 -        if (options.enable != this.options?.enable || options.rootMode != this.options?.rootMode) {
 -            this.bettBoxService = null
@@ -441,7 +443,7 @@ index 4374e2d9..7582ec81 100644
          handleStartService()
          return true
      }
-@@ -696,18 +941,7 @@ data object VpnPlugin {
+@@ -829,18 +1076,7 @@ data object VpnPlugin {
              }
          }
  
@@ -461,7 +463,7 @@ index 4374e2d9..7582ec81 100644
          false
      }
  
-@@ -748,6 +982,8 @@ data object VpnPlugin {
+@@ -881,6 +1117,8 @@ data object VpnPlugin {
  
          try {
              bettBoxService?.startForeground()
@@ -470,7 +472,7 @@ index 4374e2d9..7582ec81 100644
          } catch (e: Exception) {
              android.util.Log.e("VpnPlugin", "startForeground error: ${e.message}")
          }
-@@ -810,14 +1046,16 @@ data object VpnPlugin {
+@@ -943,14 +1181,16 @@ data object VpnPlugin {
      }
  
      private suspend fun applyNotificationSpeed(profileName: String, speedInfo: String) {
@@ -490,7 +492,7 @@ index 4374e2d9..7582ec81 100644
          }
      }
  
-@@ -830,14 +1068,16 @@ data object VpnPlugin {
+@@ -963,14 +1203,16 @@ data object VpnPlugin {
      fun restoreNotification() {
          stopSpeedTicker()
          scope.launch {
@@ -510,7 +512,7 @@ index 4374e2d9..7582ec81 100644
              }
          }
      }
-@@ -862,39 +1102,62 @@ data object VpnPlugin {
+@@ -995,39 +1237,62 @@ data object VpnPlugin {
      private fun handleStartService() {
          if (GlobalState.isCurrentlyStopping()) {
              android.util.Log.w("VpnPlugin", "VPN is in stopping state, delay start request")
@@ -583,7 +585,7 @@ index 4374e2d9..7582ec81 100644
                      wasSmartStopped = GlobalState.isSmartStopped
                      GlobalState.isSmartStopped = false
                      GlobalState.smartStopOverride = wasSmartStopped
-@@ -902,74 +1165,187 @@ data object VpnPlugin {
+@@ -1035,74 +1300,187 @@ data object VpnPlugin {
                      lastStartForegroundParams = null
                      true
                  }
@@ -791,7 +793,7 @@ index 4374e2d9..7582ec81 100644
                          }
                      }
                      return false
-@@ -986,13 +1362,20 @@ data object VpnPlugin {
+@@ -1119,13 +1497,20 @@ data object VpnPlugin {
              if (retry) {
                  android.util.Log.w("VpnPlugin", "VPN establish failed, retrying...")
                  delay(300)
@@ -812,7 +814,7 @@ index 4374e2d9..7582ec81 100644
  
          if (fd == null || (!currentOptions.rootMode && currentOptions.enable && fd <= 0)) {
              ServicePlugin.appError("VpnPlugin", "Establish VPN failed after retry")
-@@ -1032,6 +1415,7 @@ data object VpnPlugin {
+@@ -1165,6 +1550,7 @@ data object VpnPlugin {
                  preferred,
                  allowFallback,
              ).withIndex()) {
@@ -820,7 +822,7 @@ index 4374e2d9..7582ec81 100644
                  if (index > 0) {
                      ServicePlugin.appWarn(
                          "VpnPlugin",
-@@ -1041,6 +1425,8 @@ data object VpnPlugin {
+@@ -1174,6 +1560,8 @@ data object VpnPlugin {
                  }
                  rootStarted = try {
                      RootPlugin.start(currentOptions.copy(rootModeType = backend))
@@ -829,7 +831,7 @@ index 4374e2d9..7582ec81 100644
                  } catch (e: Exception) {
                      android.util.Log.e(
                          "VpnPlugin",
-@@ -1053,8 +1439,15 @@ data object VpnPlugin {
+@@ -1186,8 +1574,15 @@ data object VpnPlugin {
                      break
                  }
              }
@@ -845,7 +847,7 @@ index 4374e2d9..7582ec81 100644
                  ServicePlugin.appError(
                      "VpnPlugin",
                      if (allowFallback) {
-@@ -1081,14 +1474,20 @@ data object VpnPlugin {
+@@ -1214,14 +1609,20 @@ data object VpnPlugin {
          }
  
          val canStart = GlobalState.runLock.withLock {
@@ -871,7 +873,7 @@ index 4374e2d9..7582ec81 100644
  
          if (currentOptions.rootMode &&
              RootCapturePolicy.needsUidResolver(
-@@ -1102,14 +1501,30 @@ data object VpnPlugin {
+@@ -1235,14 +1636,30 @@ data object VpnPlugin {
              RootUidResolver.ensureStarted(BettboxApplication.getAppContext())
          }
  
@@ -907,7 +909,7 @@ index 4374e2d9..7582ec81 100644
              RootUidResolver.stop()
              if (currentOptions.rootMode) RootPlugin.stop()
              ServicePlugin.appError("VpnPlugin", "Start TUN failed")
-@@ -1133,6 +1548,8 @@ data object VpnPlugin {
+@@ -1266,6 +1683,8 @@ data object VpnPlugin {
          if (currentOptions.rootMode && RootPlugin.isTunMode()) {
              val rootReady = try {
                  RootPlugin.activate()
@@ -916,7 +918,7 @@ index 4374e2d9..7582ec81 100644
              } catch (e: Exception) {
                  android.util.Log.e("VpnPlugin", "Root TUN activate error: ${e.message}")
                  false
-@@ -1151,7 +1568,9 @@ data object VpnPlugin {
+@@ -1284,7 +1703,9 @@ data object VpnPlugin {
          }
  
          val started = GlobalState.runLock.withLock {
@@ -927,7 +929,7 @@ index 4374e2d9..7582ec81 100644
                  Core.stopTun()
                  RootUidResolver.stop()
                  if (currentOptions.rootMode) RootPlugin.stopAsync()
-@@ -1174,6 +1593,8 @@ data object VpnPlugin {
+@@ -1307,6 +1728,8 @@ data object VpnPlugin {
              // own TPROXY listener. A failure must not take the VPN down.
              try {
                  RootPlugin.startTether(currentOptions)
@@ -936,7 +938,7 @@ index 4374e2d9..7582ec81 100644
              } catch (e: Exception) {
                  ServicePlugin.appWarn(
                      "VpnPlugin",
-@@ -1242,7 +1663,7 @@ data object VpnPlugin {
+@@ -1378,7 +1801,7 @@ data object VpnPlugin {
          // the hint always wins. TUN, REDIRECT, the hybrid TCP half and the
          // TPROXY IPv4 TCP path keep the original client tuple; those are
          // resolved from the root /proc/net map instead.
@@ -945,7 +947,7 @@ index 4374e2d9..7582ec81 100644
          val rootCapture = options?.rootMode == true &&
              RootCapturePolicy.needsUidResolver(rootType)
          val nextUid = when {
-@@ -1303,6 +1724,7 @@ data object VpnPlugin {
+@@ -1439,6 +1862,7 @@ data object VpnPlugin {
          if (!current.rootMode) return@withLock false
          val running = GlobalState.currentRunState == RunState.START
          if (onlyIfRunning && !running) return@withLock false
@@ -953,7 +955,7 @@ index 4374e2d9..7582ec81 100644
          var targetType = newType
          if (running) {
              val (hasIpv4, hasIpv6) = defaultNetworkFamilies()
-@@ -1335,6 +1757,9 @@ data object VpnPlugin {
+@@ -1471,6 +1895,9 @@ data object VpnPlugin {
              return@withLock true
          }
  
@@ -963,7 +965,7 @@ index 4374e2d9..7582ec81 100644
          ServicePlugin.appError(
              "VpnPlugin",
              "Root backend $targetType failed, rolling back to $oldType",
-@@ -1345,16 +1770,11 @@ data object VpnPlugin {
+@@ -1481,16 +1908,11 @@ data object VpnPlugin {
              // backend that is not actually capturing traffic.
              return@withLock false
          }
@@ -984,7 +986,7 @@ index 4374e2d9..7582ec81 100644
          false
      }
  
-@@ -1379,7 +1799,19 @@ data object VpnPlugin {
+@@ -1515,7 +1937,19 @@ data object VpnPlugin {
                  running = GlobalState.currentRunState == RunState.START,
                  rootMode = current.rootMode,
                  backend = current.rootModeType,
@@ -1005,7 +1007,7 @@ index 4374e2d9..7582ec81 100644
              )
              val updated = current.copy(accessControl = accessControl)
              if (!plan.reload) {
-@@ -1387,6 +1819,7 @@ data object VpnPlugin {
+@@ -1523,6 +1957,7 @@ data object VpnPlugin {
                  return@withLock true
              }
  
@@ -1013,7 +1015,7 @@ index 4374e2d9..7582ec81 100644
              val type = plan.backend
              options = updated.copy(rootModeType = type)
              ServicePlugin.appWarn(
-@@ -1400,7 +1833,9 @@ data object VpnPlugin {
+@@ -1536,7 +1971,9 @@ data object VpnPlugin {
                  )
                  return@withLock true
              }
@@ -1024,7 +1026,7 @@ index 4374e2d9..7582ec81 100644
                  // Stopped while the capture was being replaced; there is
                  // nothing to restore.
                  return@withLock false
-@@ -1420,19 +1855,11 @@ data object VpnPlugin {
+@@ -1556,19 +1993,11 @@ data object VpnPlugin {
                  )
                  return@withLock true
              }
@@ -1048,7 +1050,7 @@ index 4374e2d9..7582ec81 100644
              false
          }
  
-@@ -1446,25 +1873,45 @@ data object VpnPlugin {
+@@ -1582,25 +2011,45 @@ data object VpnPlugin {
       */
      private suspend fun applyRootCapture(type: String): Boolean {
          val base = options ?: return false
@@ -1098,7 +1100,7 @@ index 4374e2d9..7582ec81 100644
              RootPlugin.stop()
              return false
          }
-@@ -1478,92 +1925,56 @@ data object VpnPlugin {
+@@ -1614,94 +2063,56 @@ data object VpnPlugin {
              RootPlugin.stop()
              return false
          }
@@ -1169,6 +1171,7 @@ index 4374e2d9..7582ec81 100644
 -        }
 -
 -        stopSpeedTicker()
+-        cancelOfflineUnderlyingCheck()
 -        rootNetworkCheckJob?.cancel()
 -        rootNetworkCheckJob = null
 -        rootWatchdogJob?.cancel()
@@ -1183,6 +1186,7 @@ index 4374e2d9..7582ec81 100644
 -            RootPlugin.stopAsync()
 -        }
 -        Core.stopTun()
+-        (serviceRef as? BettboxVpnService)?.clearEstablishedState()
 -        RootUidResolver.stop()
 -        serviceRef?.stop()
 -
@@ -1222,7 +1226,7 @@ index 4374e2d9..7582ec81 100644
      }
  
      private fun releaseIdleNetworkCallback() {
-@@ -1578,7 +1989,11 @@ data object VpnPlugin {
+@@ -1716,7 +2127,11 @@ data object VpnPlugin {
              GlobalState.updateRunState(RunState.STOP)
              GlobalState.isSmartStopped = true
          }
@@ -1232,11 +1236,11 @@ index 4374e2d9..7582ec81 100644
 +        awaitingVpnPermission = false
 +        cancelSessionJobs(cancelStart = true)
 +        clearPendingNotificationState()
+         cancelOfflineUnderlyingCheck()
          suspendModule?.uninstall()
          suspendModule = null
-         if (options?.rootMode == true || RootPlugin.isRunning()) {
-@@ -1587,11 +2002,13 @@ data object VpnPlugin {
-         Core.stopTun()
+@@ -1727,11 +2142,13 @@ data object VpnPlugin {
+         (bettBoxService as? BettboxVpnService)?.clearEstablishedState()
          RootUidResolver.stop()
          Core.suspended(true)
 +        // Keep the bound service alive for the suspended notification, but
@@ -1252,10 +1256,10 @@ index 4374e2d9..7582ec81 100644
          scope.launch(Dispatchers.Main) {
              Toast.makeText(BettboxApplication.getAppContext(), "Bettbox Suspended", Toast.LENGTH_SHORT).show()
          }
-@@ -1599,35 +2016,25 @@ data object VpnPlugin {
-     }
+@@ -1740,35 +2157,25 @@ data object VpnPlugin {
  
      fun handleSmartResume(options: VpnOptions): Boolean {
+         registerNetworkCallback()
 -        scope.launch {
 -            val startAllowed = GlobalState.runLock.withLock {
 -                if (GlobalState.currentRunState == RunState.START) return@withLock false
@@ -1307,7 +1311,7 @@ index 4374e2d9..7582ec81 100644
          }
          return true
      }
-@@ -1642,41 +2049,53 @@ data object VpnPlugin {
+@@ -1783,41 +2190,53 @@ data object VpnPlugin {
          bindTimeoutJob?.cancel()
          bindTimeoutJob = scope.launch {
              delay(10_000L)
@@ -1880,10 +1884,10 @@ index cab918ad..e245c1f8 100644
          super.onDestroy()
      }
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxVpnService.kt b/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxVpnService.kt
-index 5013d658..20d926c3 100644
+index e6612b46..ad3e2fc1 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxVpnService.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxVpnService.kt
-@@ -11,6 +11,7 @@ import android.os.Binder
+@@ -12,6 +12,7 @@ import android.os.Binder
  import android.os.Build
  import android.os.IBinder
  import android.os.Parcel
@@ -1891,7 +1895,7 @@ index 5013d658..20d926c3 100644
  import android.os.PowerManager
  import android.util.Log
  import androidx.core.app.NotificationCompat
-@@ -39,10 +40,21 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+@@ -52,6 +53,11 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
  
      @Volatile
      private var isStopped = false
@@ -1903,6 +1907,9 @@ index 5013d658..20d926c3 100644
  
      @Volatile
      private var hasStartedForeground = false
+@@ -60,6 +66,12 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+     private var isVpnEstablished = false
+     private var appliedUnderlyingMode: UnderlyingNetworkMode = UnderlyingNetworkMode.FollowSystemDefault
  
 +    private var cachedBuilder: NotificationCompat.Builder? = null
 +    private var cachedBuilderSuspended: Boolean? = null
@@ -1913,7 +1920,7 @@ index 5013d658..20d926c3 100644
      private var unlockReceiver: BroadcastReceiver? = null
      private val fairMemoryHelper = FairMemoryHelper(TAG)
      
-@@ -63,6 +75,8 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+@@ -80,6 +92,8 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
  
          unlockReceiver = object : BroadcastReceiver() {
              override fun onReceive(context: Context?, intent: Intent?) {
@@ -1922,7 +1929,7 @@ index 5013d658..20d926c3 100644
                  when (intent?.action) {
                      Intent.ACTION_SCREEN_OFF -> {
                          VpnPlugin.notifyScreenStateChanged(false)
-@@ -74,11 +88,11 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+@@ -91,11 +105,11 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
                          VpnPlugin.updateSpeedTicker(true)
                      }
                  }
@@ -1936,7 +1943,7 @@ index 5013d658..20d926c3 100644
                  }
              }
          }
-@@ -104,92 +118,125 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+@@ -121,89 +135,124 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
          ColdStart.resume()
      }
  
@@ -1961,7 +1968,10 @@ index 5013d658..20d926c3 100644
 -                val cidr = options.ipv6Address.toCIDR()
 -                Log.d("addAddress6", "address: ${cidr.address} prefixLength:${cidr.prefixLength}")
 +    override suspend fun start(options: VpnOptions): Int {
-+        if (isStopped) return -1
++        if (isStopped) {
++            clearEstablishedState()
++            return -1
++        }
 +        return with(Builder()) {
 +            options.ipv4Address.takeIf { it.isNotEmpty() }?.let { ipv4 ->
 +                val cidr = ipv4.toCIDR()
@@ -2002,13 +2012,13 @@ index 5013d658..20d926c3 100644
 +                    }
 +                }.onFailure { Log.d("addAddress6", "IPv6 is not supported.") }
 +            }
- 
--        setMtu(options.mtu.takeIf { it in 1280..65535 } ?: 9000)
++
 +            if (options.dnsServerAddress.isNotBlank()) {
 +                runCatching { addDnsServer(options.dnsServerAddress) }
 +                    .onFailure { Log.e(TAG, "Invalid DNS: ${options.dnsServerAddress}") }
 +            }
-+
+ 
+-        setMtu(options.mtu.takeIf { it in 1280..65535 } ?: 9000)
 +            setMtu(options.mtu.takeIf { it in 1280..65535 } ?: 9000)
  
 -        val accessControl = options.accessControl
@@ -2065,13 +2075,28 @@ index 5013d658..20d926c3 100644
 +                }
 +            }
  
+-        val initialUnderlyingMode = VpnPlugin.initialUnderlyingNetworkMode()
+-        if (initialUnderlyingMode is UnderlyingNetworkMode.Explicit) {
+-            setUnderlyingNetworks(initialUnderlyingMode.toNetworkArray())
+-        }
++            if (isStopped) {
++                clearEstablishedState()
++                return@with -1
++            }
+ 
 -        val fd = runCatching { establish()?.detachFd() }.getOrElse { e ->
 -            ServicePlugin.appWarn(TAG, "Establish VPN failed: ${e.message}")
 -            null
 -        }
 -        if (fd != null && fd > 0) {
--            return fd
-+            if (isStopped) return@with -1
+-            synchronized(underlyingLock) {
+-                isVpnEstablished = true
+-                appliedUnderlyingMode = initialUnderlyingMode
++            val initialUnderlyingMode = VpnPlugin.initialUnderlyingNetworkMode()
++            if (initialUnderlyingMode is UnderlyingNetworkMode.Explicit) {
++                setUnderlyingNetworks(initialUnderlyingMode.toNetworkArray())
++            }
++
 +            var pfd: ParcelFileDescriptor? = null
 +            val fd = runCatching {
 +                val descriptor = establish()
@@ -2088,17 +2113,29 @@ index 5013d658..20d926c3 100644
 +                -1
 +            }
 +            if (fd <= 0) {
++                clearEstablishedState()
 +                Log.e(TAG, "Establish VPN rejected by system")
 +                -1
 +            } else if (isStopped) {
 +                runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
++                clearEstablishedState()
 +                -1
 +            } else {
++                synchronized(underlyingLock) {
++                    isVpnEstablished = true
++                    appliedUnderlyingMode = initialUnderlyingMode
++                }
 +                fd
-+            }
+             }
+-            return fd
          }
+-        clearEstablishedState()
 -        Log.e(TAG, "Establish VPN rejected by system")
 -        -1
+     }
+ 
+     internal fun applyUnderlyingNetworkMode(mode: UnderlyingNetworkMode): Boolean =
+@@ -230,16 +279,22 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
      }
  
      override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -2124,7 +2161,7 @@ index 5013d658..20d926c3 100644
                  }
              }
          }
-@@ -197,125 +244,276 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+@@ -247,126 +302,277 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
      }
  
      internal suspend fun restoreNotification() {
@@ -2142,26 +2179,27 @@ index 5013d658..20d926c3 100644
 +            hasStartedForeground
          }
 +        if (shouldStart) startForeground()
-     }
- 
--    override fun stop() {
--        if (isStopped) return
--        isStopped = true
--        hasStartedForeground = false
--        lastNotificationText = null
++    }
++
 +    private fun unregisterUnlockReceiver() {
 +        val receiver = unlockReceiver ?: return
 +        unlockReceiver = null
 +        runCatching { unregisterReceiver(receiver) }
 +            .onFailure { Log.w(TAG, "unregister receiver failed: ${it.message}") }
-+    }
+     }
  
+     override fun stop() {
+         clearEstablishedState()
+-        if (isStopped) return
+-        isStopped = true
+-        hasStartedForeground = false
+-        lastNotificationText = null
+-
 -        runCatching {
 -            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
 -                stopForeground(STOP_FOREGROUND_REMOVE)
 -            } else {
 -                stopForeground(true)
-+    override fun stop() {
 +        val firstStop = synchronized(notificationPlatformLock) {
 +            val claimed = synchronized(notificationLock) {
 +                if (isStopped) {
@@ -2490,7 +2528,7 @@ index 5013d658..20d926c3 100644
          }
      }
  
-@@ -365,10 +563,7 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+@@ -417,10 +623,7 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
  
      override fun onDestroy() {
          stop()

@@ -1,4 +1,4 @@
-From c31f330f3be8bb96cf46ba2615cbf8e68a0fcd8c Mon Sep 17 00:00:00 2001
+From 1d6f0dfeb2bfe03329f114a8a9bb14e4c09273ec Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 16:42:15 +0000
 Subject: [PATCH] root: show the top progress bar during profile hot reload
@@ -8,10 +8,10 @@ Subject: [PATCH] root: show the top progress bar during profile hot reload
  1 file changed, 26 insertions(+), 17 deletions(-)
 
 diff --git a/lib/controller.dart b/lib/controller.dart
-index 73c6f613..a12a1593 100644
+index 809947a4..409c26bf 100644
 --- a/lib/controller.dart
 +++ b/lib/controller.dart
-@@ -690,25 +690,34 @@ class AppController {
+@@ -704,25 +704,34 @@ class AppController {
            _ref.read(isRestartingCoreProvider.notifier).value = false;
          }
        } else {
@@ -63,6 +63,3 @@ index 73c6f613..a12a1593 100644
        }
        _ref.read(logsProvider.notifier).clearCoreLogs();
        _ref.read(requestsProvider.notifier).value = FixedList(maxLength);
--- 
-2.56.1
-

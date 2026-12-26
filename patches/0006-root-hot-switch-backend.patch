@@ -1,4 +1,4 @@
-From 64916a3e0e38e49649c4e5809c6c135bf8900760 Mon Sep 17 00:00:00 2001
+From 8b6574488a9e52711cc70cf69fafbc915be579f6 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 03:14:43 +0000
 Subject: [PATCH] root: hot-swap capture backend without restarting the core
@@ -36,10 +36,10 @@ index 7d3e4e61..6a0df7be 100644
              "requestSmartAutoStopCheck" -> {
                  VpnPlugin.requestSmartAutoStopCheck()
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index a48952bc..d674f192 100644
+index b0db6959..a608543d 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -43,6 +43,9 @@ import java.util.Collections
+@@ -44,6 +44,9 @@ import java.util.Collections
  import kotlinx.coroutines.delay
  import kotlinx.coroutines.isActive
  import kotlinx.coroutines.launch
@@ -49,7 +49,7 @@ index a48952bc..d674f192 100644
  import kotlinx.coroutines.withContext
  import kotlinx.coroutines.withTimeoutOrNull
  import java.net.Inet4Address
-@@ -57,6 +60,9 @@ data object VpnPlugin {
+@@ -58,6 +61,9 @@ data object VpnPlugin {
      @Volatile
      private var options: VpnOptions? = null
  
@@ -59,7 +59,7 @@ index a48952bc..d674f192 100644
      @Volatile
      private var isBind = false
      private val isBinding = AtomicBoolean(false)
-@@ -907,6 +913,97 @@ data object VpnPlugin {
+@@ -1043,6 +1049,97 @@ data object VpnPlugin {
          ""
      }
  
@@ -158,10 +158,10 @@ index a48952bc..d674f192 100644
          val serviceRef: BaseServiceInterface?
          val wasBound: Boolean
 diff --git a/lib/controller.dart b/lib/controller.dart
-index 7d5a88e0..3a69b586 100644
+index 699c6a56..ca1026e6 100644
 --- a/lib/controller.dart
 +++ b/lib/controller.dart
-@@ -253,6 +253,18 @@ class AppController {
+@@ -266,6 +266,18 @@ class AppController {
      }
    }
  
@@ -201,7 +201,7 @@ index ee0561f2..78f1c2f9 100644
  
  Service? get service => system.isAndroid ? Service() : null;
 diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
-index 261e7a98..d8770479 100644
+index 822e85ad..1ca18464 100644
 --- a/lib/views/config/network.dart
 +++ b/lib/views/config/network.dart
 @@ -31,6 +31,17 @@ Future<void> _handleNetworkConfigChange(WidgetRef ref) async {
@@ -250,6 +250,3 @@ index 261e7a98..d8770479 100644
          },
        ),
      );
--- 
-2.56.1
-

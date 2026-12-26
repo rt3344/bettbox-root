@@ -1,4 +1,4 @@
-From d324cd5942f7e149b1bfcea5dc517103d164ff41 Mon Sep 17 00:00:00 2001
+From 684e68200de57b2ef5bbc314c42750083f39c913 Mon Sep 17 00:00:00 2001
 From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 20:38:21 +0000
 Subject: [PATCH] root: verify the IPv4 capture default route before writing
@@ -46,6 +46,3 @@ index ede24922..950fe9f1 100644
    if [ "$access_count" -gt 0 ]; then
      if [ "$v6_routed" = 1 ]; then
        ip -6 route show default table "$TABLE" 2>/dev/null |
--- 
-2.56.1
-

@@ -1,4 +1,4 @@
-From 5bf08d97bf8229292dd61605f4d1821aae9a53a6 Mon Sep 17 00:00:00 2001
+From eeb7f6e9613a44d569858b49bbd9706fc6d19ab2 Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@bettbox.local>
 Date: Sat, 12 Dec 2026 10:11:29 +0000
 Subject: [PATCH] root: attribute BPF2SOCKS TCP connections to the originating
@@ -25,10 +25,10 @@ ASSOCIATE; per-datagram attribution stays a separate problem.
  5 files changed, 80 insertions(+), 6 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index bf6fa3d1..0816311d 100644
+index 3fa2aec0..0a90dd4a 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -935,14 +935,16 @@ data object VpnPlugin {
+@@ -1071,14 +1071,16 @@ data object VpnPlugin {
          // In root capture this process is not the active VpnService, so
          // getConnectionOwnerUid() throws SecurityException. TUN, REDIRECT and
          // the hybrid TCP half keep the original client tuple, so resolve it
@@ -155,10 +155,10 @@ index 93239197..013d9ba5 100644
  	if err != nil {
  		conn.Close()
 diff --git a/core/lib_android.go b/core/lib_android.go
-index 25e34f68..0337447a 100644
+index 114839ca..524c7553 100644
 --- a/core/lib_android.go
 +++ b/core/lib_android.go
-@@ -69,6 +69,13 @@ func (t *TunHandler) handleProtect(fd int) {
+@@ -70,6 +70,13 @@ func (t *TunHandler) handleProtect(fd int) {
  }
  
  func (t *TunHandler) handleResolveProcess(source, target net.Addr) string {
@@ -172,7 +172,7 @@ index 25e34f68..0337447a 100644
  	_ = t.limit.Acquire(context.Background(), 1)
  	defer t.limit.Release(1)
  
-@@ -79,14 +86,14 @@ func (t *TunHandler) handleResolveProcess(source, target net.Addr) string {
+@@ -80,14 +87,14 @@ func (t *TunHandler) handleResolveProcess(source, target net.Addr) string {
  		return ""
  	}
  	var protocol int
@@ -189,7 +189,7 @@ index 25e34f68..0337447a 100644
  		uid = platform.QuerySocketUidFromProcFs(source, target)
  	}
  	return ResolveProcess(cb, protocol, source.String(), target.String(), uid)
-@@ -246,7 +253,11 @@ func initTunHook() {
+@@ -247,7 +254,11 @@ func initTunHook() {
  		if handler == nil {
  			return "", errors.New("tun is closed")
  		}
@@ -202,6 +202,3 @@ index 25e34f68..0337447a 100644
  	}
  }
  
--- 
-2.56.1
-

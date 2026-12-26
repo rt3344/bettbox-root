@@ -1,4 +1,4 @@
-From d513307427008e71395381fd2677ae5734c97c3a Mon Sep 17 00:00:00 2001
+From aa0cbea5804d41ac9ee0ce2b25c737c4882fcd2d Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@localhost>
 Date: Sat, 12 Dec 2026 08:31:42 +0000
 Subject: [PATCH] root: detect FCM by Google MCS ports without fake-IP
@@ -25,6 +25,3 @@ index 97b4cb8d..b290cec3 100644
  	case metadata.DstPort == 443:
  		return host == "mtalk.google.com" || strings.HasSuffix(host, "-mtalk.google.com")
  	}
--- 
-2.56.1
-

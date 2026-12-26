@@ -1,4 +1,4 @@
-From 64a3bba24e952aa98c949361293cd8c751f9c2c3 Mon Sep 17 00:00:00 2001
+From f3d9d74cf9526a0ce49b3dfbe57fceaa738c24d7 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 15:02:21 +0000
 Subject: [PATCH] root: use built-in option sheet for tether filter mode
@@ -8,7 +8,7 @@ Subject: [PATCH] root: use built-in option sheet for tether filter mode
  1 file changed, 25 insertions(+), 27 deletions(-)
 
 diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
-index 1a7a259f..6e4bfdc4 100644
+index 0547f7b8..7c1affa7 100644
 --- a/lib/views/config/network.dart
 +++ b/lib/views/config/network.dart
 @@ -237,12 +237,18 @@ class _RootTetherFilterItemState extends ConsumerState<RootTetherFilterItem> {
@@ -81,6 +81,3 @@ index 1a7a259f..6e4bfdc4 100644
                  ),
                  Align(
                    alignment: Alignment.centerLeft,
--- 
-2.56.1
-

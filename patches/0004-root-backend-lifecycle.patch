@@ -1,4 +1,4 @@
-From 335f924848240558cfd88b7f0840d8f4e07c6b4a Mon Sep 17 00:00:00 2001
+From ae949e56eef228f99d756f691d5e0bdd7a2f2052 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 19:37:46 +0000
 Subject: [PATCH] root: serialize backends and fix hev hooks
@@ -363,10 +363,10 @@ index 70087bd8..6b10e469 100644
  
      private fun captureOutput(child: java.lang.Process, output: StringBuilder) {
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 5e23897a..a61098c8 100644
+index a1b6026f..3e745b36 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -755,8 +755,8 @@ data object VpnPlugin {
+@@ -888,8 +888,8 @@ data object VpnPlugin {
  
          val canStart = GlobalState.runLock.withLock {
              if (GlobalState.currentRunState != RunState.START) {
@@ -377,7 +377,7 @@ index 5e23897a..a61098c8 100644
                  bettBoxService?.stop()
                  false
              } else true
-@@ -811,7 +811,7 @@ data object VpnPlugin {
+@@ -944,7 +944,7 @@ data object VpnPlugin {
              if (GlobalState.currentRunState != RunState.START) {
                  Core.stopTun()
                  RootUidResolver.stop()
@@ -386,7 +386,7 @@ index 5e23897a..a61098c8 100644
                  return@withLock false
              }
              scope.launch {
-@@ -927,7 +927,8 @@ data object VpnPlugin {
+@@ -1064,7 +1064,8 @@ data object VpnPlugin {
          if (options?.rootMode == true || RootPlugin.isRunning()) {
              // Teardown runs off the main thread; the watchdog in the helper
              // script also removes the routes if this process is killed.
@@ -395,8 +395,8 @@ index 5e23897a..a61098c8 100644
 +            RootPlugin.stopAsync()
          }
          Core.stopTun()
-         RootUidResolver.stop()
-@@ -982,7 +983,7 @@ data object VpnPlugin {
+         (serviceRef as? BettboxVpnService)?.clearEstablishedState()
+@@ -1121,7 +1122,7 @@ data object VpnPlugin {
          suspendModule?.uninstall()
          suspendModule = null
          if (options?.rootMode == true || RootPlugin.isRunning()) {
@@ -404,7 +404,4 @@ index 5e23897a..a61098c8 100644
 +            RootPlugin.stopAsync()
          }
          Core.stopTun()
-         RootUidResolver.stop()
--- 
-2.56.1
-
+         (bettBoxService as? BettboxVpnService)?.clearEstablishedState()

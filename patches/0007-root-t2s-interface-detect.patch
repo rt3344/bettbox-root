@@ -1,4 +1,4 @@
-From cd76a3c092c6ce4ec24d13f0259af9387faebc47 Mon Sep 17 00:00:00 2001
+From 121f1022d1366b263908b7cfc1d9ff4125b7600d Mon Sep 17 00:00:00 2001
 From: Bettbox ROOT <root@bettbox.local>
 Date: Sat, 12 Dec 2026 03:59:25 +0000
 Subject: [PATCH] root: detect TUN2SOCKS interface without sysfs
@@ -69,6 +69,3 @@ index 0fe634f4..a35fa4e7 100644
          val hev = runCatching {
              File(workDir, "hev.log").readLines().takeLast(4).joinToString(" | ")
          }.getOrDefault("")
--- 
-2.56.1
-

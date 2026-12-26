@@ -1,4 +1,4 @@
-From 20de900c938e9bb19c4c9e75027f6847482c70a5 Mon Sep 17 00:00:00 2001
+From fc5d6a2fce6ed1af65f7be3e501b247ad8cf2323 Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@localhost>
 Date: Sat, 12 Dec 2026 08:40:54 +0000
 Subject: [PATCH] root: detect FCM over 443 by sniffed SNI
@@ -116,6 +116,3 @@ index fd4065cb..837005fc 100644
  		}
  	}
  }
--- 
-2.56.1
-

@@ -1,4 +1,4 @@
-From aeaba8d09df233d224814de555c666c199e42e47 Mon Sep 17 00:00:00 2001
+From bf04e4fa4036f658ad873bd9ed7c3dd511b23d2f Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@localhost>
 Date: Sat, 12 Dec 2026 08:25:56 +0000
 Subject: [PATCH] root: suppress restart tip after live backend swap
@@ -32,6 +32,3 @@ index 3ca373c8..af5a6963 100644
          return; // No tip needed
        }
  
--- 
-2.56.1
-

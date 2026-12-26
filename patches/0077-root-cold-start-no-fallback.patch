@@ -1,4 +1,4 @@
-From 35307b0913bb9954dc551f3f37514386b583fafd Mon Sep 17 00:00:00 2001
+From beecc0dd1980b54002a7cca8a4677a4d5e30047c Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 05:35:27 +0000
 Subject: [PATCH] root: keep cold start on the selected backend
@@ -36,10 +36,10 @@ index e10b933e..5beca8e1 100644
       * Backends to try after the live capture exited, in order.
       *
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index abea0696..4374e2d9 100644
+index 64a7006f..813590cd 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -926,6 +926,7 @@ data object VpnPlugin {
+@@ -1059,6 +1059,7 @@ data object VpnPlugin {
          currentOptions: VpnOptions,
          retry: Boolean,
          notifyOnFailure: Boolean,
@@ -47,7 +47,7 @@ index abea0696..4374e2d9 100644
      ): Boolean {
          resumeCore()
          var fd: Int? = 0
-@@ -1003,11 +1004,11 @@ data object VpnPlugin {
+@@ -1136,11 +1137,11 @@ data object VpnPlugin {
          }
  
          if (currentOptions.rootMode) {
@@ -64,7 +64,7 @@ index abea0696..4374e2d9 100644
              val selectedBackend = RootCapturePolicy.effectiveBackend(
                  currentOptions.rootModeType,
                  null,
-@@ -1027,7 +1028,10 @@ data object VpnPlugin {
+@@ -1160,7 +1161,10 @@ data object VpnPlugin {
              }
              var rootStarted = false
              var effectiveBackend = preferred
@@ -76,7 +76,7 @@ index abea0696..4374e2d9 100644
                  if (index > 0) {
                      ServicePlugin.appWarn(
                          "VpnPlugin",
-@@ -1050,7 +1054,16 @@ data object VpnPlugin {
+@@ -1183,7 +1187,16 @@ data object VpnPlugin {
                  }
              }
              if (!rootStarted) {
@@ -94,7 +94,7 @@ index abea0696..4374e2d9 100644
                  GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
                  if (notifyOnFailure) {
                      ServicePlugin.notifyVpnStartFailed()
-@@ -1605,7 +1618,12 @@ data object VpnPlugin {
+@@ -1746,7 +1759,12 @@ data object VpnPlugin {
  
              (bettBoxService as? BettboxService)?.resetNotificationBuilder()
              (bettBoxService as? BettboxVpnService)?.resetNotificationBuilder()
@@ -108,6 +108,3 @@ index abea0696..4374e2d9 100644
              withContext(Dispatchers.Main) {
                  Toast.makeText(BettboxApplication.getAppContext(), "Bettbox Connected", Toast.LENGTH_SHORT).show()
              }
--- 
-2.56.1
-

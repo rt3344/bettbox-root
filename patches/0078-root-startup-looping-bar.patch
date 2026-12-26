@@ -1,4 +1,4 @@
-From 40c58ba80136dd6152c96f82bb2099ebe794da99 Mon Sep 17 00:00:00 2001
+From 74d7d7908e7a96dfc79287d24af3cfffb2c7fff8 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 04:37:08 +0000
 Subject: [PATCH] root: show a looping bar while the app starts
@@ -16,7 +16,7 @@ Subject: [PATCH] root: show a looping bar while the app starts
  create mode 100644 test/widgets/loading_bar_test.dart
 
 diff --git a/lib/controller/startup.dart b/lib/controller/startup.dart
-index 431cd354..31179280 100644
+index ac9bed55..787ed30d 100644
 --- a/lib/controller/startup.dart
 +++ b/lib/controller/startup.dart
 @@ -138,7 +138,32 @@ extension AppControllerStartup on AppController {
@@ -256,7 +256,7 @@ index 8042b29c..c0d67856 100644
      );
    }
 diff --git a/lib/widgets/widgets.dart b/lib/widgets/widgets.dart
-index b2548788..26841f0f 100644
+index f92ffc02..4d10ceb1 100644
 --- a/lib/widgets/widgets.dart
 +++ b/lib/widgets/widgets.dart
 @@ -18,6 +18,7 @@ export 'user_agent_dialog.dart';

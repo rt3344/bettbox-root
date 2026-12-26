@@ -1,4 +1,4 @@
-From dc4a62884c8c1a24dd9221fa344c0c7203160823 Mon Sep 17 00:00:00 2001
+From 48fff88271570dd29067b55748fa6bcc0a80800a Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 16:42:15 +0000
 Subject: [PATCH] root: capture TPROXY IPv4 TCP through REDIRECT
@@ -71,10 +71,10 @@ index 3d6b68f8..2affd741 100644
          pidFile.delete()
          childPidFile.delete()
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index e5fe5c30..197eca6f 100644
+index cb136bbb..cc135f4b 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -939,12 +939,14 @@ data object VpnPlugin {
+@@ -1072,12 +1072,14 @@ data object VpnPlugin {
          }
          if (!canStart) return false
  
@@ -95,6 +95,3 @@ index e5fe5c30..197eca6f 100644
              RootUidResolver.ensureStarted(BettboxApplication.getAppContext())
          }
  
--- 
-2.56.1
-

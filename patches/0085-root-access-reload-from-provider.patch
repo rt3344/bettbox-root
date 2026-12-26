@@ -1,8 +1,7 @@
-From 938454a63303d40de4f6b1ccc7b895ce2383d606 Mon Sep 17 00:00:00 2001
+From 9275d4eaafa0920ec07a9c82e475dff5e7ca4fe0 Mon Sep 17 00:00:00 2001
 From: rt3344 <369265147+rt3344@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 01:06:46 +0000
-Subject: [PATCH 85/88] root: apply access-control changes from provider
- updates
+Subject: [PATCH] root: apply access-control changes from provider updates
 
 Leaving the access page was the only trigger for scheduleRootAccessReload(),
 so changing the selection (or the list arriving from another route) could
@@ -119,10 +118,10 @@ index 5beca8e1..cc9b5593 100644
      fun attemptOrder(preferred: String?): List<String> {
          val first = preferred?.takeIf { it.isNotBlank() }
 diff --git a/lib/controller.dart b/lib/controller.dart
-index 0da5f62c..b5737a62 100644
+index 2f32d7ed..3684cb9e 100644
 --- a/lib/controller.dart
 +++ b/lib/controller.dart
-@@ -290,9 +290,11 @@ class AppController {
+@@ -303,9 +303,11 @@ class AppController {
  
    /// Applies an edited ROOT access selection without a full proxy restart.
    ///
@@ -170,7 +169,7 @@ index 3902c89e..8ce94a30 100644
        if (onlySmartAutoStopChanged ||
            onlyQuickResponseChanged ||
 diff --git a/lib/models/config.dart b/lib/models/config.dart
-index c5e7c821..0fd55b50 100644
+index f571f015..7d8d8c83 100644
 --- a/lib/models/config.dart
 +++ b/lib/models/config.dart
 @@ -310,6 +310,19 @@ extension AccessControlExt on AccessControl {
@@ -194,7 +193,7 @@ index c5e7c821..0fd55b50 100644
  
  @freezed
 diff --git a/lib/providers/config.dart b/lib/providers/config.dart
-index c93e7104..fe2f4047 100644
+index 02d05fee..fc274a8c 100644
 --- a/lib/providers/config.dart
 +++ b/lib/providers/config.dart
 @@ -50,7 +50,11 @@ class VpnSetting extends _$VpnSetting with AutoDisposeNotifierMixin {

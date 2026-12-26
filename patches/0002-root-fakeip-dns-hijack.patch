@@ -1,4 +1,4 @@
-From 6ea16c300acc9cfed1733226a4dee3087163e929 Mon Sep 17 00:00:00 2001
+From 58df49346557e7987ac4edc258f2d3e3014cf503 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 17:43:25 +0000
 Subject: [PATCH] root: make fake-IP work in every root backend
@@ -20,8 +20,8 @@ Subject: [PATCH] root: make fake-IP work in every root backend
  .../com/appshub/bettbox/plugins/RootPlugin.kt | 42 ++++++++++++--
  core/Clash.Meta/dns/server.go                 |  8 +++
  core/lib_android.go                           |  5 +-
- core/patch.go                                 | 20 ++++++-
- core/patch_test.go                            |  6 +-
+ core/profile/patch.go                         | 20 ++++++-
+ core/profile/patch_test.go                    |  6 +-
  core/state/state.go                           |  1 +
  core/tun/tun.go                               |  6 ++
  8 files changed, 132 insertions(+), 11 deletions(-)
@@ -251,10 +251,10 @@ index d476c297..546cc16e 100644
  	if addr == address && service != nil {
  		server.SetService(service)
 diff --git a/core/lib_android.go b/core/lib_android.go
-index 01469ae9..b594bf32 100644
+index 0ee6ab44..c1d86430 100644
 --- a/core/lib_android.go
 +++ b/core/lib_android.go
-@@ -156,7 +156,10 @@ func handleStopRedir() {
+@@ -157,7 +157,10 @@ func handleStopRedir() {
  func handleGetDnsListen() string {
  	tunLock.Lock()
  	defer tunLock.Unlock()
@@ -266,11 +266,11 @@ index 01469ae9..b594bf32 100644
  		return ""
  	}
  	return currentConfig.DNS.Listen
-diff --git a/core/patch.go b/core/patch.go
-index 37e0d093..e6c5e8ef 100644
---- a/core/patch.go
-+++ b/core/patch.go
-@@ -360,7 +360,25 @@ func patchDns(raw *config.RawConfig, params *PatchParams, defaults *config.RawCo
+diff --git a/core/profile/patch.go b/core/profile/patch.go
+index f21b95b0..2065f20c 100644
+--- a/core/profile/patch.go
++++ b/core/profile/patch.go
+@@ -346,7 +346,25 @@ func patchDns(raw *config.RawConfig, params *PatchParams, defaults *config.RawCo
  	}
  	listen := raw.DNS.Listen
  	if strings.HasSuffix(listen, ":53") {
@@ -296,11 +296,11 @@ index 37e0d093..e6c5e8ef 100644
 +		raw.DNS.Listen = listen
  	}
  	noProviders := raw.ProxyProvider == nil && raw.RuleProvider == nil
- 	hasLocalNameserver := false
-diff --git a/core/patch_test.go b/core/patch_test.go
-index 8c8bfb1f..b9e46f17 100644
---- a/core/patch_test.go
-+++ b/core/patch_test.go
+ 	hasLocalNameserver := slices.ContainsFunc(raw.DNS.ProxyServerNameserver, func(nameserver string) bool {
+diff --git a/core/profile/patch_test.go b/core/profile/patch_test.go
+index 55a62983..fff829e5 100644
+--- a/core/profile/patch_test.go
++++ b/core/profile/patch_test.go
 @@ -259,9 +259,9 @@ func TestApplyPatchAndroidDns(t *testing.T) {
  		listen string
  	}{
@@ -315,7 +315,7 @@ index 8c8bfb1f..b9e46f17 100644
  	for _, item := range cases {
  		rawCfg := parsePatchProfile(t, item.dns+"\nntp: {enable: true, write-to-system: true}\n")
 diff --git a/core/state/state.go b/core/state/state.go
-index 62f9deba..c16c68a5 100644
+index 20db2aeb..e2cf4d06 100644
 --- a/core/state/state.go
 +++ b/core/state/state.go
 @@ -8,6 +8,7 @@ import (
@@ -327,10 +327,10 @@ index 62f9deba..c16c68a5 100644
  type AndroidVpnOptions struct {
  	Enable                bool           `json:"enable"`
 diff --git a/core/tun/tun.go b/core/tun/tun.go
-index d8c61ac8..56d27bbb 100644
+index 19eb8a2b..e35ff717 100644
 --- a/core/tun/tun.go
 +++ b/core/tun/tun.go
-@@ -44,6 +44,12 @@ func Start(fd int, device string, stack constant.TUNStack, disableIcmpForwarding
+@@ -63,6 +63,12 @@ func Start(fd int, device string, stack constant.TUNStack, disableIcmpForwarding
  
  	var dnsHijack []string
  	dnsHijack = append(dnsHijack, net.JoinHostPort(state.GetDnsServerAddress(), "53"))
@@ -343,6 +343,3 @@ index d8c61ac8..56d27bbb 100644
  
  	validMtu := mtu
  	if validMtu < 1280 || validMtu > 65535 {
--- 
-2.56.1
-

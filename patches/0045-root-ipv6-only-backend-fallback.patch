@@ -1,4 +1,4 @@
-From d2212f16d2b4e1d6aac5f57ae679f01275563828 Mon Sep 17 00:00:00 2001
+From ad8967434847e1efe396f6a4a712d07e84f488c4 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 18:15:32 +0000
 Subject: [PATCH] root: fall back to TUN2SOCKS on IPv6-only networks
@@ -75,10 +75,10 @@ index e6b22523..eb1a67d1 100644
          } else {
              backend
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 197eca6f..4010243d 100644
+index cc135f4b..977d7aab 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -519,14 +519,16 @@ data object VpnPlugin {
+@@ -652,14 +652,16 @@ data object VpnPlugin {
       * root.30 adapted only at start and on an explicit backend switch. A
       * REDIRECT capture that moves to an IPv6-only network keeps rejecting
       * IPv6 with no IPv4 to fall back to, so the device loses connectivity.
@@ -98,6 +98,3 @@ index 197eca6f..4010243d 100644
              return
          }
          rootNetworkCheckJob?.cancel()
--- 
-2.56.1
-

@@ -1,4 +1,4 @@
-From a949a3f1dda3b733bd9ff08d6721f677b4abc28b Mon Sep 17 00:00:00 2001
+From 9b075d2dc6bdcd388fdf57781cc6134fecedbefa Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@localhost>
 Date: Sat, 12 Dec 2026 09:04:41 +0000
 Subject: [PATCH] root: stop reporting expected redir UDP EPERM as a failure
@@ -30,6 +30,3 @@ index 3a0a8aad..6175eb32 100644
  	}
  
  	log.Infoln("Redirect proxy listening at: %s", redirListener.Address())
--- 
-2.56.1
-

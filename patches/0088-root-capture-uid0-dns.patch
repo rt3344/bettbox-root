@@ -1,7 +1,7 @@
-From f0e75daf9bd9c964b0ccab7829dc2a2841e771aa Mon Sep 17 00:00:00 2001
+From 2532f1dff0e3a734eb689e035c47691add99665e Mon Sep 17 00:00:00 2001
 From: rt3344 <369265147+rt3344@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 01:06:46 +0000
-Subject: [PATCH 88/88] root: hijack root UID DNS in capture-all mode
+Subject: [PATCH] root: hijack root UID DNS in capture-all mode
 
 Android resolver queries and Google Play's download stack issue DNS from
 UID 0. In capture-all mode the TUN2SOCKS DNS chain returned UID 0 before the

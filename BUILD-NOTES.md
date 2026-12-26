@@ -48,9 +48,9 @@ rules and patch index, and `history/` for the 28 pre-import source commits.
   (DNS gating + `:15353`, TUN2SOCKS DNS DNAT, TUN IPv6 DNS, unique TUN
   names). `patches/0003-root-resolve-process-owner.patch` is the root.5
   process-lookup fix. The full 72-patch stack (0001–0088) is based on
-  appshubcc/Bettbox v1.20.5-pre2 (`0574c713`) and verified with
-  `git am --3way` on a clean v1.20.5-pre2 tree; CI also applies the same
-  stack to v1.20.5 stable (`1424c808`).
+  appshubcc/Bettbox v1.20.6 (`95850991`) and verified with
+  `git am --3way` on a clean v1.20.6 tree; it was previously verified on
+  v1.20.5-pre2 (`0574c713`) and v1.20.5 stable (`1424c808`).
 - `helper/root-tun.c` is compiled by `scripts/build.sh` into
   `libbettbox-root-tunfd.so` for each selected ABI.
 - `vendor/<abi>/libhev-socks5-tunnel-cli.so`, `libhev-socks5-tproxy-cli.so`

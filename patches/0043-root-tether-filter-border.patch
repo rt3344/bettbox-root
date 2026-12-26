@@ -1,4 +1,4 @@
-From 1d8b62257ea43790b6e81623f13e7b0a6481b966 Mon Sep 17 00:00:00 2001
+From 2de181df75b1a9884ddd503774a9e426f3c61821 Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 16:42:15 +0000
 Subject: [PATCH] root: outline the tether filter mode selector
@@ -8,7 +8,7 @@ Subject: [PATCH] root: outline the tether filter mode selector
  1 file changed, 24 insertions(+), 16 deletions(-)
 
 diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
-index 6e4bfdc4..f7b704bf 100644
+index 7c1affa7..2decedf2 100644
 --- a/lib/views/config/network.dart
 +++ b/lib/views/config/network.dart
 @@ -306,22 +306,30 @@ class _RootTetherFilterItemState extends ConsumerState<RootTetherFilterItem> {
@@ -58,6 +58,3 @@ index 6e4bfdc4..f7b704bf 100644
                    ),
                  ),
                  Align(
--- 
-2.56.1
-

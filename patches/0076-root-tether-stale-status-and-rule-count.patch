@@ -1,4 +1,4 @@
-From 77f1acff22ee337c146ed1befc5f2b3e3623d468 Mon Sep 17 00:00:00 2001
+From e2741654bfd030264dd401f07bf845d2be10acae Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 05:14:07 +0000
 Subject: [PATCH] root: clear the stale tether status and count rules with
@@ -41,6 +41,3 @@ index c10fffa3..01edbbde 100644
  
          if (!binary.exists()) {
              ServicePlugin.appWarn(TAG, "Root tether helper missing: ${binary.absolutePath}")
--- 
-2.56.1
-

@@ -1,4 +1,4 @@
-From b2dfe70469d0b1fe95092ed992c9d2bb8acf4e42 Mon Sep 17 00:00:00 2001
+From a15ff700bc3248d5e7e0d1cf9acfcc17196c831c Mon Sep 17 00:00:00 2001
 From: rt3344 <369265147+rt3344@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 09:52:39 +0000
 Subject: [PATCH] root: bound UID resolver work and stop waiting in teardown
@@ -588,10 +588,10 @@ index 00000000..5fc54e77
 +	}
 +}
 diff --git a/core/lib_android.go b/core/lib_android.go
-index 4bbe11a5..aabb524b 100644
+index 12f2dbf7..4b015f93 100644
 --- a/core/lib_android.go
 +++ b/core/lib_android.go
-@@ -37,28 +37,76 @@ import (
+@@ -38,28 +38,76 @@ import (
  type TunHandler struct {
  	listener *sing_tun.Listener
  	callback unsafe.Pointer
@@ -684,7 +684,7 @@ index 4bbe11a5..aabb524b 100644
  
  	cb := t.callback
  	if cb == nil {
-@@ -76,8 +124,18 @@ func (t *TunHandler) handleResolveProcess(source, target net.Addr) string {
+@@ -77,8 +125,18 @@ func (t *TunHandler) handleResolveProcess(source, target net.Addr) string {
  // UID (the bpf2socks SOCKS5 bridge) skip the /proc/net socket lookup. A
  // negative hint keeps the historical behaviour.
  func (t *TunHandler) handleResolveProcessWithUid(source, target net.Addr, uidHint int) string {
@@ -705,7 +705,7 @@ index 4bbe11a5..aabb524b 100644
  
  	// Root REDIRECT installs the hook without a sing-tun listener; only the
  	// callback is required. It can also be cleared by a concurrent close().
-@@ -202,10 +260,7 @@ func handleStartTun(fd int, callback unsafe.Pointer) bool {
+@@ -203,10 +261,7 @@ func handleStartTun(fd int, callback unsafe.Pointer) bool {
  			releaseObject(callback)
  			return false
  		}
@@ -716,8 +716,8 @@ index 4bbe11a5..aabb524b 100644
 +		handler := newTunHandler(callback)
  		tunHandler.Store(handler)
  		initTunHook()
- 		resetOverlays(tunnel.Proxies(), tunnel.Providers())
-@@ -227,10 +282,7 @@ func handleStartTun(fd int, callback unsafe.Pointer) bool {
+ 		overlay.ResetAll(tunnel.Proxies(), tunnel.Providers())
+@@ -228,10 +283,7 @@ func handleStartTun(fd int, callback unsafe.Pointer) bool {
  		// lookup still has to be installed: the redir listener sees the
  		// original client socket, and the Kotlin side resolves its owner
  		// through the root /proc/net map. Keep the JNI callback for that hook.
@@ -729,6 +729,3 @@ index 4bbe11a5..aabb524b 100644
  		tunHandler.Store(handler)
  		initTunHook()
  	} else {
--- 
-2.56.1
-

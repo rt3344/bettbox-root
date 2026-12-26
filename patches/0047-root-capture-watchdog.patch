@@ -1,4 +1,4 @@
-From a296b58f54d6938c33f44c6a088fcfd329e378f8 Mon Sep 17 00:00:00 2001
+From 79cbdf5a4e0e8f0a3dbfb2cbe312ca0b3f5b8fcb Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 19:15:15 +0000
 Subject: [PATCH] root: recover from a dead capture helper
@@ -74,10 +74,10 @@ index 2affd741..7132f5b1 100644
      fun takeTunFd(): Int = tunFd
  
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 4010243d..a7cbe182 100644
+index 977d7aab..e56f9a27 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -77,6 +77,27 @@ data object VpnPlugin {
+@@ -78,6 +78,27 @@ data object VpnPlugin {
      @Volatile
      private var rootNetworkCheckJob: Job? = null
  
@@ -105,7 +105,7 @@ index 4010243d..a7cbe182 100644
      @Volatile
      private var isBind = false
      private val isBinding = AtomicBoolean(false)
-@@ -575,6 +596,96 @@ data object VpnPlugin {
+@@ -708,6 +729,96 @@ data object VpnPlugin {
          }
      }
  
@@ -202,7 +202,7 @@ index 4010243d..a7cbe182 100644
      private fun describeNetwork(network: Network): String {
          val cm = connectivity ?: return network.toString()
          val caps = cm.getNetworkCapabilities(network)
-@@ -1030,6 +1141,8 @@ data object VpnPlugin {
+@@ -1163,6 +1274,8 @@ data object VpnPlugin {
                      "Tether capture failed: ${e.message}"
                  )
              }
@@ -210,8 +210,8 @@ index 4010243d..a7cbe182 100644
 +            scheduleRootWatchdog()
          }
          onUpdateNetwork()
-         if (started) ServicePlugin.notifyRunStateChanged(RunState.START)
-@@ -1177,6 +1290,7 @@ data object VpnPlugin {
+         if (started) {
+@@ -1313,6 +1426,7 @@ data object VpnPlugin {
  
          ServicePlugin.appWarn("VpnPlugin", "Switching root backend: $oldType -> $targetType")
          if (applyRootCapture(targetType)) {
@@ -219,7 +219,7 @@ index 4010243d..a7cbe182 100644
              ServicePlugin.appWarn("VpnPlugin", "Root backend switched to $targetType")
              return@withLock true
          }
-@@ -1339,6 +1453,7 @@ data object VpnPlugin {
+@@ -1475,6 +1589,7 @@ data object VpnPlugin {
                      )
                  }
          }
@@ -227,8 +227,8 @@ index 4010243d..a7cbe182 100644
          return true
      }
  
-@@ -1363,6 +1478,9 @@ data object VpnPlugin {
-         stopSpeedTicker()
+@@ -1500,6 +1615,9 @@ data object VpnPlugin {
+         cancelOfflineUnderlyingCheck()
          rootNetworkCheckJob?.cancel()
          rootNetworkCheckJob = null
 +        rootWatchdogJob?.cancel()
@@ -237,6 +237,3 @@ index 4010243d..a7cbe182 100644
          suspendModule?.uninstall()
          suspendModule = null
          if (options?.rootMode == true || RootPlugin.isRunning()) {
--- 
-2.56.1
-

@@ -1,4 +1,4 @@
-From a394e998acd71b2ebad0e71a36f893848e0a0dd6 Mon Sep 17 00:00:00 2001
+From d9834ceed76674802a799a9a5bcaee9efc1ca5b5 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 06:46:19 +0000
 Subject: [PATCH] root: adapt capture backend when the network becomes
@@ -44,10 +44,10 @@ index 55d74aaa..e6b22523 100644
          val reload: Boolean,
          val backend: String,
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index e0fb1384..d2bd56da 100644
+index e0768c5d..e453fd1a 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -65,6 +65,17 @@ data object VpnPlugin {
+@@ -66,6 +66,17 @@ data object VpnPlugin {
      /** Serializes capture-layer backend swaps triggered from settings. */
      private val backendSwitchLock = Mutex()
  
@@ -65,7 +65,7 @@ index e0fb1384..d2bd56da 100644
      @Volatile
      private var isBind = false
      private val isBinding = AtomicBoolean(false)
-@@ -398,6 +409,7 @@ data object VpnPlugin {
+@@ -523,6 +534,7 @@ data object VpnPlugin {
              val dnsList = linkProperties.dnsServers.map { it.asSocketAddressText(53) }
              networkDnsMap[network] = dnsList
              onUpdateNetwork()
@@ -73,19 +73,19 @@ index e0fb1384..d2bd56da 100644
          }
      }
  
-@@ -467,6 +479,8 @@ data object VpnPlugin {
-         }.onFailure {
-             android.util.Log.e("VpnPlugin", "Failed to unregister network callback: ${it.message}")
+@@ -596,6 +608,8 @@ data object VpnPlugin {
          }.also {
+             defaultNetwork = null
+             defaultNetworkTracked = false
 +            rootNetworkCheckJob?.cancel()
 +            rootNetworkCheckJob = null
              networks.clear()
              networkDnsMap.clear()
              onUpdateNetwork()
-@@ -478,6 +492,10 @@ data object VpnPlugin {
-         defaultNetwork = network
-         defaultNetworkTracked = true
-         onUpdateNetwork()
+@@ -611,6 +625,10 @@ data object VpnPlugin {
+             isPhysicalInternetCapabilities(connectivity?.getNetworkCapabilities(it))
+         }
+         syncUnderlyingNetworks(availableNetwork = physicalAvailable)
 +        // Also covers the first default network after a start that ran
 +        // before DHCP/SLAAC finished: the capture may have kept REDIRECT
 +        // because the address families were still unknown.
@@ -93,7 +93,7 @@ index e0fb1384..d2bd56da 100644
          if (!changed) return
  
          defaultNetworkChangedAt = SystemClock.elapsedRealtime()
-@@ -493,6 +511,57 @@ data object VpnPlugin {
+@@ -626,6 +644,57 @@ data object VpnPlugin {
          SmartAutoStop.check(defaultChanged = true)
      }
  
@@ -151,7 +151,7 @@ index e0fb1384..d2bd56da 100644
      private fun describeNetwork(network: Network): String {
          val cm = connectivity ?: return network.toString()
          val caps = cm.getNetworkCapabilities(network)
-@@ -1031,7 +1100,8 @@ data object VpnPlugin {
+@@ -1167,7 +1236,8 @@ data object VpnPlugin {
  
      /**
       * Capture-layer backend swap used when the user changes ROOT backend
@@ -161,7 +161,7 @@ index e0fb1384..d2bd56da 100644
       *
       * The core keeps its config, fake-IP/DNS cache and mixed listener; only
       * the kernel capture is replaced. The backends are mutually exclusive
-@@ -1040,11 +1110,19 @@ data object VpnPlugin {
+@@ -1176,11 +1246,19 @@ data object VpnPlugin {
       * coexist), so the old one is torn down first. Packets in flight are
       * dropped and reconnect; a failed swap rolls back to the old backend
       * before giving up.
@@ -182,15 +182,12 @@ index e0fb1384..d2bd56da 100644
          var targetType = newType
          if (running) {
              val (hasIpv4, hasIpv6) = defaultNetworkFamilies()
-@@ -1244,6 +1322,8 @@ data object VpnPlugin {
-         }
+@@ -1381,6 +1459,8 @@ data object VpnPlugin {
  
          stopSpeedTicker()
+         cancelOfflineUnderlyingCheck()
 +        rootNetworkCheckJob?.cancel()
 +        rootNetworkCheckJob = null
          suspendModule?.uninstall()
          suspendModule = null
          if (options?.rootMode == true || RootPlugin.isRunning()) {
--- 
-2.56.1
-

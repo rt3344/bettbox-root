@@ -1,4 +1,4 @@
-From 07910162d96b7e7ed58845c4302cd14c2788de7b Mon Sep 17 00:00:00 2001
+From 1fdfca0edd3ef281c5db10c71fc38288c7dcf25f Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 07:10:23 +0000
 Subject: [PATCH] root: fix TUN2SOCKS uid range check under mksh
@@ -34,6 +34,3 @@ index 4026b019..b7e279bd 100644
  
    # Private ranges and multicast must keep using the physical network.
    for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 \
--- 
-2.56.1
-

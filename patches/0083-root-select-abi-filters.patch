@@ -1,4 +1,4 @@
-From e382d2e072d3e9578411bcc2247c2489231e5119 Mon Sep 17 00:00:00 2001
+From 7d573aba405ab40f879501fe7d9e728378465b7d Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 08:38:40 +0000
 Subject: [PATCH] root: select packaged ABIs per build
@@ -48,6 +48,3 @@ index 9d00e73d..9c912b99 100644
          }
          // Independent root line. Upstream already uses date-based version
          // codes near the Android maximum, so reserve a small patch offset
--- 
-2.56.1
-

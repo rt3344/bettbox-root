@@ -1,4 +1,4 @@
-From 4802f9e4b1b8c4df74f636329f936d8eaef58399 Mon Sep 17 00:00:00 2001
+From d2b0f8e2e0ade5667af03c55b7ad894e7690ee7b Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@localhost>
 Date: Sat, 12 Dec 2026 09:04:41 +0000
 Subject: [PATCH] root: dump TUN routing and default network changes
@@ -53,18 +53,18 @@ index 028159db..ce6df1bc 100644
          lifecycle.withLock { stopInternal(blocking = true) }
      }
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 8cdad5eb..69472800 100644
+index a50adfc7..31059a6b 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -79,6 +79,7 @@ data object VpnPlugin {
- 
+@@ -83,6 +83,7 @@ data object VpnPlugin {
+     @Volatile
      private var defaultNetwork: Network? = null
      private var defaultNetworkTracked = false
 +    private var defaultNetworkDescription = "none"
      @Volatile
      private var defaultNetworkChangedAt = 0L
      @Volatile
-@@ -388,7 +389,14 @@ data object VpnPlugin {
+@@ -513,7 +514,14 @@ data object VpnPlugin {
          }
  
          override fun onLost(network: Network) {
@@ -77,10 +77,10 @@ index 8cdad5eb..69472800 100644
 +                )
 +                ServicePlugin.notifyNetworkChanged()
 +            }
+             syncUnderlyingNetworks(lostNetwork = network)
          }
      }
- 
-@@ -449,10 +457,37 @@ data object VpnPlugin {
+@@ -582,10 +590,37 @@ data object VpnPlugin {
          if (!changed) return
  
          defaultNetworkChangedAt = SystemClock.elapsedRealtime()
@@ -118,7 +118,7 @@ index 8cdad5eb..69472800 100644
      fun handleQuickResponse() {
          if (GlobalState.currentRunState != RunState.START) return
          if (defaultNetworkChangedAt <= maxOf(tunStartedAt, quickResponseAt)) return
-@@ -799,6 +834,14 @@ data object VpnPlugin {
+@@ -932,6 +967,14 @@ data object VpnPlugin {
              return false
          }
  
@@ -133,7 +133,7 @@ index 8cdad5eb..69472800 100644
          if (currentOptions.rootMode && RootPlugin.isTunMode()) {
              val rootReady = try {
                  RootPlugin.activate()
-@@ -997,6 +1040,11 @@ data object VpnPlugin {
+@@ -1133,6 +1176,11 @@ data object VpnPlugin {
              RootPlugin.stop()
              return false
          }
@@ -145,6 +145,3 @@ index 8cdad5eb..69472800 100644
          if (RootPlugin.isTunMode() && !RootPlugin.activate()) {
              Core.stopTun()
              RootPlugin.stop()
--- 
-2.56.1
-

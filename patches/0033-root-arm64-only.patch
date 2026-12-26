@@ -1,4 +1,4 @@
-From 27ae531d3b1c817b3e3c0854cf4125ce788f0981 Mon Sep 17 00:00:00 2001
+From 3b06ed949629602b6829835a43948a40217bf082 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 08:58:01 +0000
 Subject: [PATCH] root: package only arm64-v8a
@@ -30,6 +30,3 @@ index 707c8ac7..9d00e73d 100644
          // Independent root line. Upstream already uses date-based version
          // codes near the Android maximum, so reserve a small patch offset
          // instead of multiplying: root.N = upstream + N.
--- 
-2.56.1
-

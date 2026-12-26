@@ -1,4 +1,4 @@
-From 73adac39131fa0347779b0fd282d762e44f9b099 Mon Sep 17 00:00:00 2001
+From 526c78be29b2db26c3280ab47f679b88ef7ac8af Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 04:41:20 +0000
 Subject: [PATCH] root: honor per-app access control in every backend
@@ -500,6 +500,3 @@ index ee974d20..b74c1ef9 100644
          return when (options.rootModeType ?: "tun2socks") {
              "tun" -> startTun(options)
              "redir" -> startRedir(options)
--- 
-2.56.1
-

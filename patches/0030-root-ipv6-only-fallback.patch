@@ -1,4 +1,4 @@
-From 32647be88f1702753ecd4972516a0238e3da74d5 Mon Sep 17 00:00:00 2001
+From b88bcb2b1fa75dfca740a0c4931e4ef8c2547f07 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 06:32:44 +0000
 Subject: [PATCH] root: fall back from REDIRECT on IPv6-only networks
@@ -42,10 +42,10 @@ index bc937d26..55d74aaa 100644
          val reload: Boolean,
          val backend: String,
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 8aa8395b..e0fb1384 100644
+index 7b96a2c6..e0768c5d 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -50,6 +50,7 @@ import kotlinx.coroutines.sync.withLock
+@@ -51,6 +51,7 @@ import kotlinx.coroutines.sync.withLock
  import kotlinx.coroutines.withContext
  import kotlinx.coroutines.withTimeoutOrNull
  import java.net.Inet4Address
@@ -53,7 +53,7 @@ index 8aa8395b..e0fb1384 100644
  import java.net.InetSocketAddress
  import java.util.concurrent.ConcurrentHashMap
  import java.util.concurrent.atomic.AtomicBoolean
-@@ -230,6 +231,28 @@ data object VpnPlugin {
+@@ -236,6 +237,28 @@ data object VpnPlugin {
          }
      }
  
@@ -82,7 +82,7 @@ index 8aa8395b..e0fb1384 100644
      fun getNetworkInfo(): Map<String, Any> = runCatching {
          val cm = connectivity
          val network = getDefaultPhysicalNetwork()
-@@ -767,7 +790,23 @@ data object VpnPlugin {
+@@ -900,7 +923,23 @@ data object VpnPlugin {
              // handoff can be blocked by SELinux while TUN2SOCKS/REDIRECT
              // still work, and TUN2SOCKS can fail on devices where the core
              // TUN is fine.
@@ -107,7 +107,7 @@ index 8aa8395b..e0fb1384 100644
              var rootStarted = false
              var effectiveBackend = preferred
              for ((index, backend) in RootCapturePolicy.attemptOrder(preferred).withIndex()) {
-@@ -1005,21 +1044,42 @@ data object VpnPlugin {
+@@ -1141,21 +1180,42 @@ data object VpnPlugin {
      suspend fun switchRootBackend(newType: String): Boolean = backendSwitchLock.withLock {
          val current = options ?: return@withLock false
          if (!current.rootMode) return@withLock false
@@ -158,6 +158,3 @@ index 8aa8395b..e0fb1384 100644
          if (applyRootCapture(oldType)) {
              // The requested backend is not active, so report failure. The
              // caller keeps the previous setting instead of displaying a
--- 
-2.56.1
-

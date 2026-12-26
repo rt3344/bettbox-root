@@ -1,4 +1,4 @@
-From 15b1a22ea35e3909dbe6223b93db4acf21f9e631 Mon Sep 17 00:00:00 2001
+From 804df8bf2dd872303e9ce8e5ce615f73e2c69ca4 Mon Sep 17 00:00:00 2001
 From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 20:47:57 +0000
 Subject: [PATCH] root: verify the capture policy rules reached the kernel
@@ -51,6 +51,3 @@ index 950fe9f1..14b8b2c1 100644
      if [ "$v6_routed" = 1 ]; then
        ip -6 route show default table "$TABLE" 2>/dev/null |
          grep -q "dev $BB_TUN" ||
--- 
-2.56.1
-

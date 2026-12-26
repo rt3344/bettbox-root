@@ -1,4 +1,4 @@
-From c9ad196658cdbb2060135639245c9da4ecf97f3b Mon Sep 17 00:00:00 2001
+From d5b3183ab51d525a1c95a4c829a650dc2d42e18f Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 05:14:37 +0000
 Subject: [PATCH] root: verify QUIC reject rule at startup
@@ -29,6 +29,3 @@ index a35fa4e7..18216156 100644
          }.apply { isDaemon = true }.start()
      }
  
--- 
-2.56.1
-

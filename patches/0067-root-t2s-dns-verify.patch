@@ -1,4 +1,4 @@
-From 72d73b82c947602dca9eaa1ebbbd09f037ff8f07 Mon Sep 17 00:00:00 2001
+From a89d04327f8d189e641a8e501638c781ca16778a Mon Sep 17 00:00:00 2001
 From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 19:27:42 +0000
 Subject: [PATCH] root: fail TUN2SOCKS when the DNS :53 DNAT is not installed
@@ -192,6 +192,3 @@ index 61fcd537..d232b16e 100644
  
    : > "$BB_WORK/root-t2s.ready"
    log "ready on $BB_TUN"
--- 
-2.56.1
-

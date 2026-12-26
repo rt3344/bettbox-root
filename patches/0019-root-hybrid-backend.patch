@@ -1,4 +1,4 @@
-From 4b416549d34bb221b287c56001c4307bbc89a9fc Mon Sep 17 00:00:00 2001
+From 60a67206c7c380f740768640af644f0e06814ae1 Mon Sep 17 00:00:00 2001
 From: bettbox <bettbox@local>
 Date: Sat, 12 Dec 2026 09:32:36 +0000
 Subject: [PATCH] root: add REDIRECT+TPROXY hybrid capture backend
@@ -315,10 +315,10 @@ index ce6df1bc..785ca3f6 100644
          running = false
      }
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 69472800..8651fe96 100644
+index 31059a6b..c926f765 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-@@ -965,11 +965,12 @@ data object VpnPlugin {
+@@ -1101,11 +1101,12 @@ data object VpnPlugin {
       * while the proxy is running.
       *
       * The core keeps its config, fake-IP/DNS cache and mixed listener; only
@@ -337,10 +337,10 @@ index 69472800..8651fe96 100644
      suspend fun switchRootBackend(newType: String): Boolean = backendSwitchLock.withLock {
          val current = options ?: return@withLock false
 diff --git a/lib/enum/enum.dart b/lib/enum/enum.dart
-index 1c4ae2a5..a7d23ff1 100644
+index 52875f90..6db9987d 100644
 --- a/lib/enum/enum.dart
 +++ b/lib/enum/enum.dart
-@@ -115,7 +115,7 @@ enum TunDnsMode { disabled, native, hijack }
+@@ -117,7 +117,7 @@ enum TunDnsMode { disabled, native, hijack }
  
  /// Android root capture backends. Kept separate from [TunStack] because these
  /// describe how traffic reaches the core, not how the core parses packets.
@@ -350,7 +350,7 @@ index 1c4ae2a5..a7d23ff1 100644
  enum ProfileSwitchMode { hotReload, fullRestart }
  
 diff --git a/lib/views/config/network.dart b/lib/views/config/network.dart
-index 3101c161..498df526 100644
+index 29a7716f..912e485a 100644
 --- a/lib/views/config/network.dart
 +++ b/lib/views/config/network.dart
 @@ -98,6 +98,7 @@ class RootModeTypeItem extends ConsumerWidget {
@@ -361,6 +361,3 @@ index 3101c161..498df526 100644
    };
  
    @override
--- 
-2.56.1
-

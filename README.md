@@ -297,7 +297,7 @@ mixed 监听保持不动，只换 root helper / TUN / iptables 规则。因此
 ## 目录
 
 ```
-patches/                 补丁栈（当前基线上游 v1.20.5-pre2 / 0574c713）
+patches/                 补丁栈（当前基线上游 v1.20.6 / 95850991）
 helper/root-tun.c        root helper 源码（TUN fd 交接 + REDIRECT/TPROXY/hybrid 规则，构建时用 NDK 编译）
 vendor/<abi>/            hev 与 bpf2socks CLI，按 ABI 分目录（arm64-v8a、armeabi-v7a、x86_64；来源见 NOTICE.md）
 vendor/patches/          bpf2socks（GPL-3.0）与 hev TPROXY/TUNNEL（MIT）的 UID/令牌认证补丁
@@ -440,13 +440,15 @@ release；发现新版本就自动构建并发布更新：
 ```bash
 # 在维护用的 Bettbox 克隆里重放补丁栈
 git format-patch --binary --no-signature -o ../BettboxRoot/patches \
-  0574c713..HEAD -- . \
+  95850991..HEAD -- . \
   ':(exclude)android/app/src/main/jniLibs/**' \
   ':(exclude)lib/models/generated/**' \
-  ':(exclude)lib/l10n/intl/**' \
-  ':(exclude)lib/l10n/l10n.dart' \
   ':(exclude)scripts/**'
 ```
+
+注意补丁编号有历史空缺（缺少 0046、0048–0062），且 0035–0037 确实修改了
+`lib/l10n/intl/messages_*.dart` 与 `lib/l10n/l10n.dart`；重放后要保留旧文件名
+与 l10n 改动，逐个提交生成补丁，不要直接按连续编号覆盖。
 
 并在 `VERSIONS.md` 里把上游基线提交更新为新的基线。
 

@@ -1,4 +1,4 @@
-From cb28ff0fc299f38e04a0009bf9c0a95d1e0295c5 Mon Sep 17 00:00:00 2001
+From 32c8c78c56c6bf70e39828168e64a553705b47bd Mon Sep 17 00:00:00 2001
 From: Good-Day857 <362342963+Good-Day857@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 20:11:20 +0000
 Subject: [PATCH] root: fail TUN2SOCKS when IPv6 policy rules cannot be
@@ -32,6 +32,3 @@ index 793057d2..69505b0d 100644
      log "IPv6 black-holed"
    fi
  
--- 
-2.56.1
-

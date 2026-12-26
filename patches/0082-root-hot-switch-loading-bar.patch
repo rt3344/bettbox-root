@@ -1,4 +1,4 @@
-From 23a6c4d4eb3ff4cc52cad2ad0075e935f6c67613 Mon Sep 17 00:00:00 2001
+From 59cb60fbc0caa17193361d907bbda230c2479bdd Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 08:26:38 +0000
 Subject: [PATCH] root: show the top loading bar while hot-switching the
@@ -13,7 +13,7 @@ Subject: [PATCH] root: show the top loading bar while hot-switching the
  create mode 100644 test/state/loading_pulse_test.dart
 
 diff --git a/lib/controller.dart b/lib/controller.dart
-index afcf5733..0da5f62c 100644
+index 069f3919..2f32d7ed 100644
 --- a/lib/controller.dart
 +++ b/lib/controller.dart
 @@ -13,6 +13,7 @@ import 'package:bett_box/plugins/app.dart';
@@ -21,10 +21,10 @@ index afcf5733..0da5f62c 100644
  import 'package:bett_box/providers/providers.dart';
  import 'package:bett_box/state.dart';
 +import 'package:bett_box/state/loading_pulse.dart';
+ import 'package:bett_box/widgets/app_update_dialog.dart';
  import 'package:bett_box/widgets/dialog.dart';
  import 'package:bett_box/widgets/input.dart';
- import 'package:collection/collection.dart';
-@@ -258,9 +259,29 @@ class AppController {
+@@ -271,9 +272,29 @@ class AppController {
    /// Returns false when the device had to fall back to a full restart
    /// (hot swap failed or the proxy is not in a swappable state).
    Future<bool> switchRootBackend(RootMode mode) async {
@@ -57,7 +57,7 @@ index afcf5733..0da5f62c 100644
      }
      return ok;
    }
-@@ -733,7 +754,8 @@ class AppController {
+@@ -747,7 +768,8 @@ class AppController {
            commonPrint.log(
              '[app/HotReload] done elapsed=${loadingWatch.elapsedMilliseconds}ms',
            );
@@ -155,6 +155,3 @@ index 00000000..4ea02ab6
 +    await expectation;
 +  });
 +}
--- 
-2.56.1
-

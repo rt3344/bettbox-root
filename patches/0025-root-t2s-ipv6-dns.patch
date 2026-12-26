@@ -1,4 +1,4 @@
-From a00dc498682a40076675814fef83ee585beb9353 Mon Sep 17 00:00:00 2001
+From 95170a24d7060e96be1b5a99ef8d72708646f3f3 Mon Sep 17 00:00:00 2001
 From: Bettbox Root <root@bettbox.local>
 Date: Sun, 13 Dec 2026 03:24:51 +0000
 Subject: [PATCH] root: hijack IPv6 DNS in TUN2SOCKS
@@ -671,10 +671,10 @@ index 546cc16e..312261c2 100644
  		p, err := lc.ListenPacket(context.Background(), "udp", addr)
  		if err != nil {
 diff --git a/core/lib_android.go b/core/lib_android.go
-index 0337447a..b000bb3e 100644
+index 524c7553..40c40d7a 100644
 --- a/core/lib_android.go
 +++ b/core/lib_android.go
-@@ -163,7 +163,9 @@ func handleStopRedir() {
+@@ -164,7 +164,9 @@ func handleStopRedir() {
  }
  
  // handleGetDnsListen reports the effective DNS listener address (after the
@@ -685,7 +685,7 @@ index 0337447a..b000bb3e 100644
  func handleGetDnsListen() string {
  	tunLock.Lock()
  	defer tunLock.Unlock()
-@@ -173,7 +175,11 @@ func handleGetDnsListen() string {
+@@ -174,7 +176,11 @@ func handleGetDnsListen() string {
  	if !dns.IsServerRunning() {
  		return ""
  	}
@@ -698,6 +698,3 @@ index 0337447a..b000bb3e 100644
  }
  
  func handleStartTun(fd int, callback unsafe.Pointer) bool {
--- 
-2.56.1
-

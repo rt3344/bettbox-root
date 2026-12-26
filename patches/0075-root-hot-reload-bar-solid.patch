@@ -1,4 +1,4 @@
-From 5facfe46505406023f70860b8a1eedda747fd334 Mon Sep 17 00:00:00 2001
+From 2d5c2ed04fa2e9e60808af819ca5943bfb0fcb90 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 05:02:52 +0000
 Subject: [PATCH] root: paint a solid hot-reload bar when animations are off
@@ -11,10 +11,10 @@ Subject: [PATCH] root: paint a solid hot-reload bar when animations are off
  4 files changed, 29 insertions(+), 8 deletions(-)
 
 diff --git a/lib/controller.dart b/lib/controller.dart
-index ac64778a..afcf5733 100644
+index 5475b50b..069f3919 100644
 --- a/lib/controller.dart
 +++ b/lib/controller.dart
-@@ -691,9 +691,11 @@ class AppController {
+@@ -705,9 +705,11 @@ class AppController {
          }
        } else {
          final prevProfileId = _ref.read(currentProfileIdProvider);
@@ -26,7 +26,7 @@ index ac64778a..afcf5733 100644
          _ref.read(loadingProvider.notifier).value = true;
          final loadingWatch = Stopwatch()..start();
          try {
-@@ -721,14 +723,17 @@ class AppController {
+@@ -735,14 +737,17 @@ class AppController {
            // a fast switch can complete behind the closing sheet and the bar
            // disappears before it is ever visible. Keep the loading state up
            // for a minimum time so every hot reload gives visible feedback.
@@ -97,7 +97,7 @@ index df8bbda7..8042b29c 100644
      );
    }
 diff --git a/lib/widgets/sidebar.dart b/lib/widgets/sidebar.dart
-index 5cad4bcb..2e82b46c 100644
+index c38947a0..16dddd68 100644
 --- a/lib/widgets/sidebar.dart
 +++ b/lib/widgets/sidebar.dart
 @@ -245,11 +245,13 @@ class AppSidebarContainer extends ConsumerWidget {
@@ -116,6 +116,3 @@ index 5cad4bcb..2e82b46c 100644
                    ),
                  ),
                ),
--- 
-2.56.1
-

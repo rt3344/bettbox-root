@@ -1,4 +1,4 @@
-From 8134db04de6c66bdf4ac0a378e3858ab62b98041 Mon Sep 17 00:00:00 2001
+From 67c5252b23509d98434db11b0f4812c573a02ecd Mon Sep 17 00:00:00 2001
 From: Xiaobei09 <235415509+Xiaobei09@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 15:12:50 +0000
 Subject: [PATCH] root: bind DNS listeners synchronously and fall back when
@@ -320,10 +320,10 @@ index 00000000..ec976786
 +	}
 +}
 diff --git a/core/lib_android.go b/core/lib_android.go
-index b000bb3e..4bbe11a5 100644
+index 40c40d7a..12f2dbf7 100644
 --- a/core/lib_android.go
 +++ b/core/lib_android.go
-@@ -166,6 +166,10 @@ func handleStopRedir() {
+@@ -167,6 +167,10 @@ func handleStopRedir() {
  // Android port patch), so the REDIRECT helper can DNAT :53 into it. When the
  // IPv6 loopback relay is running, its address is appended as a second
  // comma-separated entry; TUN2SOCKS uses it for the IPv6 :53 DNAT.
@@ -334,7 +334,7 @@ index b000bb3e..4bbe11a5 100644
  func handleGetDnsListen() string {
  	tunLock.Lock()
  	defer tunLock.Unlock()
-@@ -175,7 +179,10 @@ func handleGetDnsListen() string {
+@@ -176,7 +180,10 @@ func handleGetDnsListen() string {
  	if !dns.IsServerRunning() {
  		return ""
  	}
@@ -346,6 +346,3 @@ index b000bb3e..4bbe11a5 100644
  	if relay := dns.RelayListen(); relay != "" {
  		return listen + "," + relay
  	}
--- 
-2.56.1
-

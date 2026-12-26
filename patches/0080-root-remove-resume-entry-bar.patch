@@ -1,4 +1,4 @@
-From 5699bdbc9ad80bc6d1a72726244389d3205f2980 Mon Sep 17 00:00:00 2001
+From 760af7e8277892a6f295bf43cbeedad7e0a38d70 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 08:23:35 +0000
 Subject: [PATCH] root: remove the resume-only entry bar
@@ -309,6 +309,3 @@ index d097c514..00000000
 -    expect(loading.value, isFalse);
 -  });
 -}
--- 
-2.56.1
-

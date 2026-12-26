@@ -1,4 +1,4 @@
-From 56d4e4c70707706741ee04362ea8a89fd583ac06 Mon Sep 17 00:00:00 2001
+From 16f6ac7b59c1b1c6327cb4bfc89794d27c02fc68 Mon Sep 17 00:00:00 2001
 From: BettboxRoot <bettbox-root@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 08:30:28 +0000
 Subject: [PATCH] root: keep a visible looping bar for loading states
@@ -11,7 +11,7 @@ Subject: [PATCH] root: keep a visible looping bar for loading states
  4 files changed, 13 insertions(+), 64 deletions(-)
 
 diff --git a/lib/controller/startup.dart b/lib/controller/startup.dart
-index 31179280..431cd354 100644
+index 787ed30d..ac9bed55 100644
 --- a/lib/controller/startup.dart
 +++ b/lib/controller/startup.dart
 @@ -138,32 +138,7 @@ extension AppControllerStartup on AppController {
@@ -168,6 +168,3 @@ index 797ae3f2..cb0dd6ac 100644
      globalState.hotReloading.value = true;
      await tester.pumpWidget(_buildApp(body: _list()));
      await tester.pump();
--- 
-2.56.1
-
