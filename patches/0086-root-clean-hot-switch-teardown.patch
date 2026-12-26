@@ -1,4 +1,4 @@
-From 64be080b059009499d09c280382141002bc32815 Mon Sep 17 00:00:00 2001
+From cdbd6d8f590142a71cc87930f9d14d6b2602da88 Mon Sep 17 00:00:00 2001
 From: rt3344 <369265147+rt3344@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 01:06:46 +0000
 Subject: [PATCH] root: tear down hot switches and services cleanly
@@ -19,10 +19,10 @@ both services clean up wake locks, receivers, helpers and pending speed
 updates when stopped.
 ---
  .../com/appshub/bettbox/plugins/RootPlugin.kt |  25 +-
- .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 881 +++++++++++++-----
- .../bettbox/services/BettboxService.kt        | 395 +++++---
- .../bettbox/services/BettboxVpnService.kt     | 533 +++++++----
- 4 files changed, 1317 insertions(+), 517 deletions(-)
+ .../com/appshub/bettbox/plugins/VpnPlugin.kt  | 883 +++++++++++++-----
+ .../bettbox/services/BettboxService.kt        | 393 +++++---
+ .../bettbox/services/BettboxVpnService.kt     | 525 +++++++----
+ 4 files changed, 1309 insertions(+), 517 deletions(-)
 
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/RootPlugin.kt
 index 01edbbde..4099529d 100644
@@ -99,7 +99,7 @@ index 01edbbde..4099529d 100644
      }
  
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
-index 813590cd..ad44a402 100644
+index 813590cd..48ebff2c 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/plugins/VpnPlugin.kt
 @@ -14,6 +14,7 @@ import android.os.Build
@@ -168,6 +168,7 @@ index 813590cd..ad44a402 100644
      private var bindTimeoutJob: Job? = null
      private val networkCallbackRegistered = AtomicBoolean(false)
  
+-    private val connection = object : ServiceConnection {
 +    private fun desiredServiceClassFor(vpnOptions: VpnOptions?): Class<*> =
 +        when (RootCapturePolicy.serviceKind(
 +            vpnOptions?.enable == true,
@@ -307,7 +308,7 @@ index 813590cd..ad44a402 100644
 +        scheduleCallbackRelease()
 +    }
 +
-     private val connection = object : ServiceConnection {
++    private val connection: ServiceConnection = object : ServiceConnection {
          override fun onServiceConnected(className: ComponentName, service: IBinder) {
 +            // A connection that arrives after releaseBoundService() already
 +            // detached and stopped both services belongs to no live start.
@@ -1394,7 +1395,7 @@ index 813590cd..ad44a402 100644
 \ No newline at end of file
 +}
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxService.kt b/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxService.kt
-index cab918ad..e245c1f8 100644
+index cab918ad..2759a14c 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxService.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxService.kt
 @@ -28,7 +28,19 @@ import kotlinx.coroutines.launch
@@ -1485,7 +1486,7 @@ index cab918ad..e245c1f8 100644
                  }
              }
          }
-@@ -122,131 +140,295 @@ class BettboxService : Service(), BaseServiceInterface {
+@@ -122,6 +140,7 @@ class BettboxService : Service(), BaseServiceInterface {
      override suspend fun start(options: VpnOptions) = 0
  
      override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -1493,9 +1494,8 @@ index cab918ad..e245c1f8 100644
          // The root/system-proxy path binds this service, but Android only
          // treats a *started* service as independent of the UI process. Keep
          // it sticky so the core is not killed/frozen when Bettbox leaves the
-         // foreground (the nat rules would otherwise point at a dead port).
--        if (intent == null) {
-+        if (intent == null || intent.action == SERVICE_INTERFACE) {
+@@ -129,124 +148,287 @@ class BettboxService : Service(), BaseServiceInterface {
+         if (intent == null) {
              ColdStart.resume()
          }
 -        if (GlobalState.currentRunState == RunState.START && !hasStartedForeground) {
@@ -1884,7 +1884,7 @@ index cab918ad..e245c1f8 100644
          super.onDestroy()
      }
 diff --git a/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxVpnService.kt b/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxVpnService.kt
-index e6612b46..ad3e2fc1 100644
+index e6612b46..879fe75e 100644
 --- a/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxVpnService.kt
 +++ b/android/app/src/main/kotlin/com/appshub/bettbox/services/BettboxVpnService.kt
 @@ -12,6 +12,7 @@ import android.os.Binder
@@ -1943,7 +1943,7 @@ index e6612b46..ad3e2fc1 100644
                  }
              }
          }
-@@ -121,89 +135,124 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+@@ -121,89 +135,116 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
          ColdStart.resume()
      }
  
@@ -2062,17 +2062,9 @@ index e6612b46..ad3e2fc1 100644
 -            val exclusionList = options.bypassDomain.filter { proxyExclusionPattern.matches(it) }
 -            setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", options.port, exclusionList))
 -        }
-+            // Always set the proxy property on the Builder, including the
-+            // disabled case. Leaving it untouched when systemProxy is off can
-+            // retain a previous system HTTP proxy on some ROMs and after a
-+            // mode switch.
-+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-+                if (options.systemProxy && options.port > 0) {
-+                    val exclusionList = options.bypassDomain.filter { proxyExclusionPattern.matches(it) }
-+                    setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", options.port, exclusionList))
-+                } else {
-+                    setHttpProxy(null)
-+                }
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && options.systemProxy && options.port > 0) {
++                val exclusionList = options.bypassDomain.filter { proxyExclusionPattern.matches(it) }
++                setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", options.port, exclusionList))
 +            }
  
 -        val initialUnderlyingMode = VpnPlugin.initialUnderlyingNetworkMode()
@@ -2135,7 +2127,7 @@ index e6612b46..ad3e2fc1 100644
      }
  
      internal fun applyUnderlyingNetworkMode(mode: UnderlyingNetworkMode): Boolean =
-@@ -230,16 +279,22 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+@@ -230,16 +271,22 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
      }
  
      override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -2161,7 +2153,7 @@ index e6612b46..ad3e2fc1 100644
                  }
              }
          }
-@@ -247,126 +302,277 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+@@ -247,126 +294,277 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
      }
  
      internal suspend fun restoreNotification() {
@@ -2528,7 +2520,7 @@ index e6612b46..ad3e2fc1 100644
          }
      }
  
-@@ -417,10 +623,7 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
+@@ -417,10 +615,7 @@ class BettboxVpnService : VpnService(), BaseServiceInterface {
  
      override fun onDestroy() {
          stop()
